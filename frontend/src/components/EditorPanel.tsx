@@ -8,7 +8,7 @@ import 'monaco-editor/esm/vs/basic-languages/rust/rust.contribution.js'
 import { FileManager } from './FileManager'
 import type { ProjectFile } from './FileManager'
 import type { Language, Stage } from '../types'
-import { LANGUAGE_LABELS, STAGE_TEXT, hardwareLabel } from '../constants'
+import { LANGUAGE_LABELS, STAGE_TEXT } from '../constants'
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker(),
@@ -44,9 +44,14 @@ interface EditorPanelProps {
   isLoading: boolean
   stage: Stage
   progress: { eventsProcessed: number; eventsTotal: number } | null
-  config: string
+  /** Right side of the status bar: backend health and compiler. */
+  environment?: React.ReactNode
   vimMode: boolean
   vimStatusRef: React.RefObject<HTMLDivElement | null>
+
+  // Examples drawer
+  examplesOpen?: boolean
+  onToggleExamples?: () => void
 
   // Mobile
   isMobile: boolean
@@ -84,9 +89,11 @@ export function EditorPanel({
   isLoading,
   stage,
   progress,
-  config,
+  environment,
   vimMode,
   vimStatusRef,
+  examplesOpen = false,
+  onToggleExamples,
   isMobile,
   mobilePane,
 }: EditorPanelProps) {
@@ -123,6 +130,17 @@ export function EditorPanel({
             onFileRename={onFileRename}
             onSetMainFile={onSetMainFile}
           />
+          {onToggleExamples && (
+            <button
+              type="button"
+              className={`tab-bar-action${examplesOpen ? ' active' : ''}`}
+              onClick={onToggleExamples}
+              aria-expanded={examplesOpen}
+              aria-controls="examples-sidebar"
+            >
+              Examples
+            </button>
+          )}
         </div>
       )}
 
@@ -195,7 +213,7 @@ export function EditorPanel({
           </div>
           <div className="status-bar-right">
             {vimMode && <span className="status-item">VIM</span>}
-            <span className="status-item">{hardwareLabel(config)}</span>
+            {environment}
           </div>
         </div>
       )}

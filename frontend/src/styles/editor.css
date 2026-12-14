@@ -46,6 +46,27 @@
   background: var(--accent-subtle);
 }
 
+/* Examples toggle, at the far end of the tab bar */
+.tab-bar-action {
+  align-self: center;
+  margin-inline-start: auto;
+  padding: var(--space-1) var(--space-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.tab-bar-action:hover,
+.tab-bar-action.active {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
 /* Editor Container */
 .editor-container {
   flex: 1;

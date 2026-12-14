@@ -12,7 +12,8 @@ import type { ExampleLangFilter } from './components/ExamplesSidebar'
 import { Header } from './components/Header'
 import { isCompareArea, type ProductArea } from './utils/productArea'
 import { CompareTabs } from './components/CompareTabs'
-import { SettingsToolbar } from './components/SettingsToolbar'
+import { RunSetupButton, SettingsToolbar } from './components/SettingsToolbar'
+import { EnvironmentStatus } from './components/EnvironmentStatus'
 import { ExamplesSidebar } from './components/ExamplesSidebar'
 import { ResultsPanel } from './components/ResultsPanel'
 import type { HotspotBundle } from './binary/hotspots'
@@ -359,7 +360,13 @@ function App() {
   const [customConfig, setCustomConfig] = useState<CustomCacheConfig>(defaultCustomConfig)
   const [defines, setDefines] = useState<DefineEntry[]>([])
   const [exampleLangFilter, setExampleLangFilter] = useState<ExampleLangFilter>('all')
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  // Examples are a picker, not a pane: closed until asked for.
+  const [examplesOpen, setExamplesOpen] = useState(false)
+  const [runSetupOpen, setRunSetupOpen] = useState(false)
+  // A custom cache needs its size controls in view.
+  useEffect(() => {
+    if (config === 'custom') setRunSetupOpen(true)
+  }, [config])
   const [copied, setCopied] = useState(false)
   const [showDetails, setShowDetails] = useState(false)
   const [sampleRate, setSampleRate] = useState(1)  // 1 = no sampling
@@ -1563,11 +1570,23 @@ function App() {
           onPreloadProductArea={preloadProductArea}
           onRun={runAnalysis}
           onCancel={cancelAnalysis}
+          runSetup={
+            <RunSetupButton
+              config={config}
+              optLevel={optLevel}
+              prefetchPolicy={prefetchPolicy}
+              eventLimit={eventLimit}
+              sampleRate={sampleRate}
+              fastMode={fastMode}
+              open={runSetupOpen}
+              onToggle={() => setRunSetupOpen(open => !open)}
+            />
+          }
         />
       )}
 
-      {/* Settings Toolbar - Godbolt style */}
-      {!isEmbedMode && activeProductArea === 'analyze' && (
+      {/* Run setup panel, opened from the header */}
+      {!isEmbedMode && activeProductArea === 'analyze' && runSetupOpen && (
         <SettingsToolbar
           config={config}
           optLevel={optLevel}
@@ -1716,10 +1735,9 @@ function App() {
 
       {(isEmbedMode || activeProductArea === 'analyze') && <main id="main-content" className="workspace" tabIndex={-1}>
         {/* Sidebar - Example List */}
-        {!isEmbedMode && !isMobile && (
+        {!isEmbedMode && !isMobile && examplesOpen && (
           <ExamplesSidebar
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed(!sidebarCollapsed)}
+            onClose={() => setExamplesOpen(false)}
             langFilter={exampleLangFilter}
             onLangFilterChange={setExampleLangFilter}
             currentCode={files[0]?.code || ''}
@@ -1748,7 +1766,17 @@ function App() {
             isLoading={isLoading}
             stage={stage}
             progress={progress}
-            config={config}
+            environment={
+              <EnvironmentStatus
+                className="status-item"
+                health={environmentHealth}
+                error={environmentHealthError}
+                selectedCompiler={selectedCompiler}
+                compilerCount={availableCompilers.length}
+              />
+            }
+            examplesOpen={examplesOpen}
+            onToggleExamples={!isMobile ? () => setExamplesOpen(open => !open) : undefined}
             vimMode={vimMode}
             vimStatusRef={vimStatusRef}
             isMobile={isMobile}

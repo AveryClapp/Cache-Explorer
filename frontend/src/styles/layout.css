@@ -74,6 +74,7 @@
 }
 
 .header-center {
+  flex: 1 1 auto;
   display: flex;
   justify-content: center;
   align-items: center;
@@ -142,12 +143,6 @@
   .environment-status {
     display: none;
   }
-}
-
-.compare-control {
-  display: flex;
-  align-items: center;
-  gap: 2px;
 }
 
 .header-right {
@@ -395,7 +390,7 @@
 }
 
 /* Keep every destination visible when the title, status and actions need room. */
-@media (max-width: 1360px) {
+@media (max-width: 1100px) {
   .header {
     flex-wrap: wrap;
     padding-block: var(--space-2);
@@ -543,56 +538,6 @@ button {
   border-radius: 50%;
   animation: spin 1s linear infinite;
   flex-shrink: 0;
-}
-
-/* Compare/Baseline button */
-.btn-compare {
-  background: color-mix(in srgb, var(--surface) 88%, var(--panel));
-  color: var(--text-primary);
-  border: 1px solid var(--border);
-  font-weight: 500;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
-  font-family: var(--font-body);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-  letter-spacing: 0;
-  text-transform: none;
-  transition-property: background-color, border-color, color, box-shadow, transform;
-}
-
-.btn-compare:hover {
-  border-color: var(--signal-info);
-  color: var(--signal-info);
-  box-shadow: none;
-}
-
-.btn-compare.has-baseline {
-  border-color: var(--signal-info);
-  color: var(--signal-info);
-}
-
-.btn-compare.active {
-  background: var(--signal-info);
-  border-color: var(--signal-info);
-  color: var(--void);
-}
-
-.btn-compare.active:hover {
-  background: var(--signal-info);
-  filter: brightness(1.1);
-  color: var(--void);
-}
-
-.btn-clear-baseline {
-  color: var(--text-muted);
-  font-size: var(--text-lg);
-}
-
-.btn-clear-baseline:hover {
-  color: var(--signal-critical);
 }
 
 /* Export dropdown */
@@ -838,4 +783,88 @@ select:focus {
 .limit-custom-input .custom-limit::placeholder {
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* Run analysis with its baseline menu attached */
+.run-split {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.run-split > .btn-primary {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.run-menu {
+  position: relative;
+  display: flex;
+}
+
+.run-menu-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--void) 30%, var(--accent));
+  font-size: var(--text-2xs);
+  cursor: pointer;
+  list-style: none;
+}
+
+.run-menu-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.run-menu-dot {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--signal-info);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.run-menu .popover-menu {
+  min-width: 240px;
+}
+
+.baseline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--signal-info) 50%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--signal-info) 10%, transparent);
+  color: var(--signal-info);
+  font-family: var(--font-body);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.baseline-chip:hover {
+  background: color-mix(in srgb, var(--signal-info) 18%, transparent);
+}
+
+/* In the status bar the environment reads as plain status text. */
+.status-bar .environment-status {
+  min-height: 0;
+  max-width: none;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.status-bar .environment-status-compiler {
+  display: inline;
+  max-width: 180px;
 }

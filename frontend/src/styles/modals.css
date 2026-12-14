@@ -81,45 +81,15 @@
     font-size: var(--text-xs);
   }
 
-  .btn-compare,
-.btn-primary,
-.btn-cancel {
+  .btn-primary,
+  .btn-cancel {
     padding: var(--space-2);
     font-size: var(--text-2xs);
-  }
-
-  /* Settings toolbar mobile */
-  .settings-toolbar-main {
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
   }
 
   .toolbar-group {
     flex: 1 1 auto;
     min-width: 80px;
-  }
-
-  .run-setup-capsule {
-    flex: 1 1 100%;
-    min-width: 0;
-    width: 100%;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "label caret"
-      "value caret"
-      "subvalue caret";
-    row-gap: var(--space-1);
-  }
-
-  .run-setup-label {
-    border-right: 0;
-    padding-right: 0;
-  }
-
-  .run-setup-value,
-  .run-setup-subvalue {
-    gap: var(--space-1);
   }
 
   .settings-toolbar-advanced {

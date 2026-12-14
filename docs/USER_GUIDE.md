@@ -76,7 +76,7 @@ int main() {
 }
 ```
 
-**4. Configure your analysis:**
+**4. Configure your analysis** with the run setup button beside "Run analysis" (it shows the CPU profile and optimization level; click it for the rest):
 - **Language**: C or C++
 - **Optimization**: -O0 through -O3
 - **Config**: Hardware preset (Intel, AMD, Apple, Educational)
@@ -87,7 +87,8 @@ int main() {
 **Web UI Features:**
 - **Dark/Light Mode**: Toggle in settings, persists across sessions
 - **Command Palette**: Press `Cmd+K` (Mac) or `Ctrl+K` (Windows/Linux)
-- **Examples Gallery**: Type `>` in command palette to browse examples
+- **Examples**: Click "Examples" at the end of the editor tab bar, or type `>` in the command palette
+- **Baseline comparison**: Use the caret beside "Run analysis" to keep a result as the baseline, then compare later runs against it
 - **Share URLs**: Get a compressed link to share your code
 - **Source Annotations**: Hover over highlighted lines for miss details
 

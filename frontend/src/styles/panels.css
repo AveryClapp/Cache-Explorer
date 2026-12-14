@@ -14,14 +14,6 @@
   z-index: 100;
 }
 
-.settings-toolbar-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-1) var(--space-4);
-  min-height: 52px;
-}
-
 .toolbar-group {
   display: flex;
   align-items: center;
@@ -42,85 +34,34 @@
   min-width: 90px;
 }
 
-.run-setup-capsule {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "label value caret"
-    "label subvalue caret";
+/* Run setup: a compact header button; the panel opens below the header. */
+.run-setup-button {
+  display: inline-flex;
   align-items: center;
-  column-gap: var(--space-3);
-  row-gap: 2px;
-  flex: 1 1 auto;
-  max-width: 760px;
-  min-width: 320px;
-  min-height: 44px;
-  padding: var(--space-2) var(--space-3);
-  background: color-mix(in srgb, var(--surface) 88%, var(--panel));
+  gap: var(--space-2);
+  max-width: 280px;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  background: transparent;
   color: var(--text-primary);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  font-weight: 500;
   cursor: pointer;
-  text-align: left;
-  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
-  transition-property: background-color, border-color, color, box-shadow, transform;
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
 }
 
-.run-setup-capsule:hover {
-  background: var(--elevated);
-  color: var(--text-primary);
+.run-setup-button:hover,
+.run-setup-button.active {
+  background: var(--surface);
   border-color: color-mix(in srgb, var(--text-muted) 40%, var(--border));
-  box-shadow: none;
 }
 
-.run-setup-capsule.active {
-  background: color-mix(in srgb, var(--accent-subtle) 72%, var(--surface));
-  border-color: color-mix(in srgb, var(--accent-dim) 55%, var(--border));
-  color: var(--text-bright);
-}
-
-.run-setup-capsule:focus-visible {
+.run-setup-button:focus-visible {
   outline: 2px solid var(--accent-dim);
   outline-offset: 2px;
-}
-
-.run-setup-label {
-  grid-area: label;
-  align-self: stretch;
-  display: flex;
-  align-items: center;
-  padding-right: var(--space-3);
-  border-right: 1px solid var(--border);
-  color: var(--text-muted);
-  font-family: var(--font-body);
-  font-size: var(--text-2xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.run-setup-value {
-  grid-area: value;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  color: var(--text-bright);
-  font-family: var(--font-body);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.run-setup-subvalue {
-  grid-area: subvalue;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  color: var(--text-secondary);
-  font-family: var(--font-code);
-  font-size: var(--text-2xs);
 }
 
 .run-setup-token {
@@ -136,8 +77,7 @@
 }
 
 .run-setup-caret {
-  grid-area: caret;
-  color: currentColor;
+  color: var(--text-muted);
   font-size: var(--text-2xs);
   line-height: 1;
 }

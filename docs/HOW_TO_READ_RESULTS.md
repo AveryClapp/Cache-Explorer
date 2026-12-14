@@ -25,6 +25,9 @@ L3:  89.0% hit rate (329 hits / 41 misses)
 
 **Hits/Misses**: Raw counts. More misses = more latency.
 
+In the web UI a lower level's hit rate is only highlighted when its misses reach
+2% of all memory accesses; a 0% L2 hit rate on a few hundred accesses is noise.
+
 ### Cache Hierarchy Flow
 
 ```
@@ -68,13 +71,11 @@ Line    Misses   Miss Rate
 
 ## Hardware Bottleneck Summary
 
-Newer results also include an estimated execution summary:
+Results open with a one-sentence summary of the estimated execution, for example:
 
 ```
-Primary bottleneck: memory
-Estimated cycles: 651742
-Confidence: medium
-Top source: examples/conv2d_kernel.c:36
+Memory stalls account for 19% of estimated cycles. The costliest line is conv2d_kernel.c:36.
+Memory · medium confidence · 651,742 estimated cycles
 ```
 
 **Primary bottleneck** points at the dominant estimated stall source:
@@ -85,7 +86,7 @@ Top source: examples/conv2d_kernel.c:36
 
 **Estimated cycles** is a directional pipeline estimate, not a replacement for a cycle-accurate CPU model. Use it to compare versions of the same kernel under the same settings.
 
-**Top source** is the source line with the largest attributed share of the primary bottleneck. It is also emitted in JSON as `summary.topSource` and repeated in `sourceAnnotations`.
+**The costliest line** (`summary.topSource`) is the source line with the largest attributed share of the primary bottleneck. It is repeated in `sourceAnnotations`.
 
 ## Evidence & Fidelity
 

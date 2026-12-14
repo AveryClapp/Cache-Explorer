@@ -1,5 +1,7 @@
 import { useDismissableDetails } from "../hooks/useDismissableDetails";
+import type { ReactNode } from "react";
 import type { CacheResult, EnvironmentHealth, Stage } from "../types";
+import { EnvironmentStatus } from "./EnvironmentStatus";
 import { STAGE_TEXT } from "../constants";
 import { isCompareArea, productHref, type ProductArea } from "../utils/productArea";
 
@@ -27,68 +29,8 @@ interface HeaderProps {
   onPreloadProductArea: (area: ProductArea) => void;
   onRun: () => void;
   onCancel: () => void;
-}
-
-function healthTone(health: EnvironmentHealth | null, error: string | null) {
-  if (error) return "offline";
-  if (!health) return "checking";
-  if (health.status === "healthy") return "healthy";
-  if (health.status === "degraded") return "degraded";
-  return "offline";
-}
-
-function healthLabel(health: EnvironmentHealth | null, error: string | null) {
-  if (error) return "Offline";
-  if (!health) return "Checking";
-  if (health.status === "healthy") return "Healthy";
-  if (health.status === "degraded") return "Degraded";
-  return "Unhealthy";
-}
-
-function sandboxLabel(health: EnvironmentHealth | null) {
-  if (health?.sandbox === "enabled") return "Sandbox";
-  if (health?.sandbox === "disabled") return "Unsandboxed (local)";
-  return "Mode ?";
-}
-
-function checksLabel(health: EnvironmentHealth | null) {
-  if (!health?.checks) return "";
-  return Object.entries(health.checks)
-    .map(([key, value]) => `${key}: ${value}`)
-    .join("\n");
-}
-
-function EnvironmentStatus({
-  health,
-  error,
-  selectedCompiler,
-  compilerCount,
-}: {
-  health: EnvironmentHealth | null;
-  error: string | null;
-  selectedCompiler: string;
-  compilerCount: number;
-}) {
-  const tone = healthTone(health, error);
-  const label = healthLabel(health, error);
-  const mode = sandboxLabel(health);
-  const compiler = selectedCompiler || (compilerCount > 0 ? `${compilerCount} compilers` : "Compiler ?");
-  const title = [
-    `Backend: ${label}`,
-    `Execution: ${mode}`,
-    selectedCompiler ? `Compiler: ${selectedCompiler}` : `Compilers: ${compilerCount || "unknown"}`,
-    health?.version ? `Version: ${health.version}` : "",
-    error ? `Error: ${error}` : "",
-    checksLabel(health),
-  ].filter(Boolean).join("\n");
-
-  return (
-    <div className={`environment-status ${tone}`} title={title} role="status" aria-label={`Environment ${label}`}>
-      <span className="environment-status-dot" />
-      {tone !== "healthy" && <span className="environment-status-main">{label}</span>}
-      <span className="environment-status-compiler">{compiler}</span>
-    </div>
-  );
+  /** The run setup control, shown beside Run analysis. */
+  runSetup?: ReactNode;
 }
 
 function MoreMenu({
@@ -132,6 +74,66 @@ function MoreMenu({
   );
 }
 
+/** Baseline actions, tucked behind the caret beside Run analysis. */
+function RunMenu({
+  result,
+  baselineResult,
+  diffMode,
+  onSetBaseline,
+  onSetDiffMode,
+  onClearBaseline,
+}: {
+  result: CacheResult | null;
+  baselineResult: CacheResult | null;
+  diffMode: boolean;
+  onSetBaseline: (result: CacheResult) => void;
+  onSetDiffMode: (mode: boolean) => void;
+  onClearBaseline: () => void;
+}) {
+  const ref = useDismissableDetails();
+  const act = (action: () => void) => () => {
+    if (ref.current) ref.current.open = false;
+    action();
+  };
+
+  return (
+    <details ref={ref} className="run-menu">
+      <summary className="btn-primary run-menu-toggle" aria-label="Baseline options" title="Baseline options">
+        <span aria-hidden="true">▾</span>
+        {baselineResult && <span className="run-menu-dot" aria-hidden="true" />}
+      </summary>
+      <div className="popover-menu" role="menu">
+        <button
+          type="button"
+          role="menuitem"
+          className="popover-menu-item"
+          disabled={!result}
+          title="Keep this result; later runs can be compared against it"
+          onClick={act(() => result && onSetBaseline(result))}
+        >
+          {baselineResult ? "Replace baseline with this result" : "Set this result as baseline"}
+        </button>
+        {baselineResult && (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="popover-menu-item"
+              disabled={!result}
+              onClick={act(() => onSetDiffMode(!diffMode))}
+            >
+              {diffMode ? "Stop comparing" : "Compare to baseline"}
+            </button>
+            <button type="button" role="menuitem" className="popover-menu-item" onClick={act(onClearBaseline)}>
+              Clear baseline
+            </button>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function Header({
   activeProductArea,
   compareArea,
@@ -156,6 +158,7 @@ export function Header({
   onPreloadProductArea,
   onRun,
   onCancel,
+  runSetup,
 }: HeaderProps) {
   // Compare groups the cross-CPU, code-variant and what-if views; its link
   // returns to whichever of them was used last.
@@ -214,48 +217,23 @@ export function Header({
           error={environmentHealthError}
           selectedCompiler={selectedCompiler}
           compilerCount={compilerCount}
+          onlyWhenUnhealthy
         />}
       </div>
 
       <div className="header-right">
-        <button
-          className="btn-icon"
-          onClick={onToggleTheme}
-          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-          aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-        >
-          {theme === "dark" ? "☀" : "☾"}
-        </button>
+        {activeProductArea === 'analyze' && runSetup}
 
-        {/* Baseline comparison: one control, only where results live */}
-        {activeProductArea === 'analyze' && result && !isLoading && !baselineResult && (
+        {activeProductArea === 'analyze' && diffMode && (
           <button
-            onClick={() => onSetBaseline(result)}
-            className="btn-compare"
-            title="Keep this result; the next run is compared against it"
+            type="button"
+            className="baseline-chip"
+            onClick={() => onSetDiffMode(false)}
+            title="Stop comparing with the baseline"
           >
-            Set Baseline
+            Comparing to baseline
+            <span aria-hidden="true">×</span>
           </button>
-        )}
-        {activeProductArea === 'analyze' && baselineResult && (
-          <div className={`compare-control${diffMode ? " active" : ""}`}>
-            <button
-              onClick={() => onSetDiffMode(!diffMode)}
-              className={`btn-compare${diffMode ? " active" : " has-baseline"}`}
-              disabled={isLoading || !result}
-              title={diffMode ? "Hide the comparison" : "Compare the current result with the baseline"}
-            >
-              {diffMode ? "Comparing to baseline" : "Compare to baseline"}
-            </button>
-            <button
-              onClick={onClearBaseline}
-              className="btn-icon btn-clear-baseline"
-              title="Clear baseline"
-              aria-label="Clear comparison baseline"
-            >
-              ×
-            </button>
-          </div>
         )}
 
         {activeProductArea === 'analyze' && (isLoading ? (
@@ -270,10 +248,29 @@ export function Header({
             <span className="cancel-x">×</span>
           </button>
         ) : (
-          <button onClick={onRun} className="btn-primary">
-            Run analysis
-          </button>
+          <div className="run-split">
+            <button onClick={onRun} className="btn-primary">
+              Run analysis
+            </button>
+            <RunMenu
+              result={result}
+              baselineResult={baselineResult}
+              diffMode={diffMode}
+              onSetBaseline={onSetBaseline}
+              onSetDiffMode={onSetDiffMode}
+              onClearBaseline={onClearBaseline}
+            />
+          </div>
         ))}
+
+        <button
+          className="btn-icon"
+          onClick={onToggleTheme}
+          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+          aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+        >
+          {theme === "dark" ? "☀" : "☾"}
+        </button>
       </div>
     </header>
   );

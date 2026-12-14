@@ -87,7 +87,6 @@ export function HotLinesPanel({
 
   const filtered = ranked.filter(line => !selectedFile || line.file === selectedFile)
   const shown = filtered.slice(0, 10)
-  const maxValue = Math.max(...shown.map(line => line.value), 1)
   const uniqueFiles = new Set(significant.map(line => line.file).filter(Boolean))
   const sourceLines = code.split('\n')
 
@@ -135,46 +134,38 @@ export function HotLinesPanel({
             if (comparable && line.isNew) classes.push('hotspot-new')
             else if (comparable && (line.delta ?? 0) > 0) classes.push('hotspot-regression')
 
+            const rate = metric === 'l1Misses'
+              ? `${formatPercent(line.missRate)} miss rate`
+              : `${formatPercent(line.value / total)} of total`
+            const location = line.file ? `${fileName(line.file)}:${line.line}` : `Line ${line.line}`
+
             return (
-              <div
+              <button
+                type="button"
                 key={sourceLineKey(line.file, line.line)}
                 className={classes.join(' ')}
+                title={`${location}: ${formatMetricCount(line.value, metric)} (${rate})`}
+                disabled={!isCurrentFile || line.line <= 0}
                 onClick={() => {
-                  if (editorRef.current && line.line > 0 && isCurrentFile) {
+                  if (editorRef.current) {
                     editorRef.current.revealLineInCenter(line.line)
                     editorRef.current.setPosition({ lineNumber: line.line, column: 1 })
                     editorRef.current.focus()
                   }
                 }}
               >
-                <div className="hotspot-header">
-                  <span className="hotspot-location">
-                    {line.file ? `${fileName(line.file)}:${line.line}` : `Line ${line.line}`}
-                    {comparable && line.isNew && <span className="hotspot-badge new">NEW</span>}
-                  </span>
-                  <span className="hotspot-stats">
-                    {formatMetricCount(line.value, metric)}
-                    {comparable && line.delta !== undefined && line.delta !== 0 && (
-                      <span className={`hotspot-delta ${line.delta > 0 ? 'negative' : 'positive'}`}>
-                        {line.delta > 0 ? '▲' : '▼'} {Math.abs(line.delta).toLocaleString()}
-                      </span>
-                    )}
-                    <span className="hotspot-rate">
-                      {metric === 'l1Misses'
-                        ? `(${formatPercent(line.missRate)} miss rate)`
-                        : `(${formatPercent(line.value / total)} of total)`}
+                <span className="hotspot-location">{location}</span>
+                <code className="hotspot-code">{sourceLine ?? ''}</code>
+                <span className="hotspot-stats">
+                  {comparable && line.isNew && <span className="hotspot-badge new">New</span>}
+                  {formatMetricCount(line.value, metric)}
+                  {comparable && line.delta !== undefined && line.delta !== 0 && (
+                    <span className={`hotspot-delta ${line.delta > 0 ? 'negative' : 'positive'}`}>
+                      {line.delta > 0 ? '▲' : '▼'} {Math.abs(line.delta).toLocaleString()}
                     </span>
-                  </span>
-                </div>
-                {sourceLine && (
-                  <div className="hotspot-code">
-                    <code>{sourceLine}</code>
-                  </div>
-                )}
-                <div className="hotspot-bar">
-                  <div className="hotspot-bar-fill" style={{ width: `${(line.value / maxValue) * 100}%` }} />
-                </div>
-              </div>
+                  )}
+                </span>
+              </button>
             )
           })}
         </div>
@@ -189,12 +180,11 @@ export function HotLinesPanel({
           <div className="hotspots resolved">
             {resolved.slice(0, 5).map(line => (
               <div key={sourceLineKey(line.file, line.line)} className="hotspot hotspot-resolved">
-                <div className="hotspot-header">
-                  <span className="hotspot-location">
-                    {line.file ? `${fileName(line.file)}:${line.line}` : `Line ${line.line}`}
-                  </span>
-                  <span className="hotspot-stats resolved">Was {formatMetricCount(valueOf(line), metric)}</span>
-                </div>
+                <span className="hotspot-location">
+                  {line.file ? `${fileName(line.file)}:${line.line}` : `Line ${line.line}`}
+                </span>
+                <span />
+                <span className="hotspot-stats resolved">Was {formatMetricCount(valueOf(line), metric)}</span>
               </div>
             ))}
           </div>

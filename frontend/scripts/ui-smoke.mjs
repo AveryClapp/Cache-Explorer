@@ -165,6 +165,14 @@ async function openHeaderTool(name) {
   assert(new URL(page.url()).searchParams.get('view') === route.view, `${name} navigation did not update the URL`)
 }
 
+// The header run setup button shows CPU profile and opt level; the rest is in its tooltip.
+async function assertRunSetupDetails(expected, label) {
+  const button = page.getByRole('button', { name: /^Run setup/ })
+  await assertVisible(button, `${label} run setup`)
+  const title = await button.getAttribute('title')
+  for (const value of expected) assert(title?.includes(value), `${label} run setup should include "${value}", saw ${JSON.stringify(title)}`)
+}
+
 async function openAdvancedSettings() {
   const advancedPanel = page.locator('#settings-toolbar-advanced')
   if (!await advancedPanel.isVisible().catch(() => false)) {
@@ -961,6 +969,28 @@ async function verifyResultTrustPanel(url) {
   await assertVisible(panel.getByText('1 not modeled', { exact: true }), 'unsupported contract count')
   await assertVisible(panel.getByText('Reproduce locally', { exact: true }), 'local repro command')
 
+  // Baseline actions live behind the caret beside Run analysis.
+  const runMenu = page.locator('.run-menu')
+  await runMenu.locator('summary').click()
+  await runMenu.getByRole('menuitem', { name: 'Set this result as baseline' }).click()
+  assert(await runMenu.locator('.run-menu-dot').count() === 1, 'baseline indicator should show once a baseline is set')
+  await runMenu.locator('summary').click()
+  await runMenu.getByRole('menuitem', { name: 'Compare to baseline' }).click()
+  const chip = page.getByRole('button', { name: /Comparing to baseline/ })
+  await assertVisible(chip, 'comparing-to-baseline chip')
+  await chip.click()
+  assert(await chip.count() === 0, 'chip should clear when comparison stops')
+  await runMenu.locator('summary').click()
+  await runMenu.getByRole('menuitem', { name: 'Clear baseline' }).click()
+  assert(await runMenu.locator('.run-menu-dot').count() === 0, 'baseline indicator should clear')
+
+  // Examples open from the tab bar and close again.
+  assert(await page.locator('#examples-sidebar').count() === 0, 'examples should start closed')
+  await page.getByRole('button', { name: 'Examples', exact: true }).click()
+  await assertVisible(page.locator('#examples-sidebar'), 'examples sidebar')
+  await page.getByRole('button', { name: 'Close examples' }).click()
+  assert(await page.locator('#examples-sidebar').count() === 0, 'examples should close')
+
   await page.unroute('**/compile')
 }
 
@@ -1327,10 +1357,7 @@ async function verifyShareRoundTrip(url) {
   await page.goto(`${url}?s=smoke-seed`, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.getByText('Intel 14th Gen', { exact: true }), 'shared hardware value')
   await assertVisible(page.getByText('-O3', { exact: true }), 'shared optimization value')
-  await assertVisible(page.getByText('Stream', { exact: true }), 'shared prefetch value')
-  await assertVisible(page.getByText('Fast', { exact: true }), 'shared fast-mode value')
-  await assertVisible(page.getByText('1:4', { exact: true }), 'shared sample value')
-  await assertVisible(page.getByText('100K', { exact: true }), 'shared limit value')
+  await assertRunSetupDetails(['Prefetch: Stream', 'Mode: Fast', 'Sample: 1:4', 'Limit: 100K'], 'shared')
   await openAdvancedSettings()
   assert(await page.locator('.toolbar-toggle').evaluate(element => element.classList.contains('active')), 'loop cache toggle should round-trip active')
 
@@ -1357,9 +1384,7 @@ async function verifyShareRoundTrip(url) {
   await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.getByText('Intel 14th Gen', { exact: true }), 'short-link hardware value')
   await assertVisible(page.getByText('-O3', { exact: true }), 'short-link optimization value')
-  await assertVisible(page.getByText('Stream', { exact: true }), 'short-link prefetch value')
-  await assertVisible(page.getByText('Fast', { exact: true }), 'short-link fast-mode value')
-  await assertVisible(page.getByText('100K', { exact: true }), 'short-link limit value')
+  await assertRunSetupDetails(['Prefetch: Stream', 'Mode: Fast', 'Limit: 100K'], 'short-link')
 
   await page.unroute('**/shorten')
   await page.unroute('**/s/smoke-share')

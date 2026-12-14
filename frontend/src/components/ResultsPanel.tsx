@@ -22,6 +22,24 @@ import { SourceAnnotationsPanel } from './SourceAnnotationsPanel'
 import { CacheGrid } from './CacheGrid'
 import { LoadingState } from './LoadingState'
 import { EmptyState } from './EmptyState'
+import { useDismissableDetails } from '../hooks/useDismissableDetails'
+
+function ExportMenu({ onExportJSON, onExportCSV }: { onExportJSON?: () => void; onExportCSV?: () => void }) {
+  const ref = useDismissableDetails()
+  const run = (action?: () => void) => () => {
+    if (ref.current) ref.current.open = false
+    action?.()
+  }
+  return (
+    <details ref={ref} className="export-menu">
+      <summary className="btn btn-small">Export <span aria-hidden="true">▾</span></summary>
+      <div className="popover-menu" role="menu">
+        <button type="button" role="menuitem" className="popover-menu-item" onClick={run(onExportJSON)}>Download JSON</button>
+        <button type="button" role="menuitem" className="popover-menu-item" onClick={run(onExportCSV)}>Download CSV</button>
+      </div>
+    </details>
+  )
+}
 
 interface ResultsPanelProps {
   result: CacheResult | null
@@ -89,16 +107,7 @@ export function ResultsPanel({
       <div className="results-header">
         <span className="results-title">Results</span>
         <div className="results-actions">
-          {result && (
-            <>
-              <button className="btn btn-small" onClick={onExportJSON} title="Download JSON">
-                JSON
-              </button>
-              <button className="btn btn-small" onClick={onExportCSV} title="Download CSV">
-                CSV
-              </button>
-            </>
-          )}
+          {result && <ExportMenu onExportJSON={onExportJSON} onExportCSV={onExportCSV} />}
           <button className="btn btn-small" onClick={onShare} title="Copy link">
             {copied ? 'Copied!' : 'Share'}
           </button>
@@ -117,11 +126,9 @@ export function ResultsPanel({
               <DiffSummary result={result} baselineResult={baselineResult} baselineConfig={baselineConfig} />
             )}
 
-            {/* Metric Cards */}
-            <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode} />
-
-            {/* Hardware Bottleneck Summary */}
+            {/* The answer first, then the numbers behind it */}
             {result.summary && <BottleneckSummaryPanel summary={result.summary} />}
+            <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode} />
 
             {/* Source lines with the most misses: the primary answer */}
             <HotLinesPanel
@@ -154,9 +161,6 @@ export function ResultsPanel({
               />
             )}
 
-            {/* Cache Hierarchy Visualization */}
-            <CacheHierarchyViz result={result} baselineResult={baselineResult} diffMode={diffMode} />
-
             <button
               type="button"
               className="btn results-more-toggle"
@@ -165,11 +169,12 @@ export function ResultsPanel({
               aria-controls="result-detail-sections"
             >
               {showDetails ? 'Hide detail' : 'More detail'}
-              <span className="results-more-hint">CPU model, execution engine, per-level stats</span>
+              <span className="results-more-hint">Cache hierarchy, timing, per-level stats, CPU model</span>
             </button>
 
             {showDetails && (
               <div id="result-detail-sections" className="result-detail-sections">
+                <CacheHierarchyViz result={result} baselineResult={baselineResult} diffMode={diffMode} />
                 {execution && <ExecutionEnginePanel execution={execution} />}
                 {result.sourceAnnotations && <SourceAnnotationsPanel annotations={result.sourceAnnotations} />}
                 <MemoryEvidencePanel result={result} />
