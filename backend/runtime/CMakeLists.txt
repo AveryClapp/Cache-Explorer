@@ -30,7 +30,7 @@ if(NOT WIN32)
     add_library(zig_stubs OBJECT zig_stubs.c)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/zig_stubs.o"
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_OBJECTS:zig_stubs> "${CMAKE_CURRENT_BINARY_DIR}/zig_stubs.o"
-        DEPENDS $<TARGET_OBJECTS:zig_stubs>
+        DEPENDS zig_stubs $<TARGET_OBJECTS:zig_stubs>
         VERBATIM)
     add_custom_target(zig-runtime ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/zig_stubs.o")
 endif()

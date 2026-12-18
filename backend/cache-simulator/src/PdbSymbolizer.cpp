@@ -196,6 +196,15 @@ int wmain(int argc, wchar_t **argv) {
     const auto pdb = std::filesystem::absolute(argv[2]);
     const DWORD size = image_size(image, instruction_pc);
     const auto image_id = identity(image.wstring());
+    // DbgHelp expects a complete native PDB container before it can query
+    // its GUID. Reject truncated or non-MSF inputs before calling it.
+    constexpr char magic[] = "Microsoft C/C++ MSF 7.00\r\n\x1a" "DS\0\0\0";
+    std::array<char, sizeof(magic) - 1> signature{};
+    std::ifstream symbols(pdb, std::ios::binary);
+    if (!symbols.read(signature.data(), signature.size()) ||
+        std::memcmp(signature.data(), magic, signature.size()) != 0)
+      throw std::runtime_error("Cannot read CodeView/PDB identity: invalid native PDB header");
+    symbols.close();
     const auto pdb_id = identity(pdb.wstring());
     if (image_id.age != pdb_id.age ||
         std::memcmp(&image_id.guid, &pdb_id.guid, sizeof(GUID)) != 0)

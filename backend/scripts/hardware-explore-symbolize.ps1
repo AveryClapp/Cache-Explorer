@@ -110,7 +110,9 @@ try {
         throw 'PDB symbolization timed out.'
     }
     if ($process.ExitCode -ne 0) {
-        throw "PDB symbolization failed: $($stderr.Result.Trim())"
+        $reason = $stderr.Result.Trim()
+        if (-not $reason) { $reason = 'native helper exited with status 0x{0:X8}' -f $process.ExitCode }
+        throw "PDB symbolization failed: $reason"
     }
     if ($null -ne $writeFailure) { throw "Could not send code sites: $($writeFailure.Exception.Message)" }
     if ($stderr.Result) { Write-Verbose $stderr.Result.Trim() }

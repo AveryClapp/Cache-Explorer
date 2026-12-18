@@ -17,7 +17,7 @@ $testRoot = Join-Path ([IO.Path]::GetTempPath()) "hardware-explorer-pdb-test-$([
 function Assert-Fails {
     param([scriptblock] $Action, [string] $Pattern)
     try { & $Action } catch {
-        if ($_.Exception.Message -notmatch $Pattern) { throw }
+        if ($_.Exception.Message -notmatch $Pattern) { throw "Expected $Pattern. Got $($_.Exception.Message)" }
         return
     }
     throw "Expected failure matching '$Pattern'."
