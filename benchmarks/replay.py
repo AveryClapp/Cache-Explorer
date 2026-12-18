@@ -24,7 +24,7 @@ def measure(label, args, source, trace=None):
                 trace.seek(0)
                 command = [binary, *OPTIONS, "--expect-trace-end"]
             else:
-                command = [CLI, source, *OPTIONS]
+                command = [args.baseline_cli if i == 0 else CLI, source, *OPTIONS]
             start = perf_counter()
             output = run(command, stdin=trace, stdout=PIPE, stderr=PIPE, env=env, check=True).stdout
             elapsed = perf_counter() - start
@@ -48,6 +48,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--baseline-cli", type=Path, default=CLI, help="Previous launcher for the full CLI trial")
     parser.add_argument("--runs", type=int, default=7)
     args = parser.parse_args()
     if args.runs < 1:

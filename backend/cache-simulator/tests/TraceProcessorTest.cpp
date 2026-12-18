@@ -517,6 +517,24 @@ void test_pin_high_thread_id() {
   std::cout << "[PASS] test_pin_high_thread_id\n";
 }
 
+void test_source_rows_keep_existing_keys_after_limit() {
+  SourceRows<SourceStats> rows;
+  TraceEvent event;
+  event.file = std::string(120, 'a') + "/a.cpp";
+  event.line = 9;
+  const auto original = event.file;
+  rows.get(event, 2)->hits = 7;
+  event.file = "short.c";
+  rows.get(event, 2)->hits = 3;
+  ++event.line;
+  assert(!rows.get(event, 2));
+  event.file = original;
+  --event.line;
+  assert(rows.get(event, 2)->hits == 7);
+  rows.clear();
+  assert(rows.get(event, 2)->hits == 0);
+}
+
 int main() {
   std::cout << "Running TraceProcessor tests...\n\n";
 
@@ -526,6 +544,7 @@ int main() {
   test_repeated_access_hits();
   test_hot_lines_tracking();
   test_source_keys_own_short_filename_storage();
+  test_source_rows_keep_existing_keys_after_limit();
   test_reported_lines_carry_memory_misses();
   test_bottleneck_summary_and_source_annotations();
   test_event_callback();
@@ -558,6 +577,6 @@ int main() {
   test_pin_multibyte_access();
   test_pin_high_thread_id();
 
-  std::cout << "\n=== All 30 TraceProcessor tests passed! ===\n";
+  std::cout << "\n=== All 31 TraceProcessor tests passed! ===\n";
   return 0;
 }

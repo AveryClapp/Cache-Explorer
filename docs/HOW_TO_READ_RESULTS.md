@@ -16,7 +16,7 @@ L3:  89.0% hit rate (329 hits / 41 misses)
 
 ### What Each Number Means
 
-**Events**: Total memory accesses tracked. This includes loads (reads), stores (writes), and instruction fetches.
+**Events** counts trace records, including branch and instruction records. A single data operation can touch multiple cache lines. Multicore runs report data-cache and data-TLB traffic only. Their event counts include instructions and branches, which do not contribute to that traffic.
 
 **Hit Rate**: Percentage of accesses found in that cache level.
 - **95%+ L1 hit rate**: Excellent - your data fits in L1

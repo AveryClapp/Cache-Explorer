@@ -26,14 +26,13 @@ struct CacheLineAccess {
   bool is_write;
 };
 
-inline std::vector<CacheLineAccess>
-split_access_to_cache_lines(const MemoryAccess &access, int line_size) {
+template <typename Visit>
+inline uint64_t visit_cache_lines(const MemoryAccess &access, int line_size, Visit visit) {
   constexpr uint64_t max_lines_per_access = 262144;
-  std::vector<CacheLineAccess> lines;
 
   if (access.size == 0 || line_size <= 0 ||
       (line_size & (line_size - 1)) != 0)
-    return lines;
+    return 0;
 
   uint64_t line_mask = ~(static_cast<uint64_t>(line_size) - 1);
   uint64_t start_line = access.address & line_mask;
@@ -42,17 +41,16 @@ split_access_to_cache_lines(const MemoryAccess &access, int line_size) {
       ((end_line - start_line) / static_cast<uint64_t>(line_size)) + 1;
   if (line_count > max_lines_per_access)
     throw std::length_error("Memory access spans too many cache lines");
-  lines.reserve(static_cast<size_t>(line_count));
-
-  for (uint64_t line = start_line;;) {
-    uint64_t access_address = access.address > line ? access.address : line;
-    lines.push_back({line, access_address, access.is_write});
-    if (line == end_line ||
-        line > std::numeric_limits<uint64_t>::max() -
-                   static_cast<uint64_t>(line_size))
-      break;
-    line += static_cast<uint64_t>(line_size);
+  for (uint64_t line = start_line;; line += line_size) {
+    visit(CacheLineAccess{line, access.address > line ? access.address : line, access.is_write});
+    if (line == end_line) break;
   }
+  return line_count;
+}
 
+inline std::vector<CacheLineAccess>
+split_access_to_cache_lines(const MemoryAccess &access, int line_size) {
+  std::vector<CacheLineAccess> lines;
+  visit_cache_lines(access, line_size, [&](auto line) { lines.push_back(line); });
   return lines;
 }

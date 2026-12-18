@@ -23,21 +23,6 @@ std::string format_percent(double share) {
 
 } // namespace
 
-SourceStats *TraceProcessor::find_or_create_source_stats(std::string_view file,
-                                                         uint32_t line) {
-  if (file.empty())
-    return nullptr;
-
-  SourceKey key{std::string(file), line};
-  auto it = source_stats.find(key);
-  if (it == source_stats.end()) {
-    SourceStats stats{.file = key.file, .line = line};
-    auto [inserted_it, _] = source_stats.emplace(std::move(key), std::move(stats));
-    it = inserted_it;
-  }
-  return &it->second;
-}
-
 void TraceProcessor::process_line_access(const TraceEvent &event,
                                          uint64_t line_addr, bool is_write,
                                          bool is_icache, uint32_t instructions) {
@@ -54,13 +39,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
   if (!is_icache) memory_evidence.record(event, line_addr, result, before,
       cache.get_l1d().get_stats(), cache.get_prefetch_stats().prefetches_useful > useful_before);
 
-  // Track prefetch usefulness
-  if (!is_write && prefetched_addresses.count(line_addr)) {
-    sw_prefetch_stats.useful++;
-    prefetched_addresses.erase(line_addr);
-  }
-
-  SourceStats *source = find_or_create_source_stats(event.file, event.line);
+  SourceStats *source = event.file.empty() ? nullptr : source_stats.get(event);
   if (source != nullptr) {
     if (result.l1_hit)
       source->hits++;
@@ -140,7 +119,7 @@ void TraceProcessor::process(const TraceEvent &event) {
                                                  event.file, event.line, event.branch_backward);
     uint64_t stall = pipeline.on_branch(mispredicted);
     if (SourceStats *source =
-            find_or_create_source_stats(event.file, event.line)) {
+            event.file.empty() ? nullptr : source_stats.get(event)) {
       source->branches++;
       if (mispredicted) {
         source->branch_mispredictions++;
@@ -153,97 +132,17 @@ void TraceProcessor::process(const TraceEvent &event) {
   uint32_t line_size = event.is_icache ? cache.get_l1i().get_line_size()
                                        : cache.get_l1d().get_line_size();
 
-  // Handle software prefetch hints
   if (event.is_prefetch) {
-    sw_prefetch_stats.issued++;
-    // Prefetch the cache line without counting as demand access
-    uint64_t line_addr = (event.address / line_size) * line_size;
-    // Just warm the cache - don't count in stats
-    cache.read(line_addr); // Read brings it into cache
-    prefetched_addresses.insert(line_addr);
-    return; // Don't process further
-  }
-
-  // Handle memcpy - generates reads from source and writes to dest
-  if (event.is_memcpy || event.is_memmove) {
-    if (event.is_memcpy) {
-      mem_intrinsic_stats.memcpy_count++;
-      mem_intrinsic_stats.memcpy_bytes += event.size;
-    } else {
-      mem_intrinsic_stats.memmove_count++;
-      mem_intrinsic_stats.memmove_bytes += event.size;
-    }
-
-    // Process source reads
-    auto src_lines = split_access_to_cache_lines(
-        {event.src_address, event.size, false}, line_size);
-    for (const auto &line_access : src_lines) {
-      process_line_access(event, line_access.line_address, false, false);
-    }
-
-    // Process dest writes
-    auto dst_lines = split_access_to_cache_lines(
-        {event.address, event.size, true}, line_size);
-    for (const auto &line_access : dst_lines) {
-      process_line_access(event, line_access.line_address, true, false);
-    }
+    cache.read(accesses.prefetch(event.address, line_size));
     return;
   }
 
-  // Handle memset - generates writes to destination
-  if (event.is_memset) {
-    mem_intrinsic_stats.memset_count++;
-    mem_intrinsic_stats.memset_bytes += event.size;
-
-    auto lines =
-        split_access_to_cache_lines({event.address, event.size, true}, line_size);
-    for (const auto &line_access : lines) {
-      process_line_access(event, line_access.line_address, true, false);
-    }
-    return;
-  }
-
-  // Track vector statistics
-  if (event.is_vector) {
-    if (event.is_write) {
-      vector_stats.stores++;
-      vector_stats.bytes_stored += event.size;
-    } else {
-      vector_stats.loads++;
-      vector_stats.bytes_loaded += event.size;
-    }
-  }
-
-  // Track atomic statistics
-  if (event.is_atomic) {
-    if (event.is_cmpxchg) {
-      atomic_stats.cmpxchg_count++;
-    } else if (event.is_rmw) {
-      atomic_stats.rmw_count++;
-    } else if (event.is_write) {
-      atomic_stats.store_count++;
-    } else {
-      atomic_stats.load_count++;
-    }
-  }
-
-  // Standard processing for regular loads/stores, vectors, and atomics
-  auto lines = split_access_to_cache_lines(
-      {event.address, event.size, event.is_write}, line_size);
-
-  // Track cross-line accesses for vectors
-  if (event.is_vector && lines.size() > 1) {
-    vector_stats.cross_line_accesses++;
-  }
-
-  // A block's dynamic instruction count is independent of cache-line size.
-  // Charge fetch stalls for every touched line, but count the block only once.
-  bool first_line = true;
-  for (const auto &line_access : lines) {
-    process_line_access(event, line_access.line_address, event.is_write,
-                        event.is_icache, first_line && event.is_icache ? event.size / 4 : 0);
-    first_line = false;
-  }
+  // Charge fetch stalls on every line, but count a block's instructions once.
+  uint32_t instructions = event.is_icache ? event.size / 4 : 0;
+  accesses.process(event, line_size, [&](const CacheLineAccess &line) {
+    process_line_access(event, line.line_address, line.is_write, event.is_icache, instructions);
+    instructions = 0;
+  });
 }
 
 HierarchyStats TraceProcessor::get_stats() const { return cache.get_stats(); }
@@ -304,32 +203,12 @@ void TraceProcessor::reset() {
   cache.reset_stats();
   source_stats.clear();
   code_hotspots.reset();
-  sw_prefetch_stats = {};
-  vector_stats = {};
-  atomic_stats = {};
-  mem_intrinsic_stats = {};
-  prefetched_addresses.clear();
+  accesses = {};
   branch_predictor.reset();
   pipeline.reset();
 }
 
 const CacheSystem &TraceProcessor::get_cache_system() const { return cache; }
-
-const SoftwarePrefetchStats &TraceProcessor::get_software_prefetch_stats() const {
-  return sw_prefetch_stats;
-}
-
-const VectorStats &TraceProcessor::get_vector_stats() const {
-  return vector_stats;
-}
-
-const AtomicStats &TraceProcessor::get_atomic_stats() const {
-  return atomic_stats;
-}
-
-const MemoryIntrinsicStats &TraceProcessor::get_memory_intrinsic_stats() const {
-  return mem_intrinsic_stats;
-}
 
 const BranchPredictionStats &TraceProcessor::get_branch_prediction_stats() const {
   return branch_predictor.stats();

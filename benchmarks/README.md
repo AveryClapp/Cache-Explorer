@@ -14,7 +14,9 @@ trace is captured once. Replay requires byte-identical JSON and complete event
 counts. The final row includes recompilation and execution of `demo-good.c`,
 so it compares event counts and completion status across runs. Compilation can
 change paths and addresses. Timings are wall-clock medians after one warmup
-per binary, with alternating order and seven runs by default. Use an idle host.
+per binary, with alternating order and seven runs by default. Both trials use
+the current launcher unless you pass `--baseline-cli /path/to/previous/hardware-explore`
+to include changes to the launcher. Keep the runtime and plugin fixed. Use an idle host.
 These numbers measure analysis throughput. They do not measure CPU model accuracy.
 
 ## Workload snapshots

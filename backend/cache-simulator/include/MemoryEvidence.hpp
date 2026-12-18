@@ -2,7 +2,9 @@
 #include "CacheSystem.hpp"
 #include "TraceEvent.hpp"
 #include <algorithm>
-#include <map>
+#include "SourceRows.hpp"
+#include <tuple>
+#include <unordered_map>
 #include <optional>
 
 struct AccessEvidence {
@@ -31,10 +33,10 @@ struct LineEvidence {
 // not proof that one particular line caused an eviction.
 class MemoryEvidence {
     CacheHierarchyConfig config_;
-    std::map<std::pair<std::string, uint32_t>, LineEvidence> lines_;
+    SourceRows<LineEvidence> lines_;
     struct Previous { uint64_t address; std::string file; uint32_t line; };
-    std::map<uint64_t, Previous> sets_;
-    std::map<uint64_t, uint64_t> seen_;
+    std::unordered_map<uint64_t, Previous> sets_;
+    std::unordered_map<uint64_t, uint64_t> seen_;
 public:
     uint64_t accesses = 0, dram_fills = 0, omitted_accesses = 0;
     explicit MemoryEvidence(const CacheHierarchyConfig& config) : config_(config) {}
@@ -44,45 +46,61 @@ public:
                 const CacheStats& before, const CacheStats& after, bool prefetched) {
         ++accesses;
         if (result.memory_access) ++dram_fills;
-        AccessEvidence sample;
-        sample.address = address;
-        sample.set = config_.l1_data.get_index(address);
-        sample.tag = config_.l1_data.get_tag(address);
-        sample.hit_level = result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : 4;
-        sample.prefetched = prefetched;
-        sample.miss_class = result.l1_hit ? "hit" : after.compulsory_misses > before.compulsory_misses ? "compulsory" :
-            after.capacity_misses > before.capacity_misses ? "capacity-heuristic" :
-            after.conflict_misses > before.conflict_misses ? "conflict-heuristic" : "unclassified";
-        if (auto previous = seen_.find(address); previous != seen_.end()) sample.reuse_gap = accesses - previous->second - 1;
+        const auto set = config_.l1_data.get_index(address);
+        // Only the first observation or latest miss is shown. Hits still
+        // advance the global reuse and competition history for future misses.
+        if (auto *row = lines_.get(event, 512)) {
+            auto& line = *row;
+            if (!result.l1_hit || !line.accesses) {
+                auto& sample = line.sample;
+                sample = {};
+                sample.address = address;
+                sample.set = set;
+                sample.tag = config_.l1_data.get_tag(address);
+                sample.hit_level = result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : 4;
+                sample.prefetched = prefetched;
+                if (result.l1_hit) sample.miss_class = "hit";
+                else if (after.compulsory_misses > before.compulsory_misses) {
+                    ++line.compulsory;
+                    sample.miss_class = "compulsory";
+                } else if (after.capacity_misses > before.capacity_misses) {
+                    ++line.capacity;
+                    sample.miss_class = "capacity-heuristic";
+                } else if (after.conflict_misses > before.conflict_misses) {
+                    ++line.conflict;
+                    sample.miss_class = "conflict-heuristic";
+                } else {
+                    ++line.unclassified;
+                    sample.miss_class = "unclassified";
+                }
+                if (auto previous = seen_.find(address); previous != seen_.end())
+                    sample.reuse_gap = accesses - previous->second - 1;
+                if (auto it = sets_.find(set); it != sets_.end() && it->second.address != address) {
+                    sample.competing_address = it->second.address;
+                    sample.competing_file = it->second.file;
+                    sample.competing_line = it->second.line;
+                }
+                if (line.accesses) {
+                    const auto prev = line.previous_address;
+                    const auto distance = address > prev ? address - prev : prev - address;
+                    if (distance <= INT64_MAX) sample.stride_bytes = address >= prev ? int64_t(distance) : -int64_t(distance);
+                }
+            }
+            line.previous_address = address;
+            ++line.accesses;
+            if (!result.dtlb_hit) ++line.tlb_misses;
+            if (result.memory_access) ++line.dram_fills;
+            if (!result.l1_hit) ++line.misses;
+        } else ++omitted_accesses;
+
         if (seen_.size() >= 65536) seen_.clear();
         seen_[address] = accesses;
-        auto competitor = sets_.find(sample.set);
-        if (competitor != sets_.end() && competitor->second.address != address) {
-            sample.competing_address = competitor->second.address;
-            sample.competing_file = competitor->second.file;
-            sample.competing_line = competitor->second.line;
+        if (sets_.size() < 65536 || sets_.count(set)) {
+            auto& previous = sets_[set];
+            previous.address = address;
+            previous.file = event.file;
+            previous.line = event.line;
         }
-        if (sets_.size() < 65536 || competitor != sets_.end()) sets_[sample.set] = {address, event.file, event.line};
-        const auto key = std::make_pair(event.file, event.line);
-        if (!lines_.count(key) && lines_.size() >= 512) { ++omitted_accesses; return; }
-        auto& line = lines_[key];
-        line.file = event.file; line.line = event.line;
-        if (line.accesses) {
-            const auto distance = address > line.previous_address ? address - line.previous_address : line.previous_address - address;
-            if (distance <= INT64_MAX) sample.stride_bytes = address >= line.previous_address ? int64_t(distance) : -int64_t(distance);
-        }
-        line.previous_address = address;
-        ++line.accesses;
-        if (!result.dtlb_hit) ++line.tlb_misses;
-        if (result.memory_access) ++line.dram_fills;
-        if (!result.l1_hit) {
-            ++line.misses;
-            if (sample.miss_class == "compulsory") ++line.compulsory;
-            else if (sample.miss_class == "capacity-heuristic") ++line.capacity;
-            else if (sample.miss_class == "conflict-heuristic") ++line.conflict;
-            else ++line.unclassified;
-        }
-        if (!result.l1_hit || line.accesses == 1) line.sample = std::move(sample);
     }
     std::vector<LineEvidence> hottest(size_t limit = 24) const {
         std::vector<LineEvidence> rows;

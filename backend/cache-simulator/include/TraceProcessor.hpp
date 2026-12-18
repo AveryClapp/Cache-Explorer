@@ -14,25 +14,8 @@
 #include "MemoryAccess.hpp"
 #include "MemoryEvidence.hpp"
 #include "PipelineModel.hpp"
+#include "SourceRows.hpp"
 #include "TraceEvent.hpp"
-
-// Own the filename so map keys stay valid across event and map lifetimes.
-struct SourceKey {
-  std::string file;
-  uint32_t line;
-
-  bool operator==(const SourceKey &other) const {
-    return line == other.line && file == other.file;
-  }
-};
-
-struct SourceKeyHash {
-  size_t operator()(const SourceKey &k) const {
-    size_t h = std::hash<std::string>{}(k.file);
-    h ^= std::hash<uint32_t>{}(k.line) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    return h;
-  }
-};
 
 struct SourceStats {
   std::string file;
@@ -84,23 +67,14 @@ private:
   PipelineModel pipeline;
   CodeHotspotTracker code_hotspots;
   MemoryEvidence memory_evidence;
-  std::unordered_map<SourceKey, SourceStats, SourceKeyHash> source_stats;
+  SourceRows<SourceStats> source_stats;
   std::function<void(const EventResult &)> event_callback;
 
-  // Advanced instrumentation statistics
-  SoftwarePrefetchStats sw_prefetch_stats;
-  VectorStats vector_stats;
-  AtomicStats atomic_stats;
-  MemoryIntrinsicStats mem_intrinsic_stats;
-
-  // Track prefetched addresses to measure usefulness
-  std::unordered_set<uint64_t> prefetched_addresses;
+  AccessTracker accesses;
 
   // Helper to process a single cache line access
   void process_line_access(const TraceEvent &event, uint64_t line_addr,
                            bool is_write, bool is_icache, uint32_t instructions = 0);
-  SourceStats *find_or_create_source_stats(std::string_view file,
-                                           uint32_t line);
 
 public:
   explicit TraceProcessor(const CacheHierarchyConfig &cfg);
@@ -136,10 +110,10 @@ public:
   void set_fast_mode(bool enable) { cache.set_fast_mode(enable); }
 
   // Advanced instrumentation statistics getters
-  [[nodiscard]] const SoftwarePrefetchStats &get_software_prefetch_stats() const;
-  [[nodiscard]] const VectorStats &get_vector_stats() const;
-  [[nodiscard]] const AtomicStats &get_atomic_stats() const;
-  [[nodiscard]] const MemoryIntrinsicStats &get_memory_intrinsic_stats() const;
+  [[nodiscard]] const SoftwarePrefetchStats &get_software_prefetch_stats() const { return accesses.software; }
+  [[nodiscard]] const VectorStats &get_vector_stats() const { return accesses.vectors; }
+  [[nodiscard]] const AtomicStats &get_atomic_stats() const { return accesses.atomics; }
+  [[nodiscard]] const MemoryIntrinsicStats &get_memory_intrinsic_stats() const { return accesses.memory; }
 
   // Execution-engine model getters (branch prediction + OoO pipeline)
   [[nodiscard]] const BranchPredictionStats &get_branch_prediction_stats() const;

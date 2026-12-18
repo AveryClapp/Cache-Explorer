@@ -31,4 +31,22 @@ for flags in (["--json"], ["--json", "--cores", "2"], ["--stream"]):
     assert result["events"] == 6002
     assert result["advancedStats"]["atomic"]["rmw"] == 3001
     assert result["advancedStats"]["memoryIntrinsics"]["memmoveCount"] == 3001
+for flags in (["--json"], ["--stream"]):
+    def simulate(trace, profile):
+        data = subprocess.check_output([sim, *flags, "--config", profile], input=trace)
+        return json.loads(data.splitlines()[-1] if flags == ["--stream"] else data)
+
+    for kind in (b"B", b"I"):
+        trace = b"".join(kind + b" 0x1 1 a.c:1 T%d\n" % thread for thread in (1, 2))
+        result = simulate(trace, "educational")
+        assert result["events"] == 2 and result["levels"]["l2"]["misses"] == 0
+    result = simulate(b"L 0x0 4 a.c:1 T1\nL 0x1000 4 a.c:2 T2\n", "embedded")
+    assert result["cacheConfig"]["l3"]["sizeKB"] == 0
+    assert result["timing"]["breakdown"]["memoryCycles"] == 2 * result["timing"]["latencyConfig"]["memory"]
+    timing = result["timing"]
+    assert timing["breakdown"]["tlbMissCycles"] == result["tlb"]["dtlb"]["misses"] * timing["latencyConfig"]["tlbMissPenalty"]
+    assert timing["totalCycles"] == sum(timing["breakdown"].values())
+    sharing = simulate(b"S 0x1000 4 a.c:1 T1\nS 0x1004 4 a.c:2 T2\n", "educational")
+    report = sharing["falseSharing"][0]
+    assert (report["accesses"] if flags == ["--stream"] else report["accessCount"]) == 2
 print("Trace pipe, batch boundary and advanced counter checks passed")
