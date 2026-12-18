@@ -28,10 +28,37 @@ function readMetadata(line) {
   return meta
 }
 
-function distribution(left, right) {
-  const a = left.slice().sort()
-  const b = right.slice().sort()
-  const deltas = left.map((v, i) => right[i] - v).sort()
+// Data rows are ASCII only. Scan the original bytes, avoiding a decoded
+// copy of the entire capture and four temporary strings for every pair.
+function readPair(bytes, start, end, values, line) {
+  for (let field = 0; field < 4; field++) {
+    let value = 0
+    if (field > 1 && (bytes[start] === 116 || bytes[start] === 101)) {
+      const token = bytes[start] === 116 ? 'timeout' : 'error'
+      let i = 0
+      while (i < token.length && bytes[start + i] === token.charCodeAt(i)) i++
+      if (i !== token.length) break
+      start += i
+      value = NaN
+    } else {
+      if (start >= end || bytes[start] < 49 || bytes[start] > 57) break
+      while (start < end && bytes[start] >= 48 && bytes[start] <= 57)
+        value = value * 10 + (bytes[start++] - 48)
+      if (!Number.isSafeInteger(value)) break
+    }
+    values[field] = value
+    if (field === 3 && start === end) return
+    if (bytes[start++] !== 44) break
+  }
+  throw new Error(`Line ${line} needs four positive integers. Check missing samples and clock resolution.`)
+}
+
+// Runs occupy disjoint slices. Sort each in place, then reuse the same
+// three buffers for pooled ranks. Pairing is captured before any sorting.
+function distribution(a, b, deltas) {
+  a.sort()
+  b.sort()
+  deltas.sort()
   const count = a.length
   const metrics = {}
   for (const [i, rank] of ranks.entries()) {
@@ -49,12 +76,11 @@ function distribution(left, right) {
 
 export async function analyzeLatency(bytes, budgetNs) {
   if (bytes.byteLength > MAX_BYTES) throw new Error('Capture exceeds 64 MiB.')
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   // The shortest record needs eight bytes. Only successful pairs enter
   // the sort buffers. Validate sequence numbers against all records.
-  const capacity = Math.min(maxPairs, Math.ceil(bytes.byteLength / 8))
-  const baseline = new Float64Array(capacity)
-  const candidate = new Float64Array(capacity)
+  let baseline, candidate, deltas
+  const stats = start => distribution(baseline.subarray(start, written),
+    candidate.subarray(start, written), deltas.subarray(start, written))
   const runs = [], worst = []
   const failures = { baseline: 0, candidate: 0, pairs: 0 }
   let metadata = null, lineNo = 0, header = false, slower = 0, equal = 0
@@ -62,34 +88,43 @@ export async function analyzeLatency(bytes, budgetNs) {
   function finishRun() {
     if (metadata && events !== metadata.eventsPerRun)
       throw new Error(`Run ${runs.length + 1} does not match the declared event count.`)
-    const stats = distribution(baseline.subarray(runStart, written), candidate.subarray(runStart, written))
-    runs.push({ ...stats, failedPairs: events - stats.count,
+    const run = stats(runStart)
+    runs.push({ ...run, failedPairs: events - run.count,
       ...(budgetNs != null && { budgetNs, exceeded }) })
     exceeded = 0
     runStart = written
     events = 0
   }
-  for (let pos = 0; pos < text.length;) {
+  const values = [0, 0, 0, 0]
+  for (let pos = 0; pos < bytes.length;) {
     lineNo++
-    let end = text.indexOf('\n', pos)
-    if (end === -1) end = text.length
-    if (end - pos > (lineNo === 1 ? 4096 : 100)) throw new Error(`Line ${lineNo} is too long.`)
-    const line = text.slice(pos, end).replace(/\r$/, '')
-    pos = end + 1
-    if (lineNo === 1 && line.startsWith(prefix)) {
-      metadata = readMetadata(line)
-      continue
-    }
+    const start = pos
+    const lf = bytes.indexOf(10, start)
+    const stop = lf < 0 ? bytes.length : lf
+    const end = stop - (bytes[stop - 1] === 13 ? 1 : 0)
+    pos = stop + 1
     if (!header) {
+      if (stop - start > 16384) throw new Error(`Line ${lineNo} is too long.`)
+      const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: lineNo !== 1 })
+      const line = decoder.decode(bytes.subarray(start, end))
+      if (line.length + stop - end > (lineNo === 1 ? 4096 : 100)) throw new Error(`Line ${lineNo} is too long.`)
+      if (lineNo === 1 && line.startsWith(prefix)) {
+        metadata = readMetadata(line)
+        continue
+      }
       if (line !== HEADER) throw new Error(`Expected CSV header “${HEADER}”.`)
+      const declared = metadata ? metadata.runs * metadata.eventsPerRun : maxPairs
+      const capacity = Math.min(maxPairs, declared, Math.ceil(bytes.byteLength / 8))
+      baseline = new Int32Array(capacity)
+      candidate = new Int32Array(capacity)
+      deltas = new Int32Array(capacity)
       header = true
       continue
     }
     if (totalPairs >= maxPairs) throw new Error('Capture exceeds 2 million event pairs.')
-    const values = line.split(',')
-    if (values.length !== 4 || !values.every((value, i) => (i > 1 && /^(timeout|error)$/.test(value)) || /^[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value))))
-      throw new Error(`Line ${lineNo} needs four positive integers. Check missing samples and clock resolution.`)
-    const [run, event, a, b] = values.map(Number)
+    if (stop - start > 100) throw new Error(`Line ${lineNo} is too long.`)
+    readPair(bytes, start, end, values, lineNo)
+    const [run, event, a, b] = values
     if (run === runs.length + 2 && events > 0) finishRun()
     if (run > 1000) throw new Error('Capture exceeds 1,000 runs.')
     if (run !== runs.length + 1 || event !== events + 1)
@@ -102,8 +137,16 @@ export async function analyzeLatency(bytes, budgetNs) {
       if (!Number.isFinite(b)) failures.candidate++
       continue
     }
+    if (written >= baseline.length) throw new Error('Capture exceeds the declared pair count.')
+    // Promote before a large sample so signed differences stay exact.
+    if ((a > 0x7fffffff || b > 0x7fffffff) && baseline instanceof Int32Array) {
+      baseline = new Float64Array(baseline)
+      candidate = new Float64Array(candidate)
+      deltas = new Float64Array(deltas)
+    }
     baseline[written] = a
     if (budgetNs != null && b > budgetNs) exceeded++
+    deltas[written] = b - a
     candidate[written] = b
     written++
     if (b > a) slower++
@@ -117,12 +160,13 @@ export async function analyzeLatency(bytes, budgetNs) {
   if (!totalPairs) throw new Error('No paired events found.')
   finishRun()
   if (metadata && runs.length !== metadata.runs) throw new Error('Capture does not match the declared run count.')
-  if (metadata && !text.endsWith('\n')) throw new Error('Missing final newline. The last timing may be truncated.')
+  if (metadata && bytes.at(-1) !== 10) throw new Error('Missing final newline. The last timing may be truncated.')
+  const pooled = runs.length === 1 ? { count: runs[0].count, metrics: structuredClone(runs[0].metrics) } : stats(0)
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
   return { schemaVersion: 1, kind: 'paired-latency', unit: 'ns', method: 'nearest-rank', sha256,
     metadata, failures, totalPairs,
-    pooled: distribution(baseline.subarray(0, written), candidate.subarray(0, written)), runs, slower, equal, worst }
+    pooled, runs, slower, equal, worst }
 }
 
 // Lower tail P(X <= k) under the largest allowed exceedance rate.

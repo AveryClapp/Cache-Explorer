@@ -95,3 +95,15 @@ test('empirical, independent-event and independent-run evidence have distinct th
     assert.equal(evaluateBudget(clean, 'p99', 100, null, 'runs').status, runs === 59 ? 'pass' : 'insufficient')
   }
 })
+
+test('promotion preserves earlier runs, exact signed deltas and the final pair without LF', async () => {
+  const raw = bytes(`\ufeff${HEADER}\r\n1,1,90,2\r\n2,1,9007199254740991,1\r\n2,2,1,4294967297`)
+  const report = await analyzeLatency(raw)
+  assert.equal(report.runs[0].metrics.max.pairedDelta, -88)
+  assert.equal(report.pooled.metrics.max.baseline, Number.MAX_SAFE_INTEGER)
+  assert.equal(report.pooled.metrics.max.pairedDelta, 4294967296)
+  assert.equal(report.sha256, createHash('sha256').update(raw).digest('hex'))
+  for (const bad of ['err', 'timeou', 'timeoutx', '1,2', '01', '1e1', '1\u0000', '１']) {
+    await assert.rejects(analyzeLatency(bytes(`${HEADER}\n1,1,2,${bad}`)), /Line 2/)
+  }
+})
