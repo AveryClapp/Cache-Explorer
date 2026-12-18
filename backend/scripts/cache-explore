@@ -47,88 +47,7 @@ export CACHE_EXPLORER_SIM="$CACHE_SIM"
 # Pass cache directory
 PASS_CACHE_DIR="${CACHE_EXPLORER_CACHE_DIR:-$HOME/.cache/cache-explorer/passes}"
 
-#######################################
-# Detect platform (OS and architecture)
-# Arguments:
-#   None
-# Outputs:
-#   Platform string (e.g., darwin-arm64, linux-x64)
-#######################################
-detect_platform() {
-  local os arch
-
-  # Detect OS
-  case "$(uname -s)" in
-    Darwin)
-      os="darwin"
-      ;;
-    Linux)
-      os="linux"
-      ;;
-    *)
-      os="unknown"
-      ;;
-  esac
-
-  # Detect architecture
-  case "$(uname -m)" in
-    x86_64|amd64)
-      arch="x64"
-      ;;
-    arm64|aarch64)
-      arch="arm64"
-      ;;
-    *)
-      arch="unknown"
-      ;;
-  esac
-
-  echo "${os}-${arch}"
-}
-
-# Probe once per toolchain and use the same LLVM major for plugin selection.
-# All callers run this in the launcher shell, so both drivers survive dispatch.
-select_clang() {
-  local cc version name bin cxx
-  cc="$(command -v "$1" 2>/dev/null)" || return 1
-  version=$("$cc" --version 2>/dev/null) || return 1
-  version=${version%%$'\n'*}
-  [[ "$version" != *Apple* && "$version" =~ clang[[:space:]]version[[:space:]]([0-9]+)\. ]] || return 1
-  LLVM_MAJOR="${BASH_REMATCH[1]}"
-  export CACHE_EXPLORER_CC="$cc"
-
-  if [[ -z "$COMPILER_PATH" && -n "$CACHE_EXPLORER_CXX" ]] && command -v "$CACHE_EXPLORER_CXX" >/dev/null; then
-    return 0
-  fi
-  name=${cc##*/}
-  bin=${cc%/*}
-  cxx="$bin/clang++"
-  if [[ "$name" == clang-* && -x "$cxx-${name#clang-}" ]]; then cxx="$cxx-${name#clang-}"; fi
-  export CACHE_EXPLORER_CXX="$cxx"
-}
-
-select_toolchain() {
-  local candidate formula prefix
-  if [[ -n "$COMPILER_PATH" ]]; then
-    select_clang "$COMPILER_PATH/clang" && return 0
-    echo "Expected upstream Clang in $COMPILER_PATH" >&2
-    return 1
-  fi
-  for candidate in "$CACHE_EXPLORER_CC" clang clang-{21..17}; do
-    [[ -n "$candidate" ]] && select_clang "$candidate" && return 0
-  done
-  if command -v llvm-config >/dev/null; then
-    select_clang "$(llvm-config --bindir 2>/dev/null)/clang" && return 0
-  fi
-  if command -v brew >/dev/null; then
-    for formula in llvm llvm@{21..17}; do
-      prefix=$(brew --prefix "$formula" 2>/dev/null) || continue
-      select_clang "$prefix/bin/clang" && return 0
-    done
-  fi
-  echo "Upstream LLVM Clang required. Install LLVM and pass --compiler /path/to/llvm/bin." >&2
-  return 1
-}
+source "$SCRIPT_DIR/llvm-toolchain.sh"
 
 # Prefer a matching local build, then a cached or verified downloaded plugin.
 resolve_pass() {
@@ -244,7 +163,7 @@ fi
 COMPILER_PATH=""
 # Compiler wrappers and comparisons dispatch before single-file parsing.
 case "$1" in
-  doctor|build-pass) select_toolchain || unset CACHE_EXPLORER_CC ;;
+  doctor) select_toolchain || unset CACHE_EXPLORER_CC ;;
   compare|experiment|cc|c++|make|cmake)
     if [[ "$1" == compare || "$1" == experiment ]]; then
       previous=""
@@ -385,25 +304,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# cache-sim rejects traces above its 2M-event safety cap, so never ask the
-# runtime for more: unset, 0 or larger limits stop emitting at the cap instead.
-MAX_TRACE_EVENTS=2000000
-if [[ ! "$SAMPLE_RATE" =~ ^[1-9][0-9]{0,6}$ || "$SAMPLE_RATE" -gt 1000000 ]]; then
-  echo "Sample rate must be an integer between 1 and 1000000" >&2
-  exit 2
-fi
-if [[ -n "$EVENT_LIMIT" && ! "$EVENT_LIMIT" =~ ^[0-9]+$ ]]; then
-  echo "Error: --limit must be a non-negative integer" >&2
-  exit 1
-fi
-# Compare as base-10 and treat >7 digits as over the cap, so huge values cannot
-# overflow bash arithmetic and slip past the clamp.
-if [[ -n "$EVENT_LIMIT" ]]; then
-  if [[ ${#EVENT_LIMIT} -gt 7 ]]; then EVENT_LIMIT=$((MAX_TRACE_EVENTS + 1)); else EVENT_LIMIT=$((10#$EVENT_LIMIT)); fi
-fi
-if [[ -z "$EVENT_LIMIT" || "$EVENT_LIMIT" -eq 0 || "$EVENT_LIMIT" -gt "$MAX_TRACE_EVENTS" ]]; then
-  EVENT_LIMIT="$MAX_TRACE_EVENTS"
-fi
+source "$SCRIPT_DIR/trace-runtime.sh"
 
 # For backwards compatibility, set INPUT_FILE to first file
 INPUT_FILE="${INPUT_FILES[0]:-}"
@@ -787,32 +688,16 @@ rm -f "$RUN_DIR/diagnostics"
 # Always emit stage markers to stderr (server parses these for progress)
 echo "[2/2] Simulating cache behavior..." >&2
 
-# Build environment for runtime options
-# The runtime prefers HARDWARE_EXPLORER_* over legacy variables. Pin both
-# prefixes to the settings recorded in provenance, even for the default rate.
-RUN_ENV="HARDWARE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE CACHE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE"
-RUN_ENV="$RUN_ENV HARDWARE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT CACHE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT"
-
-# The LLVM runtime ends a clean run with a '# hardware-explorer-end' trailer.
-# Its absence (signal death) or a cut-off limit is reported in the JSON as
-# traceCompleteness; the program's exit status alone cannot tell us this.
 TRACE_END_ARG="--expect-trace-end"
-
-# Keep program stdout out of the simulator, even if it resembles trace
-# records. Descriptor 3 is the pipeline. Stderr still carries progress.
-run_trace() {
-  env $RUN_ENV HARDWARE_EXPLORER_TRACE=/dev/fd/3 "$BINARY" 3>&1 >/dev/null
-}
-
 set +e
 if [[ -n "$STREAM_OUTPUT" ]]; then
-  run_trace | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
+  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
   PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
+  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
-  run_trace | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
+  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
   PIPE_CODES=("${PIPESTATUS[@]}")
 fi
 set -e

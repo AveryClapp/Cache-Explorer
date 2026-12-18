@@ -3,9 +3,6 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BACKEND_DIR="$(dirname "$SCRIPT_DIR")"
-
-CACHE_SIM="${CACHE_EXPLORER_SIM:-$BACKEND_DIR/cache-simulator/build/cache-sim}"
 
 usage() {
   echo "Usage: cache-explore make [options] [target] [make-args...]"
@@ -55,19 +52,7 @@ fi
 echo "Building with instrumentation..." >&2
 make "CC=\"$SCRIPT_DIR/cache-explore-cc\"" "CXX=\"$SCRIPT_DIR/cache-explore-cxx\"" "${MAKE_ARGS[@]}" >&2
 
-# Optionally run and analyze
 if [[ -n "$RUN_BINARY" ]]; then
-  echo "" >&2
-  echo "=== Analyzing $RUN_BINARY ===" >&2
-
-  if [[ ! -x "$RUN_BINARY" ]]; then
-    echo "Error: Binary not found or not executable: $RUN_BINARY" >&2
-    exit 1
-  fi
-
-  "$RUN_BINARY" 2>&1 | "$CACHE_SIM" --config "$CONFIG" $JSON_OUTPUT
-else
-  echo "" >&2
-  echo "To analyze, run:" >&2
-  echo "  ./your_binary 2>&1 | $CACHE_SIM --config $CONFIG" >&2
+  exec "$SCRIPT_DIR/cache-explore-run" --config "$CONFIG" $JSON_OUTPUT "$RUN_BINARY"
 fi
+echo "To analyze, run: cache-explore run ./your_binary --config $CONFIG" >&2

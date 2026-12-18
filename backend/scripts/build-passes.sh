@@ -31,40 +31,19 @@ if ! [[ "$LLVM_VERSION" =~ ^[0-9]+$ ]] || [ "$LLVM_VERSION" -lt 17 ] || [ "$LLVM
     exit 1
 fi
 
-# Detect OS
-case "$(uname -s)" in
-    Darwin)
-        OS="darwin"
-        ;;
-    Linux)
-        OS="linux"
-        ;;
-    *)
-        echo "Error: Unsupported operating system: $(uname -s)"
-        exit 1
-        ;;
-esac
-
-# Detect architecture
-case "$(uname -m)" in
-    x86_64)
-        ARCH="x64"
-        ;;
-    arm64|aarch64)
-        ARCH="arm64"
-        ;;
-    *)
-        echo "Error: Unsupported architecture: $(uname -m)"
-        exit 1
-        ;;
-esac
-
-echo "Building CacheProfiler for LLVM $LLVM_VERSION on $OS-$ARCH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/llvm-toolchain.sh"
+PLATFORM=$(detect_platform)
+OS=${PLATFORM%-*}
+echo "Building CacheProfiler for LLVM $LLVM_VERSION on $PLATFORM"
 
 # Find LLVM installation
-LLVM_DIR=""
+LLVM_DIR="${3:-}"
 
-if [ "$OS" = "darwin" ]; then
+if [[ -n "$LLVM_DIR" ]]; then
+    LLVM_DIR=$(cd "$LLVM_DIR" && pwd)
+    test -f "$LLVM_DIR/LLVMConfig.cmake" || { echo "Invalid LLVM directory: $LLVM_DIR" >&2; exit 1; }
+elif [ "$OS" = "darwin" ]; then
     # macOS: Check Homebrew paths
     # Check both Apple Silicon and Intel Homebrew locations
     HOMEBREW_PREFIXES=("/opt/homebrew" "/usr/local")
@@ -114,8 +93,6 @@ fi
 
 echo "Found LLVM at: $LLVM_DIR"
 
-# Get script directory and source directory
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$SCRIPT_DIR/../llvm-pass"
 
 if [ ! -f "$SOURCE_DIR/CMakeLists.txt" ]; then
@@ -137,6 +114,12 @@ cmake "$SOURCE_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     || { echo "Error: CMake configuration failed"; exit 1; }
 
+# Never publish a plugin under the wrong ABI version.
+if [[ "$(<CacheProfiler.so.llvm-major)" != "$LLVM_VERSION" ]]; then
+    echo "LLVM version mismatch at $LLVM_DIR" >&2
+    exit 1
+fi
+
 # Build
 ninja \
     || { echo "Error: Build failed"; exit 1; }
@@ -145,7 +128,7 @@ ninja \
 mkdir -p "$OUTPUT_DIR"
 
 # Copy output with versioned name
-OUTPUT_NAME="CacheProfiler-llvm${LLVM_VERSION}-${OS}-${ARCH}.so"
+OUTPUT_NAME="CacheProfiler-llvm${LLVM_VERSION}-${PLATFORM}.so"
 cp "$BUILD_DIR/CacheProfiler.so" "$OUTPUT_DIR/$OUTPUT_NAME"
 
 echo ""

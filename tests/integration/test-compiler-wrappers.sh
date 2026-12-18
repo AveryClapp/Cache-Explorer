@@ -12,13 +12,23 @@ printf '#!/bin/sh\nexit 42\n' > clang
 cp clang clang++
 chmod +x clang clang++
 export PATH="$tmp:$PATH"
-echo 'int main(void) { volatile int n = 4; return n - 4; }' > hello.c
+printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("L 0x12340 4 noise.c:12 T1"); volatile int n = 4; return n - 4; }' > hello.c
 cp hello.c hello.cpp
 "$cli" cc -c hello.c -o hello.o
 "$cli" c++ -c hello.cpp -o hello-cxx.o
 printf 'CC = false\nCXX = false\nhello:\n\t$(CC) -c hello.c -o hello.o\n\t$(CXX) hello.o -o hello\n' > Makefile
 "$cli" make hello
 ./hello 2>&1 | grep 'hardware-explorer-end'
+
+# Program stdout cannot inject trace records. Explicit options override inherited settings.
+for mode in run make; do
+  args=(run --sample 1 ./hello)
+  if [[ $mode == make ]]; then args=(make hello --run ./hello); fi
+  HARDWARE_EXPLORER_SAMPLE_RATE=10 "$cli" "${args[@]}" --json |
+    node -e 'const r = JSON.parse(require("fs").readFileSync(0)); const assert=require("assert");
+      assert(r.traceCompleteness.endMarker); assert(!JSON.stringify(r).includes("noise.c"));
+      if (process.argv[1] === "run") assert(r.events > 0 && r.events === r.traceCompleteness.eventsObserved)' "$mode"
+done
 
 # An explicit LLVM directory takes priority over both PATH and the exported default.
 HARDWARE_EXPLORER_CXX="$tmp/clang++" "$cli" hello.cpp --compiler "$(dirname "$HARDWARE_EXPLORER_CC")" --json --prefetch stream |
