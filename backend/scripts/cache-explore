@@ -19,18 +19,8 @@ PROJECT_ROOT="$(dirname "$BACKEND_DIR")"
 # 1. Top-level build/ directory (cmake from project root)
 # 2. Per-component build/ directories (legacy)
 select_latest_existing() {
-  local selected=""
-
-  for candidate in "$@"; do
-    if [[ -f "$candidate" ]]; then
-      if [[ -z "$selected" || "$candidate" -nt "$selected" ]]; then
-        selected="$candidate"
-      fi
-    fi
-  done
-
-  if [[ -n "$selected" ]]; then
-    echo "$selected"
+  if [[ -f "$2" && ( ! -f "$1" || "$2" -nt "$1" ) ]]; then
+    echo "$2"
   else
     echo "$1"
   fi
@@ -96,174 +86,58 @@ detect_platform() {
   echo "${os}-${arch}"
 }
 
-#######################################
-# Get LLVM major version from a clang command
-# Arguments:
-#   clang_cmd - Path or command name for clang
-# Outputs:
-#   LLVM major version number (e.g., 17, 18, 19)
-#   Returns 1 if version cannot be detected or is Apple clang
-#######################################
-get_llvm_version() {
-  local clang_cmd="$1"
+# Probe once per toolchain and use the same LLVM major for plugin selection.
+# All callers run this in the launcher shell, so both drivers survive dispatch.
+select_clang() {
+  local cc version name bin cxx
+  cc="$(command -v "$1" 2>/dev/null)" || return 1
+  version=$("$cc" --version 2>/dev/null) || return 1
+  version=${version%%$'\n'*}
+  [[ "$version" != *Apple* && "$version" =~ clang[[:space:]]version[[:space:]]([0-9]+)\. ]] || return 1
+  LLVM_MAJOR="${BASH_REMATCH[1]}"
+  export CACHE_EXPLORER_CC="$cc"
 
-  # Parse version from clang --version output
-  local version_output
-  version_output=$("$clang_cmd" --version 2>/dev/null | head -1) || return 1
-
-  # Apple clang uses different versioning - not compatible
-  if echo "$version_output" | grep -qi "apple"; then
-    return 1
-  fi
-
-  # Extract version number (major.minor.patch or major.minor)
-  local version
-  version=$(echo "$version_output" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
-
-  if [[ -z "$version" ]]; then
-    return 1
-  fi
-
-  # Extract major version
-  echo "$version" | cut -d. -f1
-}
-
-command_exists() {
-  local candidate="$1"
-  if [[ "$candidate" == */* ]]; then
-    [[ -x "$candidate" ]]
-  else
-    command -v "$candidate" >/dev/null 2>&1
-  fi
-}
-
-is_upstream_clang() {
-  local candidate="$1"
-  command_exists "$candidate" || return 1
-  ! "$candidate" --version 2>/dev/null | head -1 | grep -qi "apple"
-}
-
-find_upstream_clang() {
-  local candidate=""
-
-  if [[ -n "${COMPILER_PATH:-}" ]]; then
-    candidate="$COMPILER_PATH/clang"
-    is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
-  fi
-
-  if [[ -n "${CACHE_EXPLORER_CC:-}" ]]; then
-    candidate="$CACHE_EXPLORER_CC"
-    is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
-  fi
-
-  if is_upstream_clang clang; then
-    command -v clang
+  if [[ -z "$COMPILER_PATH" && -n "$CACHE_EXPLORER_CXX" ]] && command -v "$CACHE_EXPLORER_CXX" >/dev/null; then
     return 0
   fi
+  name=${cc##*/}
+  bin=${cc%/*}
+  cxx="$bin/clang++"
+  if [[ "$name" == clang-* && -x "$cxx-${name#clang-}" ]]; then cxx="$cxx-${name#clang-}"; fi
+  export CACHE_EXPLORER_CXX="$cxx"
+}
 
-  for version in 21 20 19 18 17; do
-    candidate="clang-$version"
-    if is_upstream_clang "$candidate"; then
-      command -v "$candidate"
-      return 0
-    fi
-  done
-
-  if command -v llvm-config >/dev/null 2>&1; then
-    candidate="$(llvm-config --bindir 2>/dev/null)/clang"
-    is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
+select_toolchain() {
+  local candidate formula prefix
+  if [[ -n "$COMPILER_PATH" ]]; then
+    select_clang "$COMPILER_PATH/clang" && return 0
+    echo "Expected upstream Clang in $COMPILER_PATH" >&2
+    return 1
   fi
-
-  if command -v brew >/dev/null 2>&1; then
-    local formula prefix
-    for formula in llvm llvm@21 llvm@20 llvm@19 llvm@18 llvm@17; do
-      prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
-      candidate="$prefix/bin/clang"
-      is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
+  for candidate in "$CACHE_EXPLORER_CC" clang clang-{21..17}; do
+    [[ -n "$candidate" ]] && select_clang "$candidate" && return 0
+  done
+  if command -v llvm-config >/dev/null; then
+    select_clang "$(llvm-config --bindir 2>/dev/null)/clang" && return 0
+  fi
+  if command -v brew >/dev/null; then
+    for formula in llvm llvm@{21..17}; do
+      prefix=$(brew --prefix "$formula" 2>/dev/null) || continue
+      select_clang "$prefix/bin/clang" && return 0
     done
   fi
-
+  echo "Upstream LLVM Clang required. Install LLVM and pass --compiler /path/to/llvm/bin." >&2
   return 1
 }
 
-find_upstream_clangxx() {
-  if [[ -n "${CACHE_EXPLORER_CXX:-}" ]] && command_exists "$CACHE_EXPLORER_CXX"; then
-    echo "$CACHE_EXPLORER_CXX"
-    return 0
-  fi
-
-  local clang_cmd clang_path clang_dir clang_name candidate
-  clang_cmd="$(find_upstream_clang)" || return 1
-  clang_path="$(command -v "$clang_cmd" 2>/dev/null || echo "$clang_cmd")"
-  clang_dir="$(dirname "$clang_path")"
-  clang_name="$(basename "$clang_path")"
-
-  if [[ "$clang_name" == clang-* ]]; then
-    candidate="$clang_dir/clang++-${clang_name#clang-}"
-    if ! command_exists "$candidate"; then
-      candidate="$clang_dir/clang++"
-    fi
-  else
-    candidate="$clang_dir/clang++"
-  fi
-
-  command_exists "$candidate" || return 1
-  echo "$candidate"
-}
-
-# Make the selected upstream toolchain available to every subcommand. Several
-# subcommands dispatch before the single-file compiler's argument parsing.
-if SELECTED_CC="$(find_upstream_clang 2>/dev/null)"; then
-  export CACHE_EXPLORER_CC="$SELECTED_CC"
-fi
-if SELECTED_CXX="$(find_upstream_clangxx 2>/dev/null)"; then
-  export CACHE_EXPLORER_CXX="$SELECTED_CXX"
-fi
-
-#######################################
-# Resolve the LLVM pass to use
-# Checks: local build -> cached pass -> download
-# Globals:
-#   PASS, COMPILER_PATH, PASS_CACHE_DIR, SCRIPT_DIR
-# Arguments:
-#   None
-# Outputs:
-#   Sets RESOLVED_PASS to the path of the pass to use
-#   Returns 1 on failure
-#######################################
+# Prefer a matching local build, then a cached or verified downloaded plugin.
 resolve_pass() {
-  # 1. Check if local development build exists
-  if [[ -f "$PASS" ]]; then
+  select_toolchain || return 1
+  local llvm_version="$LLVM_MAJOR"
+  # Older local plugins have no version sidecar.
+  if [[ -f "$PASS" && ( ! -f "$PASS.llvm-major" || "$(<"$PASS.llvm-major")" == "$llvm_version" ) ]]; then
     RESOLVED_PASS="$PASS"
     return 0
-  fi
-
-  # 2. Need to detect LLVM version and platform for cached/downloaded passes
-  local clang_cmd=""
-  if ! clang_cmd="$(find_upstream_clang)"; then
-    echo "Error: upstream LLVM clang not found. Please install LLVM/clang." >&2
-    return 1
-  fi
-
-  # Get LLVM version
-  local llvm_version
-  if ! llvm_version=$(get_llvm_version "$clang_cmd"); then
-    # Check if it's Apple clang
-    local version_output
-    version_output=$("$clang_cmd" --version 2>/dev/null | head -1)
-    if echo "$version_output" | grep -qi "apple"; then
-      echo "Error: Apple clang detected. Hardware Explorer requires upstream LLVM." >&2
-      echo "" >&2
-      echo "To fix this, install LLVM via Homebrew:" >&2
-      echo "  brew install llvm" >&2
-      echo "" >&2
-      echo "Then either:" >&2
-      echo "  1. Use --compiler flag: cache-explore --compiler /opt/homebrew/opt/llvm/bin myfile.c" >&2
-      echo "  2. Set environment: export CACHE_EXPLORER_CC=/opt/homebrew/opt/llvm/bin/clang" >&2
-      return 1
-    fi
-    echo "Error: Could not detect LLVM version from: $clang_cmd" >&2
-    return 1
   fi
 
   # Detect platform
@@ -367,70 +241,34 @@ if [[ $# -eq 0 ]]; then
   exit 0
 fi
 
+COMPILER_PATH=""
+# Compiler wrappers and comparisons dispatch before single-file parsing.
 case "$1" in
-  run)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-run" "$@"
+  doctor|build-pass) select_toolchain || unset CACHE_EXPLORER_CC ;;
+  compare|experiment|cc|c++|make|cmake)
+    if [[ "$1" == compare || "$1" == experiment ]]; then
+      previous=""
+      for arg in "$@"; do
+        if [[ "$arg" == --help || "$arg" == -h ]]; then exec "$SCRIPT_DIR/cache-explore-$1" --help; fi
+        if [[ "$previous" == --compiler ]]; then COMPILER_PATH="$arg"; fi
+        previous="$arg"
+      done
+    fi
+    resolve_pass
+    export CACHE_EXPLORER_PASS="$RESOLVED_PASS"
     ;;
-  cmake)
+esac
+
+case "$1" in
+  run|cmake|make|compare|experiment|profiles|workloads|calibration|report|cc|c++|build-pass|cache|doctor|pin)
+    command_name="$1"
+    if [[ "$command_name" == c++ ]]; then command_name=cxx; fi
     shift
-    exec "$SCRIPT_DIR/cache-explore-cmake" "$@"
-    ;;
-  make)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-make" "$@"
-    ;;
-  compare)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-compare" "$@"
-    ;;
-  experiment)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-experiment" "$@"
-    ;;
-  profiles)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-profiles" "$@"
-    ;;
-  workloads)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-workloads" "$@"
+    exec "$SCRIPT_DIR/cache-explore-$command_name" "$@"
     ;;
   latency)
     shift
     exec node "$SCRIPT_DIR/latency.mjs" "$@"
-    ;;
-  calibration)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-calibration" "$@"
-    ;;
-  report)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-report" "$@"
-    ;;
-  cc)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-cc" "$@"
-    ;;
-  c++)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-cxx" "$@"
-    ;;
-  build-pass)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-build-pass" "$@"
-    ;;
-  cache)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-cache" "$@"
-    ;;
-  doctor)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-doctor" "$@"
-    ;;
-  pin)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-pin" "$@"
     ;;
   --help|-h)
     main_usage
@@ -451,7 +289,6 @@ SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
 EVENT_LIMIT=""
 PREFETCH=""
 PREFETCH_DEGREE=""
-COMPILER_PATH=""  # Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)
 MULTI_FILE=""  # Flag to enable multi-file compilation
 FAST_MODE=""  # Flag to disable 3C miss classification for speed
 CACHE_SEGMENTS=""  # Flag to enable segment caching for repeated loops
@@ -478,7 +315,7 @@ usage() {
   echo "  --sample <N>      Sample 1 in N events (e.g., 100 = 1% sampling)"
   echo "  --limit <N>       Stop after N events (e.g., 1000000 = 1M events max)"
   echo "  --prefetch <type> Enable prefetching: none|next|stream|stride|adaptive|intel"
-  echo "  --prefetch-degree <N>  How many lines to prefetch ahead (default: 4)"
+  echo "  --prefetch-degree <N>  How many lines to prefetch ahead (default: 2)"
   echo "  --compiler <path> Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)"
   echo "  --fast            Fast mode: ~3x speedup, skips 3C miss classification"
   echo "  --cache-segments  Cache repeated loop segments for speedup (experimental)"
@@ -592,9 +429,10 @@ if [[ ${#LAB_ARGS[@]} -gt 0 ]]; then
     echo "Error: Hardware Lab requires batch JSON, not streaming" >&2; exit 1
   fi
 fi
-CHECK_OPTIONS=()
-if [[ -n "$PREFETCH" ]]; then CHECK_OPTIONS+=(--prefetch "$PREFETCH"); fi
-"$CACHE_SIM" --config "$CONFIG" $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" "${CHECK_OPTIONS[@]}" --check-config
+PREFETCH_ARGS=()
+if [[ -n "$PREFETCH" ]]; then PREFETCH_ARGS+=(--prefetch "$PREFETCH"); fi
+if [[ -n "$PREFETCH_DEGREE" ]]; then PREFETCH_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE"); fi
+"$CACHE_SIM" --config "$CONFIG" $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" "${PREFETCH_ARGS[@]}" --check-config
 
 # Check dependencies - resolve pass (supports local build, cached, or download)
 if ! resolve_pass; then
@@ -613,65 +451,20 @@ if [[ ! -f "$CACHE_SIM" ]]; then
   exit 1
 fi
 
-# Find clang - prefer --compiler flag, then env, then versioned (CI), then unversioned (local)
-find_clang() {
-  find_upstream_clang
-}
-
-find_clangxx() {
-  find_upstream_clangxx
-}
-
-# Find LLVM bin directory (for opt, llc, etc.)
-find_llvm_bin() {
-  # Check --compiler flag (path to LLVM bin directory)
-  if [[ -n "$COMPILER_PATH" && -d "$COMPILER_PATH" ]]; then
-    echo "$COMPILER_PATH"
-    return
-  fi
-  # Try to find from the selected upstream clang location.
-  local clang_path
-  clang_path="$(find_upstream_clang 2>/dev/null || true)"
-  clang_path="$(command -v "$clang_path" 2>/dev/null || echo "$clang_path")"
-  if [[ -n "$clang_path" ]]; then
-    dirname "$clang_path"
-    return
-  fi
-  # Check common homebrew locations
-  for dir in /opt/homebrew/opt/llvm/bin /opt/homebrew/opt/llvm@20/bin /usr/local/opt/llvm/bin; do
-    if [[ -d "$dir" && -x "$dir/opt" ]]; then
-      echo "$dir"
-      return
-    fi
-  done
-  # Check versioned paths (Ubuntu)
-  for ver in 21 20 19 18 17 16 15; do
-    if [[ -d "/usr/lib/llvm-$ver/bin" ]]; then
-      echo "/usr/lib/llvm-$ver/bin"
-      return
-    fi
-  done
-  # Fallback - assume tools are in PATH
-  echo ""
-}
-
 # Detect language from file extension
 EXT="${INPUT_FILE##*.}"
 case "$EXT" in
   c)
     LANG="c"
-    COMPILER="$(find_clang)"
-    BASENAME=$(basename "$INPUT_FILE" .c)
+    COMPILER="$CACHE_EXPLORER_CC"
     ;;
   cpp|cc|cxx|C)
     LANG="c++"
-    COMPILER="$(find_clangxx)"
-    BASENAME=$(basename "$INPUT_FILE" ."$EXT")
+    COMPILER="$CACHE_EXPLORER_CXX"
     ;;
   rs)
     LANG="rust"
     COMPILER="rustc"
-    BASENAME=$(basename "$INPUT_FILE" .rs)
     ;;
   zig)
     # Delegate to cache-explore-zig wrapper with reconstructed args
@@ -806,16 +599,10 @@ if [[ "$LANG" == "rust" ]]; then
   fi
 
   # Find LLVM tools directory
-  LLVM_BIN="$(find_llvm_bin)"
-  if [[ -z "$LLVM_BIN" ]]; then
-    OPT_CMD="opt"
-    LLC_CMD="llc"
-    CLANG_CMD="clang"
-  else
-    OPT_CMD="$LLVM_BIN/opt"
-    LLC_CMD="$LLVM_BIN/llc"
-    CLANG_CMD="$LLVM_BIN/clang"
-  fi
+  LLVM_BIN="${CACHE_EXPLORER_CC%/*}"
+  OPT_CMD="$LLVM_BIN/opt"
+  LLC_CMD="$LLVM_BIN/llc"
+  CLANG_CMD="$CACHE_EXPLORER_CC"
 
   # Verify LLVM tools exist
   if ! command -v "$OPT_CMD" &>/dev/null && [[ ! -x "$OPT_CMD" ]]; then
@@ -977,7 +764,7 @@ STUB_EOF
     rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ" "$RUN_DIR/diagnostics"
   fi  # End of std/no_std conditional
 
-elif ! env $PASS_ENV $COMPILER $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
+elif ! env $PASS_ENV "$COMPILER" $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
   -I"$RUNTIME_INC" \
   "${INCLUDES[@]}" \
   "${DEFINES[@]}" \
@@ -1011,18 +798,6 @@ RUN_ENV="$RUN_ENV HARDWARE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT CACHE_EXPLORER_MAX_E
 # traceCompleteness; the program's exit status alone cannot tell us this.
 TRACE_END_ARG="--expect-trace-end"
 
-# Build prefetch flags for cache-sim
-PREFETCH_ARG=""
-if [[ -n "$PREFETCH" ]]; then
-  PREFETCH_ARG="--prefetch $PREFETCH"
-  # Default to aggressive prefetching (4 lines) to match Intel hardware
-  if [[ -n "$PREFETCH_DEGREE" ]]; then
-    PREFETCH_ARG="$PREFETCH_ARG --prefetch-degree $PREFETCH_DEGREE"
-  else
-    PREFETCH_ARG="$PREFETCH_ARG --prefetch-degree 4"
-  fi
-fi
-
 # Keep program stdout out of the simulator, even if it resembles trace
 # records. Descriptor 3 is the pipeline. Stderr still carries progress.
 run_trace() {
@@ -1031,13 +806,13 @@ run_trace() {
 
 set +e
 if [[ -n "$STREAM_OUTPUT" ]]; then
-  run_trace | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT $PREFETCH_ARG $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
+  run_trace | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
   PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT $PREFETCH_ARG $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
+  run_trace | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
-  run_trace | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $PREFETCH_ARG $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
+  run_trace | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
   PIPE_CODES=("${PIPESTATUS[@]}")
 fi
 set -e

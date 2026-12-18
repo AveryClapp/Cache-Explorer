@@ -15,6 +15,7 @@ import { discoverCompilers, getDefaultCompiler } from './compilers.js';
 import { listHardwareProfiles, getHardwareProfile } from './hardwareProfiles.js';
 
 import { prepareCompile, executeCompile, compileFlags, hardwareOptionError } from './services/compile.js';
+import { comparisonFidelity, experimentReport } from './services/comparison.js';
 import { runSandboxPlan } from './services/sandboxPlan.js';
 import { CONFIG } from './config.js';
 import { createErrorResponse } from './services/errorParser.js';
@@ -157,6 +158,7 @@ function attachResultProvenance(result, options) {
   if (!result || typeof result !== 'object') return result;
   attachHardwareProfile(result, options.config);
   result.provenance = resultProvenance(options, result.provenance || {});
+  if (result.prefetch) result.provenance.fidelity.prefetchDegree = result.prefetch.degree;
   const coverage = result.traceCompleteness;
   if (coverage?.endMarker === false || coverage?.countMismatch || coverage?.limitReached) {
     result.provenance.fidelity.trace = coverage.countMismatch || !coverage.endMarker ? 'incomplete' : 'limited';
@@ -255,23 +257,6 @@ function normalizeStructuredVariant(variant) {
     optLevel: typeof variant.optLevel === 'string' ? variant.optLevel : undefined,
     prefetch: typeof variant.prefetch === 'string' ? variant.prefetch : undefined,
     limit: variant.limit === undefined ? undefined : normalizeEventLimit(variant.limit),
-  };
-}
-
-function estimatedCyclesFromExperimentRow(row) {
-  const value = row?.estimatedCycles;
-  if (typeof value === 'number' && value > 0) return value;
-  return null;
-}
-
-function topSourceFromExperimentRow(row) {
-  const topSource = row?.topSource;
-  if (!topSource || typeof topSource !== 'object') return undefined;
-  if (!topSource.file || !topSource.line) return undefined;
-  return {
-    file: topSource.file,
-    line: topSource.line,
-    subsystem: topSource.subsystem,
   };
 }
 
@@ -532,28 +517,9 @@ async function compareSource(req, configs, variant = {}, specs) {
 }
 
 async function compareVariants(req, configs, variants) {
-  const results = {};
-  const summary = [];
-  const baseline = new Map();
-  for (const [index, variant] of variants.entries()) {
-    const group = await compareSource(req, configs, variant);
-    results[variant.id] = group;
-    for (const row of group.summary || []) {
-      const { config } = row;
-      const cycles = estimatedCyclesFromExperimentRow(row);
-      const fidelity = group.configs?.[config]?.provenance?.fidelity;
-      const comparable = fidelity?.trace === 'full' && !fidelity.cacheSegments && row.events > 0;
-      if (index === 0) baseline.set(config, comparable ? cycles : null);
-      const base = baseline.get(config);
-      const delta = comparable && cycles && base ? cycles - base : null;
-      summary.push({
-        ...row, variant: variant.id, variantSpec: variant.spec, estimatedCycles: cycles,
-        cycleDelta: delta, cycleDeltaPercent: delta !== null ? delta / base : null,
-        topSource: topSourceFromExperimentRow(row),
-      });
-    }
-  }
-  return { source: 'variant-sources', baselineVariant: variants[0].id, summary, variants: results };
+  const results = Object.create(null);
+  for (const variant of variants) results[variant.id] = await compareSource(req, configs, variant);
+  return experimentReport(variants, results);
 }
 
 app.post(['/compare', '/experiment'], async (req, res) => {
@@ -576,23 +542,11 @@ app.post(['/compare', '/experiment'], async (req, res) => {
     const json = structured ? await compareVariants(req, configs, variants)
       : await compareSource(req, configs, undefined, variants);
     const groups = experiment ? Object.values(json.variants) : [json];
-    const rows = groups.flatMap(group => Object.values(group.configs ?? {}));
-    const traces = rows.map(row => row?.provenance?.fidelity?.trace);
-    const { sample = 1, fast, cacheSegments } = req.body;
-    const limits = [...new Set(rows.map(row => row?.provenance?.fidelity?.eventLimit).filter(Number.isFinite))];
-    const policies = new Set(rows.map(row => row?.provenance?.fidelity?.prefetch).filter(Boolean));
-    const trace = !rows.length || traces.some(t => !t || t === 'incomplete') ? 'incomplete'
-      : traces.includes('limited') ? 'limited' : sample > 1 ? 'sampled' : 'full';
     json.provenance = aggregateProvenance(json.provenance, {
       resultKind: experiment ? 'hardware-experiment' : 'hardware-comparison',
       executor: 'direct-dev', configs,
       ...(experiment && { variants: variants.map(v => v.spec ?? v) }),
-      fidelity: {
-        trace, sampleRate: sample, eventLimit: limits.length === 1 ? limits[0] : undefined,
-        ...(limits.length > 1 && { eventLimits: limits }),
-        fastMode: fast === true, cacheSegments: cacheSegments === true,
-        prefetch: policies.size > 1 ? 'mixed' : [...policies][0],
-      },
+      fidelity: comparisonFidelity(groups),
       caveats: [experiment
         ? 'Variant deltas compare simulator estimates relative to the first variant for each hardware profile.'
         : 'Each profile replays the same traced program through simulator models.'],

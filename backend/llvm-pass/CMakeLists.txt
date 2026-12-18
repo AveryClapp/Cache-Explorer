@@ -20,6 +20,8 @@ add_library(CacheProfiler MODULE
     CacheExplorerPass.cpp
 )
 
+file(GENERATE OUTPUT "$<TARGET_FILE:CacheProfiler>.llvm-major" CONTENT "${LLVM_VERSION_MAJOR}\n")
+
 target_include_directories(CacheProfiler PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${LLVM_INCLUDE_DIRS}

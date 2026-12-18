@@ -86,7 +86,7 @@ export function compileFlags(plan, extraDefines = []) {
     args.push('-D', value === undefined || value === '' ? name : name + '=' + value);
   }
   for (const define of extraDefines) args.push('-D', define);
-  args.push('--prefetch', prefetch);
+  args.push('--prefetch', prefetch, '--prefetch-degree', '2');
   if (plan.compiler) args.push('--compiler', plan.compiler.path);
   args.push('--sample', String(sampleRate), '--limit', String(eventLimit));
   if (fastMode) args.push('--fast');

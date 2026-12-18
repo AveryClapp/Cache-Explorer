@@ -16,8 +16,30 @@ on:
         default: true
         type: boolean
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - id: resolve
+        run: |
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          [[ "$RELEASE_TAG" == v* ]]
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: source
     name: Build LLVM ${{ matrix.llvm-version }} (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -34,6 +56,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
 
       - name: Install LLVM (Linux)
         if: runner.os == 'Linux'
@@ -63,7 +88,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: build
+    needs: [source, build]
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -75,6 +100,13 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: Verify tag still points to the built revision
+        env:
+          BUILT_COMMIT: ${{ needs.source.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$BUILT_COMMIT"
 
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -86,19 +118,11 @@ jobs:
           mkdir -p release-assets
           find ./artifacts -name "*.so" -exec cp {} ./release-assets/ \;
           cd release-assets
-          sha256sum *.so | sort -k2 > SHA256SUMS
+          git rev-parse HEAD > SOURCE_COMMIT
+          sha256sum SOURCE_COMMIT *.so | sort -k2 > SHA256SUMS
           cat SHA256SUMS
           cd ..
           ls -la ./release-assets/
-
-      - name: Determine tag
-        id: get-tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
-          else
-            echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-          fi
 
       - name: Attest release assets
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
@@ -108,18 +132,19 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
-          tag_name: ${{ steps.get-tag.outputs.tag }}
-          name: Hardware Explorer ${{ steps.get-tag.outputs.tag }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Hardware Explorer ${{ env.RELEASE_TAG }}
           files: |
             ./release-assets/*.so
             ./release-assets/SHA256SUMS
+            ./release-assets/SOURCE_COMMIT
           draft: false
-          prerelease: ${{ contains(steps.get-tag.outputs.tag, '-') || (github.event_name == 'workflow_dispatch' && inputs.prerelease) }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') || (github.event_name == 'workflow_dispatch' && inputs.prerelease) }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Dispatch release validation
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.get-tag.outputs.tag }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: gh workflow run release-validation.yml --ref main -f tag="$TAG"

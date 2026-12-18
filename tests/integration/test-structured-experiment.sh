@@ -172,6 +172,9 @@ const prefetchData = await postExperiment({
 })
 
 assert.equal(prefetchData.provenance.fidelity.prefetch, 'mixed')
+const streamRun = prefetchData.variants.stream.configs.intel
+assert.equal(streamRun.prefetch.degree, 2)
+assert.equal(streamRun.provenance.fidelity.prefetchDegree, 2)
 assert.equal(prefetchData.provenance.fidelity.eventLimit, undefined)
 assert.deepEqual(prefetchData.provenance.fidelity.eventLimits, [100000, 110000])
 const noneSummary = prefetchData.summary?.find(item => item.variant === 'none')

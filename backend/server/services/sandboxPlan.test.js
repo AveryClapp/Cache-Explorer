@@ -7,7 +7,11 @@ const good = cycles => ({ stdout: JSON.stringify({
   levels: { l1d: { hitRate: 0.5 } }, events: 100, summary: { estimatedCycles: cycles },
   traceCompleteness: { endMarker: true, limitReached: false },
 }), stderr: '' });
-const decorate = (result, options) => { result.provenance = { sandbox: options.sandbox }; };
+const decorate = (result, options) => {
+  result.provenance = { sandbox: options.sandbox, fidelity: {
+    trace: options.sampleRate > 1 ? 'sampled' : 'full', cacheSegments: options.segmentCaching,
+  } };
+};
 
 test('every variant/profile runs in isolation with one deadline and output budget', async () => {
   const calls = [];
@@ -65,5 +69,15 @@ test('missing trailer excludes the run and baseline deltas', async () => {
   const result = await runSandboxPlan(body, ['amd'], variants, null, decorate,
     async o => o.code === 'base' ? { stdout: '{"levels":{}}', stderr: '' } : good(30));
   assert.equal(result.failures[0].type, 'incomplete_trace');
+  assert.equal(result.provenance.fidelity.trace, 'incomplete');
   assert.equal(result.summary[0].cycleDelta, null);
+});
+
+test('sampled and segment-cached experiments retain estimates without definitive deltas', async () => {
+  for (const options of [{ sample: 2 }, { cacheSegments: true }]) {
+    const report = await runSandboxPlan({ ...body, ...options }, ['amd'], ['base', 'alt'], null, decorate, async () => good(50));
+    assert.equal(report.summary[1].estimatedCycles, 50);
+    assert.equal(report.summary[1].cycleDelta, null);
+    assert.equal(report.provenance.fidelity.trace, options.sample ? 'sampled' : 'full');
+  }
 });

@@ -206,18 +206,16 @@ fi
 # Run instrumented binary and pipe directly to cache-sim
 echo '{"type": "progress", "stage": "running"}' >&2
 
-# Use text mode (stdout) and pipe directly to cache-sim. The sandbox API waits
-# for completion, so emit one JSON result instead of the interactive NDJSON
-# stream used by a directly attached CLI.
-export CACHE_EXPLORER_OUTPUT="-"
+# Keep program output separate from the runtime trace on descriptor 3.
+export HARDWARE_EXPLORER_TRACE=/dev/fd/3
 export CACHE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE"
 export CACHE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT"
 
-SIM_ARGS=(--config "$CONFIG" --prefetch "$PREFETCH" --json "${EXTRA_SIM_ARGS[@]}")
+SIM_ARGS=(--config "$CONFIG" --prefetch "$PREFETCH" --prefetch-degree 2 --json "${EXTRA_SIM_ARGS[@]}")
 if [[ "$LANGUAGE" != zig ]]; then SIM_ARGS+=(--expect-trace-end); fi
 if [[ "$FAST_MODE" == 1 ]]; then SIM_ARGS+=(--fast); fi
 if [[ "$CACHE_SEGMENTS" == 1 ]]; then SIM_ARGS+=(--cache-segments); fi
 
 # The simulator is the last pipeline stage. Non-zero program return values
 # are valid, and the trace marker reports abnormal termination or timeout.
-timeout 10s "$OUTPUT_BIN" 2>/dev/null | "$SIM" "${SIM_ARGS[@]}"
+timeout 10s "$OUTPUT_BIN" 3>&1 >/dev/null 2>/dev/null | "$SIM" "${SIM_ARGS[@]}"

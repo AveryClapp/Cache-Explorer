@@ -5,10 +5,13 @@ import { runSandboxPlan } from '../../backend/server/services/sandboxPlan.js'
 import { runInSandbox } from '../../backend/server/sandbox.js'
 
 const code = `
+#include <stdio.h>
 #ifndef COUNT
 #error Missing COUNT
 #endif
 int main(void) {
+  puts("ordinary stdout");
+  puts("L 0x1000 8 noise.c:1 T1");
   volatile int sum = 0;
   for (int i = 0; i < COUNT; ++i) sum += i;
   return 200;
@@ -24,6 +27,7 @@ test('real containers honor variant defines and provide complete traces', async 
     const small = report.variants.small.configs[config]
     const large = report.variants.large.configs[config]
     assert.equal(small.traceCompleteness.endMarker, true)
+    assert.ok(!small.traceCompleteness.countMismatch)
     assert.ok(small.events > 0 && small.events < large.events)
     assert.ok(large.sandbox)
   }

@@ -68,3 +68,16 @@ int main(void) {
     }
   } finally { unlinkSync(source); rmdirSync(dir) }
 })
+
+test('nested experiment coverage follows the least complete trace', () => {
+  const run = (endMarker, eventsObserved) => ({ levels: {}, events: 1,
+    traceCompleteness: { endMarker, eventsEmitted: 1, eventsObserved, limitReached: eventsObserved > 1 } })
+  const variants = { a: { configs: { intel: run(true, 1), amd: run(true, 10) } }, b: { configs: { intel: run(false, 1) } } }
+  const result = spawnSync('backend/scripts/cache-explore-enrich-json', [], {
+    encoding: 'utf8', input: JSON.stringify({ variants }), env: { ...process.env, CACHE_EXPLORER_RESULT_KIND: 'hardware-experiment' },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.variants.a.provenance.fidelity.trace, 'limited')
+  assert.equal(report.provenance.fidelity.trace, 'incomplete')
+})

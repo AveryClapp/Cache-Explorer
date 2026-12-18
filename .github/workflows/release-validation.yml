@@ -25,6 +25,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check out the release tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
       - name: Download release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,6 +42,7 @@ jobs:
             --repo "$REPO" \
             --dir release-validation \
             --pattern 'CacheProfiler-*.so' \
+            --pattern 'SOURCE_COMMIT' \
             --pattern 'SHA256SUMS'
           test -s release-validation/SHA256SUMS
           ls -la release-validation
@@ -47,7 +54,8 @@ jobs:
         run: |
           cd release-validation
           sha256sum -c SHA256SUMS
-          for asset in CacheProfiler-*.so; do
+          test "$(cat SOURCE_COMMIT)" = "$(git rev-parse HEAD)"
+          for asset in SOURCE_COMMIT CacheProfiler-*.so; do
             gh attestation verify "$asset" --repo "$REPO"
           done
 

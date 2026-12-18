@@ -1,3 +1,4 @@
+import { comparisonFidelity, experimentReport } from './comparison.js';
 import { runInSandbox } from '../sandbox.js';
 import { CONFIG } from '../config.js';
 import { normalizeEventLimit, sandboxSource, normalizeRequestTimeout, validateWorkPlan } from './requestValidation.js';
@@ -44,10 +45,8 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
   const inputs = plans.map(v => prepare(body, v));
   const deadline = performance.now() + normalizeRequestTimeout(body.timeout);
   let remaining = CONFIG.memory.maxOutputBuffer;
-  const summary = [];
   const results = Object.create(null);
   const failures = [];
-  const baseline = new Map();
   const caveats = ['Each profile runs in a separate sandbox. Program inputs and execution must be deterministic for comparable results.'];
   const provenance = { resultKind: experiment ? 'hardware-experiment' : 'hardware-comparison',
     executor: 'sandbox', configs, caveats };
@@ -87,21 +86,17 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
       const { levels, profile, events } = data;
       const estimate = data.summary ?? {};
       const cycles = estimate.estimatedCycles > 0 ? estimate.estimatedCycles : null;
-      const eligible = !data.traceCompleteness.limitReached && input.sampleRate === 1 && data.events > 0;
       const row = { config, profile, events, primaryBottleneck: estimate.primaryBottleneck ?? 'unknown',
         estimatedCycles: cycles, confidence: estimate.confidence ?? 'unknown', topSource: estimate.topSource,
         bottleneckShare: estimate.bottleneckShare, hitRates: { l1d: (levels.l1d ?? levels.l1)?.hitRate,
           l2: levels.l2?.hitRate, l3: levels.l3?.hitRate } };
       group.summary.push(row);
-      if (index === 0) baseline.set(config, eligible ? cycles : null);
-      const base = baseline.get(config);
-      const delta = eligible && cycles != null && base != null ? cycles - base : null;
-      summary.push({ ...row, variant: variant.id, variantSpec: variant.spec, cycleDelta: delta,
-        cycleDeltaPercent: base && delta != null ? delta / base : null });
     }
+    group.provenance.fidelity = comparisonFidelity([group], group.summary.length < configs.length);
   }
+  provenance.fidelity = comparisonFidelity(Object.values(results), failures.length > 0);
   if (failures.length) caveats.push('Some runs failed or were skipped. See failures for each affected profile.');
   return experiment
-    ? { source: 'variant-sources', baselineVariant: plans[0].id, variants: results, summary, provenance, failures }
+    ? { ...experimentReport(plans, results), provenance, failures }
     : { ...results.baseline, failures };
 }
