@@ -1,10 +1,20 @@
 import type { AdvancedStats } from '../types'
 
-interface AdvancedStatsPanelProps {
-  stats: AdvancedStats
+function kilobytes(bytes: number) {
+  return (bytes / 1024).toFixed(1) + ' KB'
 }
 
-export function AdvancedStatsPanel({ stats }: AdvancedStatsPanelProps) {
+function Stat({ label, value, warning }: { label: string, value: number | string, warning?: boolean }) {
+  return (
+    <div className={warning ? 'stat-row warning' : 'stat-row'}>
+      <span>{label}:</span>
+      <span>{value.toLocaleString()}</span>
+    </div>
+  )
+}
+
+export function AdvancedStatsPanel({ stats }: { stats: AdvancedStats }) {
+  const { vector, atomic, memoryIntrinsics: memory, softwarePrefetch: prefetch } = stats
   return (
     <div className="panel">
       <div className="panel-header">
@@ -12,96 +22,42 @@ export function AdvancedStatsPanel({ stats }: AdvancedStatsPanelProps) {
       </div>
       <div className="panel-content">
         <div className="advanced-stats-grid">
-          {stats.vector && (
+          {vector && (
             <div className="advanced-stat-section">
               <h4>Vector/SIMD operations</h4>
-              <div className="stat-row">
-                <span>Loads:</span>
-                <span>{stats.vector.loads.toLocaleString()}</span>
-              </div>
-              <div className="stat-row">
-                <span>Stores:</span>
-                <span>{stats.vector.stores.toLocaleString()}</span>
-              </div>
-              <div className="stat-row">
-                <span>Bytes Loaded:</span>
-                <span>{(stats.vector.bytesLoaded / 1024).toFixed(1)} KB</span>
-              </div>
-              <div className="stat-row">
-                <span>Bytes Stored:</span>
-                <span>{(stats.vector.bytesStored / 1024).toFixed(1)} KB</span>
-              </div>
-              {stats.vector.crossLineAccesses > 0 && (
-                <div className="stat-row warning">
-                  <span>Cross-Line:</span>
-                  <span>{stats.vector.crossLineAccesses.toLocaleString()}</span>
-                </div>
-              )}
+              <Stat label="Loads" value={vector.loads} />
+              <Stat label="Stores" value={vector.stores} />
+              <Stat label="Bytes Loaded" value={kilobytes(vector.bytesLoaded)} />
+              <Stat label="Bytes Stored" value={kilobytes(vector.bytesStored)} />
+              {vector.crossLineAccesses > 0 && <Stat label="Cross-Line" value={vector.crossLineAccesses} warning />}
             </div>
           )}
-          {stats.atomic && (
+          {atomic && (
             <div className="advanced-stat-section">
               <h4>Atomic operations</h4>
-              <div className="stat-row">
-                <span>Loads:</span>
-                <span>{stats.atomic.loads.toLocaleString()}</span>
-              </div>
-              <div className="stat-row">
-                <span>Stores:</span>
-                <span>{stats.atomic.stores.toLocaleString()}</span>
-              </div>
-              {stats.atomic.rmw > 0 && (
-                <div className="stat-row">
-                  <span>RMW (fetch_add, etc.):</span>
-                  <span>{stats.atomic.rmw.toLocaleString()}</span>
-                </div>
-              )}
-              {stats.atomic.cmpxchg > 0 && (
-                <div className="stat-row">
-                  <span>CAS:</span>
-                  <span>{stats.atomic.cmpxchg.toLocaleString()}</span>
-                </div>
-              )}
+              <Stat label="Loads" value={atomic.loads} />
+              <Stat label="Stores" value={atomic.stores} />
+              {atomic.rmw > 0 && <Stat label="RMW (fetch_add, etc.)" value={atomic.rmw} />}
+              {atomic.cmpxchg > 0 && <Stat label="CAS" value={atomic.cmpxchg} />}
             </div>
           )}
-          {stats.memoryIntrinsics && (
+          {memory && (
             <div className="advanced-stat-section">
               <h4>Memory intrinsics</h4>
-              {stats.memoryIntrinsics.memcpyCount > 0 && (
-                <div className="stat-row">
-                  <span>memcpy:</span>
-                  <span>{stats.memoryIntrinsics.memcpyCount.toLocaleString()} ({(stats.memoryIntrinsics.memcpyBytes / 1024).toFixed(1)} KB)</span>
-                </div>
-              )}
-              {stats.memoryIntrinsics.memsetCount > 0 && (
-                <div className="stat-row">
-                  <span>memset:</span>
-                  <span>{stats.memoryIntrinsics.memsetCount.toLocaleString()} ({(stats.memoryIntrinsics.memsetBytes / 1024).toFixed(1)} KB)</span>
-                </div>
-              )}
-              {stats.memoryIntrinsics.memmoveCount > 0 && (
-                <div className="stat-row">
-                  <span>memmove:</span>
-                  <span>{stats.memoryIntrinsics.memmoveCount.toLocaleString()} ({(stats.memoryIntrinsics.memmoveBytes / 1024).toFixed(1)} KB)</span>
-                </div>
-              )}
+              {(['memcpy', 'memset', 'memmove'] as const).map(name => {
+                const count = memory[`${name}Count`]
+                if (!count) return null
+                const size = kilobytes(memory[`${name}Bytes`])
+                return <Stat key={name} label={name} value={`${count.toLocaleString()} (${size})`} />
+              })}
             </div>
           )}
-          {stats.softwarePrefetch && (
+          {prefetch && (
             <div className="advanced-stat-section">
               <h4>Software prefetch</h4>
-              <div className="stat-row">
-                <span>Issued:</span>
-                <span>{stats.softwarePrefetch.issued.toLocaleString()}</span>
-              </div>
-              <div className="stat-row">
-                <span>Useful:</span>
-                <span>{stats.softwarePrefetch.useful.toLocaleString()}</span>
-              </div>
-              <div className="stat-row">
-                <span>Accuracy:</span>
-                <span>{(stats.softwarePrefetch.accuracy * 100).toFixed(1)}%</span>
-              </div>
+              <Stat label="Issued" value={prefetch.issued} />
+              <Stat label="Useful" value={prefetch.useful} />
+              <Stat label="Accuracy" value={(prefetch.accuracy * 100).toFixed(1) + '%'} />
             </div>
           )}
         </div>

@@ -1,5 +1,6 @@
 /* ─── Details Grid ─── */
-.details-grid {
+.details-grid,
+.tlb-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: var(--space-3);
@@ -146,23 +147,6 @@
   font-size: var(--text-2xs);
   min-width: 40px;
   text-align: right;
-}
-
-/* Legacy legend (fallback) */
-
-/* ─── TLB Grid ─── */
-.tlb-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
-
-.tlb-detail {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: var(--space-3);
 }
 
 /* ─── Timing Display ─── */
