@@ -79,10 +79,20 @@ export function initDb() {
       )
     `);
 
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_cache_accessed
-      ON compilation_cache(last_accessed)
-    `);
+    // Keep a single byte counter across connections. Rebuild it on open
+    // for existing databases, then update it atomically with each write.
+    db.transaction(() => db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_cache_accessed ON compilation_cache(last_accessed);
+      CREATE INDEX IF NOT EXISTS idx_cache_created ON compilation_cache(created_at);
+      CREATE TABLE IF NOT EXISTS cache_usage (id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
+      INSERT OR REPLACE INTO cache_usage SELECT 1, COALESCE(SUM(size_bytes), 0) FROM compilation_cache;
+      CREATE TRIGGER IF NOT EXISTS cache_insert AFTER INSERT ON compilation_cache BEGIN
+        UPDATE cache_usage SET bytes = bytes + COALESCE(NEW.size_bytes, 0) WHERE id = 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS cache_delete AFTER DELETE ON compilation_cache BEGIN
+        UPDATE cache_usage SET bytes = bytes - COALESCE(OLD.size_bytes, 0) WHERE id = 1;
+      END;
+    `)).immediate();
 
     // URL shortener table
     db.exec(`
@@ -104,113 +114,67 @@ export function initDb() {
   }
 }
 
-/**
- * Get cached compilation result
- */
+const MAX_CACHE_BYTES = 1024 ** 3;
+const CACHE_AGE_DAYS = 7;
+const DAY_MS = 86400000;
+
 export function getCache(hash) {
   if (!ensureDb()) return null;
-
-  const stmt = db.prepare(`
-    SELECT result FROM compilation_cache WHERE hash = ?
-  `);
-  const row = stmt.get(hash);
-
-  if (row) {
-    // Update access stats
-    const updateStmt = db.prepare(`
-      UPDATE compilation_cache
-      SET last_accessed = ?, hits = hits + 1
-      WHERE hash = ?
-    `);
-    updateStmt.run(Date.now(), hash);
-    return row.result;
-  }
-
-  return null;
-}
-
-/**
- * Store compilation result in cache
- */
-export function setCache(hash, result) {
-  if (!ensureDb()) return 0;
-
-  const sizeBytes = Buffer.byteLength(result, 'utf8');
   const now = Date.now();
-
-  const stmt = db.prepare(`
-    INSERT OR REPLACE INTO compilation_cache
-    (hash, result, created_at, last_accessed, hits, size_bytes)
-    VALUES (?, ?, ?, ?, 0, ?)
-  `);
-
-  stmt.run(hash, result, now, now, sizeBytes);
-  return sizeBytes;
+  const cached = db.prepare('SELECT result FROM compilation_cache WHERE hash = ? AND created_at >= ?')
+    .get(hash, now - CACHE_AGE_DAYS * DAY_MS);
+  if (!cached) return null;
+  db.prepare('UPDATE compilation_cache SET last_accessed = ?, hits = hits + 1 WHERE hash = ?')
+    .run(now, hash);
+  return cached.result;
 }
 
-/**
- * Prune old/excess cache entries
- */
-export function pruneCache(maxSizeBytes = 1024 * 1024 * 1024, maxAgeDays = 7) {
-  if (!ensureDb()) {
-    return {
-      deleted: 0,
-      freedBytes: 0,
-    };
-  }
+function cacheBytes() {
+  return db.prepare('SELECT bytes FROM cache_usage WHERE id = 1').pluck().get();
+}
 
-  const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
-  const cutoffTime = Date.now() - maxAgeMs;
-
-  // Delete old entries
-  const deleteOld = db.prepare(`
-    DELETE FROM compilation_cache WHERE created_at < ?
-  `);
-  const oldResult = deleteOld.run(cutoffTime);
-
-  // Check total size
-  const sizeStmt = db.prepare(`
-    SELECT SUM(size_bytes) as total FROM compilation_cache
-  `);
-  const { total } = sizeStmt.get() || { total: 0 };
-
-  let deletedForSize = 0;
-  let freedBytes = 0;
-
-  // If over limit, delete LRU entries
-  if (total > maxSizeBytes) {
-    const excess = total - maxSizeBytes;
-    const lruStmt = db.prepare(`
-      SELECT hash, size_bytes FROM compilation_cache
-      ORDER BY last_accessed ASC
-    `);
-
-    const toDelete = [];
-    let accumulated = 0;
-
-    for (const row of lruStmt.iterate()) {
-      toDelete.push(row.hash);
-      accumulated += row.size_bytes || 0;
-      freedBytes += row.size_bytes || 0;
-      if (accumulated >= excess) break;
-    }
-
-    if (toDelete.length > 0) {
-      const deleteStmt = db.prepare(`
-        DELETE FROM compilation_cache WHERE hash = ?
-      `);
-      const deleteMany = db.transaction((hashes) => {
-        for (const h of hashes) deleteStmt.run(h);
-      });
-      deleteMany(toDelete);
-      deletedForSize = toDelete.length;
+// Run under the writer transaction. Expire first, then walk the LRU
+// index only as far as necessary, without materializing a list of hashes.
+function trimCache(budget, ageDays, before = cacheBytes()) {
+  const expiry = db.prepare('DELETE FROM compilation_cache WHERE created_at < ?');
+  let deleted = expiry.run(Date.now() - ageDays * DAY_MS).changes;
+  let bytes = deleted ? cacheBytes() : before;
+  if (bytes > budget) {
+    const evict = db.prepare(`
+      DELETE FROM compilation_cache WHERE rowid = (
+        SELECT rowid FROM compilation_cache ORDER BY last_accessed, rowid LIMIT 1
+      ) RETURNING size_bytes
+    `).pluck();
+    while (bytes > budget) {
+      const size = evict.get();
+      if (size === undefined) break;
+      bytes -= size;
+      ++deleted;
     }
   }
+  return { deleted, freedBytes: before - bytes };
+}
 
-  return {
-    deleted: oldResult.changes + deletedForSize,
-    freedBytes,
-  };
+export function setCache(hash, result, budget = MAX_CACHE_BYTES) {
+  const size = Buffer.byteLength(result);
+  if (size > budget || !ensureDb()) return 0;
+  db.transaction(() => {
+    // SQLite REPLACE can skip delete triggers. Account for both operations.
+    db.prepare('DELETE FROM compilation_cache WHERE hash = ?').run(hash);
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO compilation_cache (hash, result, created_at, last_accessed, size_bytes)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(hash, result, now, now, size);
+    const bytes = cacheBytes();
+    if (bytes > budget) trimCache(budget, CACHE_AGE_DAYS, bytes);
+  }).immediate();
+  return size;
+}
+
+export function pruneCache(maxSizeBytes = MAX_CACHE_BYTES, maxAgeDays = CACHE_AGE_DAYS) {
+  if (!ensureDb()) return { deleted: 0, freedBytes: 0 };
+  return db.transaction(() => trimCache(maxSizeBytes, maxAgeDays)).immediate();
 }
 
 /**

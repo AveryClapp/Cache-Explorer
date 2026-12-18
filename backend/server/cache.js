@@ -6,13 +6,7 @@
 import crypto from 'crypto';
 import { getCache, setCache, pruneCache } from './db.js';
 
-// Cache configuration
-const CACHE_CONFIG = {
-  maxSizeBytes: 1024 * 1024 * 1024, // 1GB
-  maxAgeDays: 7,
-  pruneIntervalMs: 60 * 60 * 1000, // 1 hour
-};
-
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 let pruneInterval = null;
 
 /**
@@ -80,8 +74,7 @@ export function cacheResult(inputs, result) {
   const json = JSON.stringify(result);
 
   try {
-    setCache(hash, json);
-    return true;
+    return setCache(hash, json) > 0;
   } catch (e) {
     console.warn('Failed to cache result:', e);
     return false;
@@ -96,17 +89,14 @@ export function startCachePruning() {
 
   pruneInterval = setInterval(() => {
     try {
-      const { deleted, freedBytes } = pruneCache(
-        CACHE_CONFIG.maxSizeBytes,
-        CACHE_CONFIG.maxAgeDays
-      );
+      const { deleted, freedBytes } = pruneCache();
       if (deleted > 0) {
         console.log(`Cache pruned: ${deleted} entries, ${(freedBytes / 1024 / 1024).toFixed(1)}MB freed`);
       }
     } catch (e) {
       console.warn('Cache pruning failed:', e);
     }
-  }, CACHE_CONFIG.pruneIntervalMs);
+  }, PRUNE_INTERVAL_MS);
 }
 
 /**
