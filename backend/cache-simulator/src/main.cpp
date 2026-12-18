@@ -319,43 +319,13 @@ static cache_explorer::CachedSegmentResult process_batch(
   return skipped;
 }
 
-static void write_geometry(std::ostream &out, const CacheHierarchyConfig &cfg) {
-  auto level = [&](const char *name, const CacheConfig &cache) {
-    out << "    \"" << name << "\": {\"sizeKB\": " << cache.kb_size
-        << ", \"assoc\": " << cache.associativity << ", \"lineSize\": " << cache.line_size
-        << ", \"sets\": " << cache.num_sets() << "}";
-  };
-  out << "  \"cacheConfig\": {\n";
-  level("l1d", cfg.l1_data);
-  out << ",\n";
-  level("l1i", cfg.l1_inst);
-  out << ",\n";
-  level("l2", cfg.l2);
-  out << ",\n";
-  level("l3", cfg.l3);
-  out << "\n  }";
-}
-
-static void write_timing(std::ostream &out, const TimingStats &timing,
-                         const LatencyConfig &latency_cfg, uint64_t total_accesses) {
-  out << "  \"timing\": {\n";
-  out << "    \"totalCycles\": " << timing.total_cycles << ",\n";
-  out << "    \"avgLatency\": " << std::fixed << std::setprecision(2) << timing.average_access_latency(total_accesses) << ",\n";
-  out << "    \"breakdown\": {\n";
-  out << "      \"l1HitCycles\": " << timing.l1_hit_cycles << ",\n";
-  out << "      \"l2HitCycles\": " << timing.l2_hit_cycles << ",\n";
-  out << "      \"l3HitCycles\": " << timing.l3_hit_cycles << ",\n";
-  out << "      \"memoryCycles\": " << timing.memory_cycles << ",\n";
-  out << "      \"tlbMissCycles\": " << timing.tlb_miss_cycles << "\n";
-  out << "    },\n";
-  out << "    \"latencyConfig\": {\n";
-  out << "      \"l1Hit\": " << latency_cfg.l1_hit << ",\n";
-  out << "      \"l2Hit\": " << latency_cfg.l2_hit << ",\n";
-  out << "      \"l3Hit\": " << latency_cfg.l3_hit << ",\n";
-  out << "      \"memory\": " << latency_cfg.memory << ",\n";
-  out << "      \"tlbMissPenalty\": " << latency_cfg.tlb_miss_penalty << "\n";
-  out << "    }\n";
-  out << "  }";
+static TLBHierarchyStats with_skipped_segments(
+    TLBHierarchyStats tlb, const cache_explorer::CachedSegmentResult &skipped) {
+  tlb.dtlb.hits += skipped.dtlb_hits;
+  tlb.dtlb.misses += skipped.dtlb_misses;
+  tlb.itlb.hits += skipped.itlb_hits;
+  tlb.itlb.misses += skipped.itlb_misses;
+  return tlb;
 }
 
 static void write_data_timing(std::ostream &out, const CacheHierarchyConfig &cfg,
@@ -369,18 +339,7 @@ static void write_data_timing(std::ostream &out, const CacheHierarchyConfig &cfg
   timing.tlb_miss_cycles = tlb_misses * cfg.latency.tlb_miss_penalty;
   timing.total_cycles = timing.l1_hit_cycles + timing.l2_hit_cycles +
                         timing.l3_hit_cycles + timing.memory_cycles + timing.tlb_miss_cycles;
-  write_timing(out, timing, cfg.latency, l1.total_accesses());
-}
-
-static void json_level(std::ostream &out, const char *name, const CacheStats &s, bool last) {
-  out << "    \"" << name << "\": {"
-      << "\"hits\": " << s.hits << ", "
-      << "\"misses\": " << s.misses << ", "
-      << "\"hitRate\": " << std::fixed << std::setprecision(3) << s.hit_rate() << ", "
-      << "\"writebacks\": " << s.writebacks << ", "
-      << "\"compulsory\": " << s.compulsory_misses << ", "
-      << "\"capacity\": " << s.capacity_misses << ", "
-      << "\"conflict\": " << s.conflict_misses << "}" << (last ? "\n" : ",\n");
+  JsonOutput::write_timing_stats(out, timing, l1.total_accesses(), cfg.latency);
 }
 
 static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &opts,
@@ -396,61 +355,21 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
     l1_total += l1;
   }
 
-  write_geometry(out, cfg);
-  out << ",\n";
+  JsonOutput::write_cache_config(out, cfg);
   out << "  \"levels\": {\n";
-  json_level(out, streaming ? "l1d" : "l1", l1_total, false);
-  json_level(out, "l2", stats.l2, false);
-  json_level(out, "l3", stats.l3, true);
+  JsonOutput::write_cache_stats(out, streaming ? "l1d" : "l1", l1_total, false);
+  JsonOutput::write_cache_stats(out, "l2", stats.l2, false);
+  JsonOutput::write_cache_stats(out, "l3", stats.l3, true);
   out << "  },\n";
 
-  // Include skipped segments in both TLB counters and timing.
-  auto tlb_stats = processor.get_cache_system().get_tlb_stats();
-  tlb_stats.dtlb.hits += skipped.dtlb_hits;
-  tlb_stats.dtlb.misses += skipped.dtlb_misses;
-  tlb_stats.itlb.hits += skipped.itlb_hits;
-  tlb_stats.itlb.misses += skipped.itlb_misses;
-  out << "  \"tlb\": {\n";
-  out << "    \"dtlb\": {\"hits\": " << tlb_stats.dtlb.hits << ", \"misses\": " << tlb_stats.dtlb.misses
-      << ", \"hitRate\": " << std::fixed << std::setprecision(3) << tlb_stats.dtlb.hit_rate() << "},\n";
-  out << "    \"itlb\": {\"hits\": " << tlb_stats.itlb.hits << ", \"misses\": " << tlb_stats.itlb.misses
-      << ", \"hitRate\": " << std::fixed << std::setprecision(3) << tlb_stats.itlb.hit_rate() << "}\n";
-  out << "  },\n";
-
-  out << "  \"coherence\": {\n";
-  out << "    \"invalidations\": " << stats.coherence_invalidations << ",\n";
-  out << "    \"falseSharingEvents\": " << stats.false_sharing_events << "\n";
-  out << "  },\n";
-
-  out << "  \"hotLines\": [\n";
-  for (size_t i = 0; i < hot.size(); i++) {
-    const auto &h = hot[i];
-    out << "    {\"file\": \"" << JsonOutput::escape(h.file) << "\", "
-        << "\"line\": " << h.line << ", "
-        << "\"hits\": " << h.hits << ", "
-        << "\"misses\": " << h.misses << ", "
-        << "\"missRate\": " << std::fixed << std::setprecision(3) << h.miss_rate() << ", "
-        << "\"threads\": " << h.threads.size() << "}" << (i + 1 < hot.size() ? ",\n" : "\n");
-  }
-  out << "  ],\n";
-
-  // Generate optimization suggestions
-  auto suggestions = OptimizationSuggester::analyze(false_sharing, hot, stats, cfg.l1_data.line_size);
-
-  out << "  \"suggestions\": [\n";
-  for (size_t i = 0; i < suggestions.size(); i++) {
-    const auto &s = suggestions[i];
-    out << "    {\"type\": \"" << s.type << "\", "
-        << "\"severity\": \"" << s.severity << "\", "
-        << "\"location\": \"" << JsonOutput::escape(s.location) << "\", "
-        << "\"message\": \"" << JsonOutput::escape(s.message) << "\", "
-        << "\"fix\": \"" << JsonOutput::escape(s.fix) << "\"}"
-        << (i + 1 < suggestions.size() ? ",\n" : "\n");
-  }
-  out << "  ],\n";
-
-  write_data_timing(out, cfg, l1_total, stats, tlb_stats.dtlb.misses);
+  const auto tlb = with_skipped_segments(processor.get_cache_system().get_tlb_stats(), skipped);
+  JsonOutput::write_tlb_stats(out, tlb);
+  JsonOutput::write_coherence_stats(out, stats.coherence_invalidations, stats.false_sharing_events);
+  JsonOutput::write_hot_lines_multicore(out, hot);
+  JsonOutput::write_suggestions(out, OptimizationSuggester::analyze(
+      false_sharing, hot, stats, cfg.l1_data.line_size));
   out << ",\n";
+  write_data_timing(out, cfg, l1_total, stats, tlb.dtlb.misses);
   constexpr auto scope =
       "Multi-core results cover data accesses only. Instruction fetches and branches are "
       "excluded from cache and TLB traffic. Execution estimates are unavailable.";
@@ -466,13 +385,8 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
       total_pf.prefetches_issued += pf.prefetches_issued;
       total_pf.prefetches_useful += pf.prefetches_useful;
     }
-    out << ",\n  \"prefetch\": {\n"
-        << "    \"policy\": \"" << ArgParser::prefetch_policy_name(opts.prefetch_policy) << "\",\n"
-        << "    \"degree\": " << opts.prefetch_degree << ",\n"
-        << "    \"issued\": " << total_pf.prefetches_issued << ",\n"
-        << "    \"useful\": " << total_pf.prefetches_useful << ",\n"
-        << "    \"accuracy\": " << std::fixed << std::setprecision(3) << total_pf.accuracy() << "\n"
-        << "  }";
+    JsonOutput::write_prefetch_stats(out, ArgParser::prefetch_policy_name(opts.prefetch_policy),
+                                     opts.prefetch_degree, total_pf);
   }
 
   write_advanced_stats(out, processor);
@@ -898,90 +812,32 @@ static int run_simulator(int argc, char *argv[]) {
         std::cout << ",\n";
       }
 
-      write_geometry(std::cout, cfg);
-      std::cout << ",\n  \"levels\": {\n";
-      json_level(std::cout, "l1d", stats.l1d, false);
-      json_level(std::cout, "l1i", stats.l1i, false);
-      json_level(std::cout, "l2", stats.l2, false);
-      json_level(std::cout, "l3", stats.l3, true);
+      JsonOutput::write_cache_config(std::cout, cfg);
+      std::cout << "  \"levels\": {\n";
+      JsonOutput::write_cache_stats(std::cout, "l1d", stats.l1d, false);
+      JsonOutput::write_cache_stats(std::cout, "l1i", stats.l1i, false);
+      JsonOutput::write_cache_stats(std::cout, "l2", stats.l2, false);
+      JsonOutput::write_cache_stats(std::cout, "l3", stats.l3, true);
 
       std::cout << "  },\n";
 
-      // TLB statistics (+ segment-cache accumulated hits from skipped segments)
-      auto tlb_stats = processor.get_cache_system().get_tlb_stats();
-      tlb_stats.dtlb.hits   += sc_accumulated.dtlb_hits;
-      tlb_stats.dtlb.misses += sc_accumulated.dtlb_misses;
-      tlb_stats.itlb.hits   += sc_accumulated.itlb_hits;
-      tlb_stats.itlb.misses += sc_accumulated.itlb_misses;
-      std::cout << "  \"tlb\": {\n";
-      std::cout << "    \"dtlb\": {\"hits\": " << tlb_stats.dtlb.hits
-                << ", \"misses\": " << tlb_stats.dtlb.misses
-                << ", \"hitRate\": " << std::fixed << std::setprecision(3) << tlb_stats.dtlb.hit_rate() << "},\n";
-      std::cout << "    \"itlb\": {\"hits\": " << tlb_stats.itlb.hits
-                << ", \"misses\": " << tlb_stats.itlb.misses
-                << ", \"hitRate\": " << std::fixed << std::setprecision(3) << tlb_stats.itlb.hit_rate() << "}\n";
-      std::cout << "  },\n";
-
-      // Timing statistics
-      auto timing = stats.timing;
-      auto latency_cfg = processor.get_cache_system().get_latency_config();
-      uint64_t total_accesses = stats.l1d.total_accesses() + stats.l1i.total_accesses();
-      write_timing(std::cout, timing, latency_cfg, total_accesses);
-      std::cout << ",\n";
-      std::cout << "  \"hotLines\": [\n";
-
-      // Stall and branch counts come from the execution model, which cache
-      // segments turn off; omit them rather than report zeros.
-      const auto reported = processor.get_reported_lines(10);
-      for (size_t i = 0; i < reported.size(); i++) {
-        const auto &h = reported[i];
-        std::cout << "    {\"file\": \"" << JsonOutput::escape(h.file) << "\", "
-                  << "\"line\": " << h.line << ", "
-                  << "\"hits\": " << h.hits << ", "
-                  << "\"misses\": " << h.misses << ", "
-                  << "\"missRate\": " << std::fixed << std::setprecision(3) << h.miss_rate() << ", "
-                  << "\"memoryMisses\": " << h.memory_misses;
-        if (!opts.cache_segments) {
-          std::cout << ", \"stallCycles\": " << h.total_stall_cycles()
-                    << ", \"branchMispredictions\": " << h.branch_mispredictions;
-        }
-        std::cout << "}" << (i + 1 < reported.size() ? ",\n" : "\n");
-      }
-
-      std::cout << "  ],\n";
+      JsonOutput::write_tlb_stats(std::cout, with_skipped_segments(
+          processor.get_cache_system().get_tlb_stats(), sc_accumulated));
+      JsonOutput::write_timing_stats(std::cout, stats.timing,
+          stats.l1d.total_accesses() + stats.l1i.total_accesses(),
+          processor.get_cache_system().get_latency_config());
+      JsonOutput::write_hot_lines(std::cout, processor.get_reported_lines(10), !opts.cache_segments);
       if (!opts.cache_segments) {
         JsonOutput::write_source_annotations(
             std::cout, processor.get_source_annotations(12));
         std::cout << ",\n";
       }
 
-      // Generate optimization suggestions for single-core
-      auto suggestions =
-          OptimizationSuggester::analyze(hot, stats.l1d, stats.l2);
-
-      std::cout << "  \"suggestions\": [\n";
-      for (size_t i = 0; i < suggestions.size(); i++) {
-        const auto &s = suggestions[i];
-        std::cout << "    {\"type\": \"" << s.type << "\", "
-                  << "\"severity\": \"" << s.severity << "\", "
-                  << "\"location\": \"" << JsonOutput::escape(s.location) << "\", "
-                  << "\"message\": \"" << JsonOutput::escape(s.message) << "\", "
-                  << "\"fix\": \"" << JsonOutput::escape(s.fix) << "\"}"
-                  << (i + 1 < suggestions.size() ? ",\n" : "\n");
-      }
-      std::cout << "  ]";
-      // Add prefetch stats if enabled
+      JsonOutput::write_suggestions(std::cout, OptimizationSuggester::analyze(hot, stats.l1d, stats.l2));
       if (prefetch_policy != PrefetchPolicy::NONE) {
-        auto pf_stats = processor.get_prefetch_stats();
-        std::cout << ",\n  \"prefetch\": {\n"
-                  << "    \"policy\": \"" << ArgParser::prefetch_policy_name(prefetch_policy) << "\",\n"
-                  << "    \"degree\": " << prefetch_degree << ",\n"
-                  << "    \"issued\": " << pf_stats.prefetches_issued << ",\n"
-                  << "    \"useful\": " << pf_stats.prefetches_useful << ",\n"
-                  << "    \"accuracy\": " << std::fixed << std::setprecision(3) << pf_stats.accuracy() << "\n"
-                  << "  }";
+        JsonOutput::write_prefetch_stats(std::cout, ArgParser::prefetch_policy_name(prefetch_policy),
+                                         prefetch_degree, processor.get_prefetch_stats());
       }
-
       write_advanced_stats(std::cout, processor);
 
       std::cout << ",\n";

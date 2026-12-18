@@ -164,7 +164,8 @@ public:
     /**
      * Write single-core hot lines report as JSON array.
      */
-    static void write_hot_lines(std::ostream& out, const std::vector<SourceStats>& hot);
+    static void write_hot_lines(std::ostream& out, const std::vector<SourceStats>& hot,
+                                bool include_execution = true);
 
     /**
      * Write multi-core hot lines report as JSON array.

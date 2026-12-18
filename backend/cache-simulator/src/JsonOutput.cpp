@@ -488,34 +488,38 @@ void JsonOutput::write_source_annotations(
 
 // ========== Hot Lines ==========
 
-void JsonOutput::write_hot_lines(std::ostream& out, const std::vector<SourceStats>& hot) {
+template<class Row, class WriteMetrics>
+static void write_source_rows(std::ostream &out, const std::vector<Row> &hot, WriteMetrics metrics) {
     out << "  \"hotLines\": [\n";
-    for (size_t i = 0; i < hot.size(); i++) {
-        const auto& h = hot[i];
-        out << "    {\"file\": \"" << escape(h.file) << "\", "
+    for (size_t i = 0; i < hot.size(); ++i) {
+        const auto &h = hot[i];
+        out << "    {\"file\": \"" << JsonOutput::escape(h.file) << "\", "
             << "\"line\": " << h.line << ", "
             << "\"hits\": " << h.hits << ", "
             << "\"misses\": " << h.misses << ", "
-            << "\"missRate\": " << std::fixed << std::setprecision(3) << h.miss_rate() << "}"
-            << (i + 1 < hot.size() ? ",\n" : "\n");
+            << "\"missRate\": " << std::fixed << std::setprecision(3) << h.miss_rate();
+        metrics(h);
+        out << "}" << (i + 1 < hot.size() ? ",\n" : "\n");
     }
     out << "  ],\n";
 }
 
+void JsonOutput::write_hot_lines(std::ostream& out, const std::vector<SourceStats>& hot,
+                                 bool include_execution) {
+    write_source_rows(out, hot, [&](const auto &h) {
+        out << ", \"memoryMisses\": " << h.memory_misses;
+        // Segment caching disables the execution model. Omit unavailable counters.
+        if (include_execution)
+            out << ", \"stallCycles\": " << h.total_stall_cycles()
+                << ", \"branchMispredictions\": " << h.branch_mispredictions;
+    });
+}
+
 void JsonOutput::write_hot_lines_multicore(std::ostream& out,
                                            const std::vector<MultiCoreSourceStats>& hot) {
-    out << "  \"hotLines\": [\n";
-    for (size_t i = 0; i < hot.size(); i++) {
-        const auto& h = hot[i];
-        out << "    {\"file\": \"" << escape(h.file) << "\", "
-            << "\"line\": " << h.line << ", "
-            << "\"hits\": " << h.hits << ", "
-            << "\"misses\": " << h.misses << ", "
-            << "\"missRate\": " << std::fixed << std::setprecision(3) << h.miss_rate() << ", "
-            << "\"threads\": " << h.threads.size() << "}"
-            << (i + 1 < hot.size() ? ",\n" : "\n");
-    }
-    out << "  ],\n";
+    write_source_rows(out, hot, [&](const auto &h) {
+        out << ", \"threads\": " << h.threads.size();
+    });
 }
 
 void JsonOutput::write_trace_completeness(std::ostream& out,
