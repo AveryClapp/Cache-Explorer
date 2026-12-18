@@ -389,6 +389,18 @@
   }
 }
 
+@media (max-width: 490px) {
+  .compare-tabs { gap: 0; padding: 0; }
+  .compare-tab {
+    display: grid;
+    align-items: center;
+    flex: 1 1 0;
+    white-space: normal;
+    padding: var(--space-1);
+    line-height: 1.25;
+  }
+}
+
 /* Keep every destination visible when the title, status and actions need room. */
 @media (max-width: 1100px) {
   .header {

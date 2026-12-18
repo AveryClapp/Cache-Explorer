@@ -11,8 +11,24 @@ CONFIG="${3:-intel}"
 OPT_LEVEL="${4:--O0}"
 PREFETCH="${5:-none}"
 SAMPLE_RATE="${6:-1}"
-EVENT_LIMIT="${7:-5000000}"
+EVENT_LIMIT="${7:-2000000}"
 FAST_MODE="${8:-0}"
+CACHE_SEGMENTS="${9:-0}"
+
+# Keep simulator cache geometry separate from compiler preprocessor flags.
+EXTRA_SIM_ARGS=()
+DEFINES=()
+EXTRA=("${@:10}")
+for ((i=0; i<${#EXTRA[@]}; i++)); do
+    case "${EXTRA[i]}" in
+        --l1-size|--l1-assoc|--l1-line|--l2-size|--l2-assoc|--l3-size|--l3-assoc)
+            [[ "${EXTRA[i+1]}" =~ ^[0-9]+$ ]] || exit 2
+            EXTRA_SIM_ARGS+=("${EXTRA[i]}" "${EXTRA[i+1]}")
+            i=$((i+1)) ;;
+        -D*) DEFINES+=("${EXTRA[i]}") ;;
+        *) exit 2 ;;
+    esac
+done
 
 # Paths
 PASS="/opt/cache-explorer/CacheProfiler.so"
@@ -173,7 +189,7 @@ else
             ;;
     esac
 
-    COMPILE_OUTPUT=$($COMPILER $OPT_LEVEL \
+    COMPILE_OUTPUT=$($COMPILER "$OPT_LEVEL" "${DEFINES[@]}" \
         -fpass-plugin="$PASS" \
         -g \
         "$CODE_FILE" "$RT" \
@@ -197,17 +213,11 @@ export CACHE_EXPLORER_OUTPUT="-"
 export CACHE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE"
 export CACHE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT"
 
-# Build simulator arguments
-SIM_ARGS="--config $CONFIG --prefetch $PREFETCH --json"
-if [ "$FAST_MODE" = "1" ]; then
-    SIM_ARGS="$SIM_ARGS --fast"
-fi
+SIM_ARGS=(--config "$CONFIG" --prefetch "$PREFETCH" --json "${EXTRA_SIM_ARGS[@]}")
+if [[ "$LANGUAGE" != zig ]]; then SIM_ARGS+=(--expect-trace-end); fi
+if [[ "$FAST_MODE" == 1 ]]; then SIM_ARGS+=(--fast); fi
+if [[ "$CACHE_SEGMENTS" == 1 ]]; then SIM_ARGS+=(--cache-segments); fi
 
-# Run with timeout, pipe output directly to simulator
-timeout 10s "$OUTPUT_BIN" 2>/dev/null | $SIM $SIM_ARGS || {
-    EXIT_CODE=$?
-    if [ $EXIT_CODE -eq 124 ]; then
-        echo '{"error": "Execution timeout (10s limit)", "type": "timeout"}'
-        exit 0
-    fi
-}
+# The simulator is the last pipeline stage. Non-zero program return values
+# are valid, and the trace marker reports abnormal termination or timeout.
+timeout 10s "$OUTPUT_BIN" 2>/dev/null | "$SIM" "${SIM_ARGS[@]}"

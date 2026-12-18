@@ -75,7 +75,7 @@ JSON_OUTPUT=""
 OPT_LEVEL="-O0"
 DEFINES=()
 INCLUDES=()
-SAMPLE_RATE=""
+SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
 EVENT_LIMIT=""
 PREFETCH=""
 PREFETCH_DEGREE=""
@@ -105,6 +105,19 @@ while [[ $# -gt 0 ]]; do
     *) INPUT_FILE="$1"; shift ;;
   esac
 done
+
+if [[ ! "$SAMPLE_RATE" =~ ^[1-9][0-9]{0,6}$ || "$SAMPLE_RATE" -gt 1000000 ]]; then
+  echo "Sample rate must be an integer between 1 and 1000000" >&2
+  exit 2
+fi
+if [[ -n "$EVENT_LIMIT" && ! "$EVENT_LIMIT" =~ ^[0-9]+$ ]]; then
+  echo "Invalid event limit" >&2
+  exit 1
+fi
+EVENT_LIMIT=$(printf '%s' "$EVENT_LIMIT" | sed 's/^0*//')
+if [[ -z "$EVENT_LIMIT" || ${#EVENT_LIMIT} -gt 7 || "$EVENT_LIMIT" -gt 2000000 ]]; then
+  EVENT_LIMIT=2000000
+fi
 
 if [[ -z "$INPUT_FILE" ]]; then
   echo "Error: No input file specified"
@@ -136,8 +149,23 @@ if [[ -n "$COMPILER_PATH" ]]; then
   fi
 fi
 
-BINARY="/tmp/cache-explore-compare-$$-$BASENAME"
-RESULT_DIR=""
+# Check the whole profile set before executing any user code.
+IFS=',' read -ra CONFIG_ARRAY <<< "$CONFIGS"
+if [[ -z "$CONFIGS" || "$CONFIGS" == *, || "$CONFIGS" == *$'\n'* ]]; then
+  echo "Invalid CPU list" >&2
+  exit 2
+fi
+CHECK_OPTIONS=()
+if [[ -n "$PREFETCH" ]]; then CHECK_OPTIONS+=(--prefetch "$PREFETCH"); fi
+seen=","
+for cfg in "${CONFIG_ARRAY[@]}"; do
+  if [[ "$seen" == *",$cfg,"* ]]; then echo "Duplicate CPU preset: $cfg" >&2; exit 2; fi
+  seen="$seen$cfg,"
+  "$CACHE_SIM" --config "$cfg" "${CHECK_OPTIONS[@]}" --check-config
+done
+umask 077
+RESULT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cache-explore-compare.XXXXXX")
+BINARY="$RESULT_DIR/program"
 
 enrich_json_output() {
   local defines_list=""
@@ -175,7 +203,7 @@ enrich_json_output() {
 
 cleanup() {
   rm -f "$BINARY"
-  rm -f /tmp/cache-explore-compare-err-$$
+  rm -f "$RESULT_DIR/diagnostics"
   if [[ -n "$RESULT_DIR" ]]; then
     rm -rf "$RESULT_DIR"
   fi
@@ -202,36 +230,33 @@ if ! $COMPILER $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
   "${DEFINES[@]}" \
   "$INPUT_FILE" \
   "$RUNTIME" \
-  -o "$BINARY" 2>/tmp/cache-explore-compare-err-$$; then
+  -o "$BINARY" 2>"$RESULT_DIR/diagnostics"; then
   echo "Compilation failed:" >&2
-  cat /tmp/cache-explore-compare-err-$$ >&2
+  cat "$RESULT_DIR/diagnostics" >&2
   exit 1
 fi
 
 # Build runtime env
-RUN_ENV=""
-if [[ -n "$SAMPLE_RATE" ]]; then
-  RUN_ENV="CACHE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE"
-fi
-if [[ -n "$EVENT_LIMIT" ]]; then
-  RUN_ENV="$RUN_ENV CACHE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT"
-fi
+# The runtime prefers HARDWARE_EXPLORER_* over legacy variables. Pin both
+# prefixes to the settings recorded in provenance, even for the default rate.
+RUN_ENV="HARDWARE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE CACHE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE"
+RUN_ENV="$RUN_ENV HARDWARE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT CACHE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT"
 
 # Run once to capture trace
 if [[ -z "$JSON_OUTPUT" ]]; then
   echo "Running instrumented binary..." >&2
 fi
 
-if [[ -n "$RUN_ENV" ]]; then
-  TRACE=$(env $RUN_ENV "$BINARY" 2>&1) || true
-else
-  TRACE=$("$BINARY" 2>&1) || true
+# Replay the exact same trace for every CPU. Keep it in the private run
+# directory instead of materializing millions of events in a shell variable.
+TRACE_FILE="$RESULT_DIR/events.trace"
+env $RUN_ENV HARDWARE_EXPLORER_TRACE="$TRACE_FILE" "$BINARY" >/dev/null 2>/dev/null || true
+if [[ ! -s "$TRACE_FILE" ]]; then
+  echo "No runtime trace was captured" >&2
+  exit 2
 fi
 
-# Split configs
-IFS=',' read -ra CONFIG_ARRAY <<< "$CONFIGS"
-
-RESULT_DIR=$(mktemp -d /tmp/cache-explore-compare-results.XXXXXX)
+SIM_STATUS=0
 RESULT_ARGS=()
 # The LLVM runtime trace ends with a completeness trailer; report it.
 SIM_COMMON_ARGS=(--json --expect-trace-end)
@@ -253,7 +278,8 @@ for i in "${!CONFIG_ARRAY[@]}"; do
   cfg="${CONFIG_ARRAY[$i]}"
   result_path="$RESULT_DIR/result-$i.json"
 
-  if ! echo "$TRACE" | "$CACHE_SIM" --config "$cfg" "${SIM_COMMON_ARGS[@]}" > "$result_path" 2>/dev/null; then
+  if ! "$CACHE_SIM" --config "$cfg" "${SIM_COMMON_ARGS[@]}" < "$TRACE_FILE" > "$result_path"; then
+    SIM_STATUS=2
     printf '{"error":"failed to simulate config"}\n' > "$result_path"
   fi
 
@@ -288,9 +314,7 @@ def estimated_cycles(data, summary):
     value = summary.get("estimatedCycles")
     if isinstance(value, (int, float)) and value > 0:
         return value
-    timing = data.get("timing") or {}
-    value = timing.get("totalCycles")
-    return value if isinstance(value, (int, float)) else 0
+    return None
 
 
 def summarize(config, data):
@@ -389,9 +413,7 @@ def estimated_cycles(data, summary):
     value = summary.get("estimatedCycles")
     if isinstance(value, (int, float)) and value > 0:
         return value
-    timing = data.get("timing") or {}
-    value = timing.get("totalCycles")
-    return value if isinstance(value, (int, float)) else None
+    return None
 
 
 pairs = sys.argv[1:]
@@ -451,3 +473,5 @@ PY
   echo ""
   echo "Tip: Use --json for detailed results"
 fi
+
+exit "$SIM_STATUS"

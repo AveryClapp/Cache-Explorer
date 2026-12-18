@@ -24,6 +24,7 @@ try {
 
   // Single editor buffer: the backend renames it to main.* / input.*.
   assert.equal(matchesEditorFile(mac, 'main.c', 1), true)
+  assert.equal(matchesEditorFile('/workspace/input.cpp', 'app.cpp', 1), true)
   assert.equal(matchesEditorFile(linux, 'matrix.c', 1), true)
   assert.equal(matchesEditorFile(sandbox, 'kernel.cpp', 1), true)
   assert.equal(matchesEditorFile('main.c', 'main.c', 1), true)

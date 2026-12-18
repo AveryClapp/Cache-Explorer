@@ -1,3 +1,4 @@
+import { coverageIssue } from '../utils/resultQuality'
 import { useState } from 'react'
 import type { CacheResult } from '../types'
 import {
@@ -20,6 +21,7 @@ interface ResultProvenancePanelProps {
 
 export function ResultProvenancePanel({ result }: ResultProvenancePanelProps) {
   const [copiedCommand, setCopiedCommand] = useState(false)
+  const issue = coverageIssue(result)
   const provenance = result.provenance
 
   const caveats = provenance
@@ -36,13 +38,13 @@ export function ResultProvenancePanel({ result }: ResultProvenancePanelProps) {
   }
 
   return (
-    <div className="panel result-provenance-panel">
-      <div className="panel-header">
+    <details className="panel result-provenance-panel">
+      <summary className="panel-header">
         <span className="panel-title">Run details</span>
-        <span className={`provenance-chip ${provenanceClass(provenance)}`}>
-          {formatTrustLabel(provenance)}
+        <span className={`provenance-chip ${issue ? 'directional' : provenanceClass(provenance)}`}>
+          {issue || formatTrustLabel(provenance)}
         </span>
-      </div>
+      </summary>
       <div className="panel-content">
         <div className="provenance-grid">
           <div className="provenance-item">
@@ -51,7 +53,7 @@ export function ResultProvenancePanel({ result }: ResultProvenancePanelProps) {
           </div>
           <div className="provenance-item">
             <span className="provenance-label">Fidelity</span>
-            <span className="provenance-value">{formatFidelity(provenance)}</span>
+            <span className="provenance-value">{issue && issue !== 'Sampled' ? issue + ' trace' : formatFidelity(provenance)}</span>
           </div>
           <div className="provenance-item">
             <span className="provenance-label">Model</span>
@@ -119,6 +121,6 @@ export function ResultProvenancePanel({ result }: ResultProvenancePanelProps) {
           </div>
         )}
       </div>
-    </div>
+    </details>
   )
 }

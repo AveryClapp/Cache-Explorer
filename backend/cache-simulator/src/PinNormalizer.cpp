@@ -1,3 +1,4 @@
+#include <sstream>
 // A bounded, offline translation from Pin's load-time records to trace v2.
 // No target binary is opened or executed here. Image hashes came from capture.
 #include "include/TraceEvent.hpp"

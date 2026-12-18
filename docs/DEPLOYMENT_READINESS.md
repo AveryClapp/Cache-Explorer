@@ -43,9 +43,13 @@ Recommended hosted defaults:
 
 The direct runner is only for trusted local development, local Docker, and CI
 smoke checks. Do not expose it to untrusted users. In Preview, `/compare` and
-`/experiment` are intentionally unavailable in hosted sandbox mode; keep the
-full multi-profile workflow local until those routes have a sandbox-capable
-runner.
+`/experiment` are intentionally unavailable in hosted sandbox mode; local Docker mode can
+exercise the multi-run executor with a rebuilt image. Each profile and variant
+starts a fresh container. Use deterministic programs. All runs share a deadline
+and output budget. Inspect `failures` for skipped or failed runs. A requested
+sandbox that cannot start stops server startup. Keep hosted multi-run access
+disabled until real container abuse and cancellation tests and an independent
+security review pass.
 
 Build the execution image before starting a hosted server:
 

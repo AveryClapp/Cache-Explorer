@@ -54,7 +54,7 @@ export function CacheHierarchyViz({ result, baselineResult, diffMode }: CacheHie
           </span>
         </div>
       </div>
-      {result.timing && (
+      {result.timing && !result.provenance?.fidelity.cacheSegments && (
         <TimingDisplay
           timing={result.timing}
           baselineTiming={baselineResult?.timing}

@@ -198,7 +198,7 @@ export function HardwareExplorerModal({
               onClick={onOpenExperiment}
               disabled={loading || runConfigIds.length === 0}
             >
-              Experiment
+              Code variants
             </button>
             <button
               className="btn"
@@ -258,11 +258,11 @@ export function HardwareExplorerModal({
                   <span className="hardware-profile-row-meta">{profile.vendor} / {profile.class}</span>
                   <span className="hardware-profile-row-cache">{cacheSummary(profile)}</span>
                 </button>
-                <label className="hardware-profile-run-toggle" title="Include in compare and experiment runs">
+                <label className="hardware-profile-run-toggle" title="Include in CPU and code variant comparisons">
                   <input
                     type="checkbox"
                     checked={runConfigIds.includes(profile.id)}
-                    aria-label={`Include ${profile.displayName} in compare and experiment runs`}
+                    aria-label={`Include ${profile.displayName} in CPU and code variant comparisons`}
                     onChange={() => onToggleRunConfig(profile.id)}
                   />
                   <span>Include</span>

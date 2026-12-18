@@ -1,0 +1,12 @@
+name: Request a private channel
+description: Ask a maintainer for a private way to communicate. This request is public.
+title: "Request a private channel"
+body:
+  - type: checkboxes
+    id: request
+    attributes:
+      label: Contact request
+      description: Leave the title unchanged. Do not include any details or contact information here. A maintainer can respond with a private reporting method.
+      options:
+        - label: Please provide a private way to contact a maintainer.
+          required: true

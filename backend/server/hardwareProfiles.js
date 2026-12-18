@@ -625,7 +625,7 @@ export const HARDWARE_PROFILES = [
     vendor: 'Intel',
     architecture: 'x86_64',
     profileClass: 'server',
-    modelConfidence: 'calibrated',
+    modelConfidence: 'directional',
     inclusion: 'non-inclusive-non-exclusive',
     levels: {
       l1d: cacheLevel(48, 12, 'pseudo-lru'),
@@ -638,13 +638,13 @@ export const HARDWARE_PROFILES = [
     executionCore: EXECUTION_CORES.intelServer,
     validation: {
       source: 'measured cache topology with simulator-normalized LLC geometry',
-      confidence: 'calibrated',
+      confidence: 'directional',
       caveats: ['LLC associativity is adjusted to keep simulator set counts power-of-two.'],
     },
     modelContract: {
       cacheHierarchy: {
-        status: 'calibrated',
-        caveats: ['L1/L2 cache behavior has a saved perf validation baseline; LLC geometry is simulator-normalized.'],
+        status: 'modeled',
+        caveats: ['The historical performance baseline needs reproduction. LLC geometry is simulator-normalized.'],
       },
       cacheReplacement: {
         status: 'modeled',

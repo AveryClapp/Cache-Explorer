@@ -5,7 +5,15 @@ namespace cache_explorer {
 
 SegmentCache::SegmentCache(size_t segment_size, size_t max_cache_entries)
     : segment_size_(segment_size), max_cache_entries_(max_cache_entries) {
-    lru_list_.reserve(max_cache_entries);
+    cache_.reserve(max_cache_entries);
+}
+
+SegmentCache::SegmentCache(const SegmentCache &other)
+    : segment_size_(other.segment_size_), max_cache_entries_(other.max_cache_entries_),
+      cache_hits_(other.cache_hits_), cache_misses_(other.cache_misses_),
+      recency_(other.recency_) {
+    for (auto it = recency_.begin(); it != recency_.end(); ++it)
+        cache_.emplace(*it, Entry{other.cache_.at(*it).result, it});
 }
 
 std::optional<CachedSegmentResult> SegmentCache::lookup(
@@ -14,7 +22,7 @@ std::optional<CachedSegmentResult> SegmentCache::lookup(
     uint64_t cache_state_hash) const {
 
     // Not enough events left for a full segment
-    if (start_index + segment_size_ > events.size()) {
+    if (start_index > events.size() || segment_size_ > events.size() - start_index) {
         return std::nullopt;
     }
 
@@ -27,10 +35,9 @@ std::optional<CachedSegmentResult> SegmentCache::lookup(
 
     if (it != cache_.end()) {
         cache_hits_++;
-        // Update LRU
-        const_cast<SegmentCache*>(this)->current_time_++;
-        const_cast<CachedSegmentResult&>(it->second).times_used++;
-        return it->second;
+        recency_.splice(recency_.begin(), recency_, it->second.position);
+        ++it->second.result.times_used;
+        return it->second.result;
     }
 
     cache_misses_++;
@@ -43,33 +50,17 @@ void SegmentCache::store(
     uint64_t cache_state_hash,
     const CachedSegmentResult& result) {
 
-    // Not enough events for a full segment
-    if (start_index + segment_size_ > events.size()) {
+    if (!max_cache_entries_ || start_index > events.size() || segment_size_ > events.size() - start_index)
         return;
+
+    const SegmentCacheKey key{hash_pattern(events, start_index, segment_size_), cache_state_hash};
+    if (cache_.count(key)) return;
+    if (cache_.size() == max_cache_entries_) {
+        cache_.erase(recency_.back());
+        recency_.pop_back();
     }
-
-    // Compute pattern hash
-    uint64_t pattern_hash = hash_pattern(events, start_index, segment_size_);
-
-    // Create key
-    SegmentCacheKey key{pattern_hash, cache_state_hash};
-
-    // Check if already cached
-    if (cache_.find(key) != cache_.end()) {
-        return;  // Already cached
-    }
-
-    // Evict if needed
-    if (cache_.size() >= max_cache_entries_) {
-        evict_lru_if_needed();
-    }
-
-    // Store in cache
-    cache_[key] = result;
-
-    // Update LRU list
-    current_time_++;
-    lru_list_.push_back({key, current_time_});
+    recency_.push_front(key);
+    cache_.emplace(key, Entry{result, recency_.begin()});
 }
 
 uint64_t SegmentCache::hash_pattern(
@@ -94,6 +85,17 @@ uint64_t SegmentCache::hash_pattern(
         if (event.is_vector) type_bits |= 4;
         if (event.is_atomic) type_bits |= 8;
         if (event.is_prefetch) type_bits |= 16;
+        if (event.is_branch) type_bits |= 32;
+        if (event.is_memcpy) type_bits |= 64;
+        if (event.is_memmove) type_bits |= 128;
+        if (event.is_memset) type_bits |= 256;
+        if (event.is_rmw) type_bits |= 512;
+        if (event.is_cmpxchg) type_bits |= 1024;
+        if (event.is_prefetch) type_bits |= uint64_t(event.prefetch_hint) << 11;
+        if (event.is_memcpy || event.is_memmove) {
+            hash ^= event.src_address;
+            hash *= FNV_PRIME;
+        }
         hash ^= type_bits;
         hash *= FNV_PRIME;
 
@@ -109,31 +111,9 @@ uint64_t SegmentCache::hash_pattern(
         hash ^= event.thread_id;
         hash *= FNV_PRIME;
 
-        // Note: We DON'T hash file/line because the same loop at the same
-        // location should match even if addresses shift slightly
+        // Source labels are independent of the simulated memory access.
     }
-
     return hash;
-}
-
-void SegmentCache::evict_lru_if_needed() {
-    if (lru_list_.empty()) {
-        return;
-    }
-
-    // Find LRU entry (smallest last_used_time)
-    auto lru_it = std::min_element(lru_list_.begin(), lru_list_.end(),
-        [](const CacheEntry& a, const CacheEntry& b) {
-            return a.last_used_time < b.last_used_time;
-        });
-
-    if (lru_it != lru_list_.end()) {
-        // Remove from cache
-        cache_.erase(lru_it->key);
-
-        // Remove from LRU list
-        lru_list_.erase(lru_it);
-    }
 }
 
 } // namespace cache_explorer

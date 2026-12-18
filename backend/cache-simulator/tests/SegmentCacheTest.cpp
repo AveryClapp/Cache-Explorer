@@ -101,6 +101,12 @@ void test_pattern_hashing() {
     events2[2].address = 0x4000;  // Change address
     uint64_t hash3 = SegmentCache::hash_pattern(events2, 0, 3);
     assert(hash1 != hash3);
+    events2 = events1;
+    events2[1].is_memcpy = true;
+    const auto copy = SegmentCache::hash_pattern(events2, 0, 3);
+    assert(hash1 != copy);
+    events2[1].src_address = 0x5000;
+    assert(copy != SegmentCache::hash_pattern(events2, 0, 3));
 
     std::cout << "✓ Pattern hashing test passed\n";
 }
@@ -168,7 +174,15 @@ void test_lru_eviction() {
     cache.store(events, 3, 0x2222, result);
     assert(cache.get_cache_size() == 2);
 
+    assert(cache.lookup(events, 0, 0x1111));
+    SegmentCache copy = cache;
     cache.store(events, 6, 0x3333, result);
+    assert(cache.lookup(events, 0, 0x1111));
+    assert(!cache.lookup(events, 3, 0x2222));
+    assert(copy.lookup(events, 3, 0x2222));
+    copy.clear();
+    assert(!copy.lookup(events, 0, 0x1111));
+    assert(copy.get_cache_size() == 0);
     assert(cache.get_cache_size() == 2);  // Should evict LRU
 
     std::cout << "✓ LRU eviction test passed\n";

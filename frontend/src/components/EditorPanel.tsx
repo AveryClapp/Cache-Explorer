@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import Editor, { DiffEditor, loader } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
@@ -97,6 +98,18 @@ export function EditorPanel({
   isMobile,
   mobilePane,
 }: EditorPanelProps) {
+  const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null)
+  const showingDiff = Boolean(diffMode && baselineCode)
+  useLayoutEffect(() => () => {
+    // Detach before the React wrapper disposes the two Monaco models.
+    const diff = diffRef.current
+    if (!diff) return
+    const models = diff.getModel()
+    diff.setModel(null)
+    models?.original.dispose()
+    models?.modified.dispose()
+    diffRef.current = null
+  }, [showingDiff, activeFileId])
   const monacoLanguage = language === 'cpp' ? 'cpp' : language === 'rust' ? 'rust' : language === 'zig' ? 'rust' : 'c'
   const processedEvents = Math.max(0, progress?.eventsProcessed ?? 0)
   const totalEvents = Math.max(0, progress?.eventsTotal ?? 0)
@@ -152,19 +165,24 @@ export function EditorPanel({
               <span className="diff-label current">Current</span>
             </div>
             <DiffEditor
+              key={activeFileId}
               height="calc(100% - 28px)"
               language={monacoLanguage}
               theme={theme === 'dark' ? 'vs-dark' : 'light'}
+              keepCurrentOriginalModel
+              keepCurrentModifiedModel
               original={baselineCode}
               modified={code}
-              onMount={(editor) => {
+              onMount={(editor, monaco) => {
+                diffRef.current = editor
                 const modifiedEditor = editor.getModifiedEditor()
+                onEditorMount(modifiedEditor, monaco)
                 modifiedEditor.onDidChangeModelContent(() => {
                   const newValue = modifiedEditor.getValue()
                   onCodeChange(newValue)
                 })
               }}
-              options={{ minimap: { enabled: false }, fontSize: 13, readOnly: false, originalEditable: false, renderSideBySide: true }}
+              options={{ minimap: { enabled: false }, fontSize: 13, readOnly: isReadOnly, originalEditable: false, renderSideBySide: true }}
             />
           </>
         ) : (

@@ -80,7 +80,7 @@ export async function checkSandboxAvailable() {
  * @param {number} options.sampleRate - Sampling rate (1 = all events)
  * @param {number} options.eventLimit - Max events to process
  * @param {boolean} options.fastMode - Fast mode (disables 3C classification)
- * @param {Object} options.customConfig - Custom cache parameters
+ * @param {Object} options.cacheArgs - Validated simulator cache arguments
  * @param {Array} options.defines - Preprocessor defines [{name, value}]
  * @param {number} options.timeout - Requested timeout, capped by the sandbox maximum
  * @param {Function} options.onProgress - Progress callback
@@ -94,9 +94,11 @@ export async function runInSandbox(options) {
     optLevel = '-O0',
     prefetch = 'none',
     sampleRate = 1,
-    eventLimit = 5000000,
+    eventLimit = 2000000,
+    segmentCaching = false,
+    maxOutputBytes = CONFIG.memory.maxOutputBuffer,
     fastMode = false,
-    customConfig,
+    cacheArgs = [],
     defines = [],
     timeout = SANDBOX_CONFIG.timeout,
     onProgress,
@@ -154,8 +156,16 @@ export async function runInSandbox(options) {
     dockerArgs.push(optLevel);                    // OPT_LEVEL
     dockerArgs.push(prefetch);                    // PREFETCH
     dockerArgs.push(String(sampleRate));          // SAMPLE_RATE
-    dockerArgs.push(String(eventLimit));          // EVENT_LIMIT
+    dockerArgs.push(String(Math.min(Number(eventLimit) || 2000000, 2000000)));          // EVENT_LIMIT
     dockerArgs.push(fastMode ? '1' : '0');        // FAST_MODE (1 = fast, 0 = full 3C)
+
+    dockerArgs.push(segmentCaching ? '1' : '0');
+    dockerArgs.push(...cacheArgs);
+    for (const define of defines) {
+      const value = typeof define === 'string' ? define
+        : define.value === '' || define.value === undefined ? define.name : define.name + '=' + define.value;
+      dockerArgs.push('-D' + value);
+    }
 
     if (onProgress) onProgress({ stage: 'compiling' });
 
@@ -193,7 +203,7 @@ export async function runInSandbox(options) {
       const appendOutput = (chunks, data) => {
         if (outputExceeded) return;
         const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
-        const available = CONFIG.memory.maxOutputBuffer - outputBytes;
+        const available = Math.min(maxOutputBytes, CONFIG.memory.maxOutputBuffer) - outputBytes;
         if (chunk.length <= available) {
           chunks.push(chunk);
           outputBytes += chunk.length;

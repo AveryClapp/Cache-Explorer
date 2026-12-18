@@ -157,7 +157,7 @@ export function FileManager({
                   {file.language === 'c' ? 'C' : file.language === 'cpp' ? '++' : file.language === 'zig' ? 'Z' : file.language === 'rust' ? 'Rs' : '?'}
                 </span>
                 <span className="tab-name">{file.name}</span>
-                {file.isMain && <span className="tab-main-indicator" title="Entry point">*</span>}
+                {files.length > 1 && file.isMain && <span className="tab-main-indicator" title="Entry point">main</span>}
               </>
             )}
             {files.length > 1 && (

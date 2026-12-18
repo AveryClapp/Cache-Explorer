@@ -1,3 +1,4 @@
+import { coverageIssue } from './resultQuality'
 import type { CacheResult, HardwareExperimentResult, HardwareProfile } from '../types'
 
 interface BatchExportResult {
@@ -19,7 +20,7 @@ function downloadText(filename: string, text: string, type: string) {
   URL.revokeObjectURL(url)
 }
 
-function downloadJSON(filename: string, payload: unknown) {
+export function downloadJSON(filename: string, payload: unknown) {
   downloadText(filename, JSON.stringify(payload, null, 2), 'application/json')
 }
 
@@ -45,7 +46,7 @@ function profileName(config: string, result: CacheResult) {
 }
 
 function estimatedCycles(result: CacheResult) {
-  return result.summary?.estimatedCycles ?? result.timing?.totalCycles ?? null
+  return result.summary?.estimatedCycles ?? null
 }
 
 function topSource(result: CacheResult) {
@@ -119,8 +120,8 @@ export function exportAsCSV(result: CacheResult) {
     lines.push(metricRow('L3 Misses', result.levels.l3.misses))
     lines.push(metricRow('L3 Hit Rate', `${(result.levels.l3.hitRate * 100).toFixed(2)}%`))
   }
-  if (result.timing) {
-    lines.push(metricRow('Total Cycles', result.timing.totalCycles))
+  if (result.timing && !result.provenance?.fidelity.cacheSegments) {
+    lines.push(metricRow('Summed cache service cycles', result.timing.totalCycles))
     lines.push(metricRow('Avg Latency', result.timing.avgLatency.toFixed(2)))
   }
   if (result.execution?.available) {
@@ -136,6 +137,7 @@ export function exportAsCSV(result: CacheResult) {
       lines.push(metricRow('Branch Accuracy', `${(result.execution.branchPrediction.accuracy * 100).toFixed(2)}%`))
     }
   }
+  lines.push(metricRow('Trace', coverageIssue(result) ?? result.provenance?.fidelity.trace ?? 'Unknown'))
   lines.push(metricRow('Total Events', result.events))
   downloadText(`cache-analysis-${dateStamp()}.csv`, lines.join('\n'), 'text/csv')
 }
@@ -162,6 +164,7 @@ export function exportBatchResultsAsCSV(results: BatchExportResult[]) {
       'Top Source',
       'Events',
       'Model Confidence',
+      'Trace',
     ]),
   ]
 
@@ -179,6 +182,7 @@ export function exportBatchResultsAsCSV(results: BatchExportResult[]) {
       topSource(result),
       result.events,
       result.profile?.modelConfidence,
+      coverageIssue(result) ?? result.provenance?.fidelity.trace,
     ]))
   }
 
@@ -210,6 +214,7 @@ export function exportExperimentAsCSV(result: HardwareExperimentResult) {
       'Top Source',
       'Events',
       'Confidence',
+      'Trace',
     ]),
   ]
 
@@ -230,6 +235,7 @@ export function exportExperimentAsCSV(result: HardwareExperimentResult) {
       row.topSource ? `${row.topSource.file}:${row.topSource.line}` : '',
       row.events,
       row.confidence,
+      coverageIssue(result.variants[row.variant]?.configs[row.config]) ?? result.variants[row.variant]?.configs[row.config]?.provenance?.fidelity.trace,
     ]))
   }
 

@@ -1,3 +1,5 @@
+import { formatRelativeChange } from '../utils/formatting'
+import { canCompare } from '../utils/resultQuality'
 import type { CacheResult } from '../types'
 
 interface DiffSummaryProps {
@@ -26,7 +28,6 @@ function memoryMisses(result: CacheResult) {
 function Row({ label, current, baseline }: { label: string; current: number | null; baseline: number | null }) {
   if (current == null || baseline == null) return null
   const diff = current - baseline
-  const pct = baseline !== 0 ? (diff / baseline) * 100 : 0
   const tone = diff === 0 ? 'same' : diff < 0 ? 'better' : 'worse'
   return (
     <div className="diff-detail">
@@ -34,7 +35,7 @@ function Row({ label, current, baseline }: { label: string; current: number | nu
       <span>
         {baseline.toLocaleString()} → {current.toLocaleString()}
         <span className={`diff-change ${tone}`}>
-          {diff === 0 ? 'no change' : `${diff > 0 ? '+' : ''}${pct.toFixed(1)}%`}
+          {diff === 0 ? 'no change' : baseline === 0 ? `+${diff.toLocaleString()}` : formatRelativeChange(diff / baseline)}
         </span>
       </span>
     </div>
@@ -45,12 +46,12 @@ export function DiffSummary({ result, baselineResult, baselineConfig }: DiffSumm
   const configMismatch = baselineConfig && result.config && result.config !== baselineConfig
   const cyclesCur = estimatedCycles(result)
   const cyclesBase = estimatedCycles(baselineResult)
-  const cyclesDiff = cyclesCur != null && cyclesBase ? (cyclesCur - cyclesBase) / cyclesBase * 100 : 0
-  const missDiff = l1Misses(baselineResult) > 0
-    ? (l1Misses(result) - l1Misses(baselineResult)) / l1Misses(baselineResult) * 100
-    : 0
-  const improved = cyclesDiff < -2 || (Math.abs(cyclesDiff) <= 2 && missDiff < -5)
-  const degraded = cyclesDiff > 2 || (Math.abs(cyclesDiff) <= 2 && missDiff > 5)
+  if (!canCompare(result, cyclesCur) || !canCompare(baselineResult, cyclesBase)) {
+    return <p className="diff-config-warning">Comparison unavailable. Both runs need a complete, unsampled trace and an execution estimate.</p>
+  }
+  const cyclesDiff = (cyclesCur! - cyclesBase!) / cyclesBase! * 100
+  const improved = cyclesDiff < -2
+  const degraded = cyclesDiff > 2
 
   return (
     <div className="diff-summary panel">
@@ -65,7 +66,7 @@ export function DiffSummary({ result, baselineResult, baselineConfig }: DiffSumm
       <div className="diff-summary-content">
         <div className={`diff-verdict ${improved ? 'improved' : degraded ? 'degraded' : 'neutral'}`}>
           <span className="diff-verdict-text">
-            {improved ? 'Faster than baseline' : degraded ? 'Slower than baseline' : 'About the same as baseline'}
+            {improved ? 'Fewer estimated cycles' : degraded ? 'More estimated cycles' : 'About the same as baseline'}
           </span>
         </div>
         <div className="diff-details">

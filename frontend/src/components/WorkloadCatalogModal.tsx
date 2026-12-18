@@ -518,7 +518,7 @@ export function WorkloadCatalogModal({
                       className="btn"
                       onClick={() => onLoadWorkload(workload)}
                     >
-                      Experiment
+                      Code variants
                     </button>
                   </div>
                 </div>

@@ -2,10 +2,6 @@
    MOBILE RESPONSIVE
    ══════════════════════════════════════════════════════════════════════════ */
 @media (max-width: 1024px) {
-  .sidebar {
-    display: none;
-  }
-
   .results-panel {
     width: 360px;
   }
@@ -104,16 +100,25 @@
     flex-direction: column;
   }
 
-  .toolbar-advanced-section {
-    flex-direction: column;
-    align-items: flex-start;
+  .run-setup-panel .toolbar-advanced-section {
+    flex: none;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
   }
 
-  .run-setup-panel .toolbar-advanced-section,
+  .run-setup-panel .toolbar-advanced-label {
+    display: none;
+  }
+
   .run-target-section .toolbar-run-controls,
   .run-fidelity-section .toolbar-run-controls {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .settings-toolbar {
+    max-height: 60dvh;
+    overflow-y: auto;
   }
 
   .toolbar-run-controls {
@@ -232,13 +237,7 @@
     justify-content: flex-end;
   }
 
-  .btn-compare {
-    display: none;
-  }
 
-  .toolbar-group label {
-    display: none;
-  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -440,7 +439,7 @@
 
 .experiment-controls {
   display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(220px, 0.6fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-3);
   align-items: end;
   margin-bottom: var(--space-4);
@@ -1047,33 +1046,52 @@
   border-color: var(--signal-info);
 }
 
-.experiment-hardware-field {
-  align-self: stretch;
+.comparison-profiles,
+.template-picker {
+  margin-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: var(--space-2);
 }
 
-.experiment-config-chips {
+.comparison-profiles summary,
+.template-picker summary {
+  padding: var(--space-2) 0;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.comparison-profiles summary span {
+  display: inline-block;
+  margin-left: var(--space-3);
+  color: var(--text-secondary);
+}
+
+.comparison-profiles fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.comparison-profiles legend {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  padding: var(--space-2) 0;
+}
+
+.comparison-profiles label {
   display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
   gap: var(--space-2);
-  min-height: 72px;
-  padding: var(--space-2);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  align-items: center;
+  min-height: 36px;
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
 
-.experiment-config-chip {
-  height: 22px;
-  padding: 3px var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  background: var(--elevated);
-  font-family: var(--font-code);
-  font-size: var(--text-2xs);
-  text-transform: none;
-  letter-spacing: 0;
+.comparison-profiles input {
+  accent-color: var(--accent);
 }
 
 .experiment-run {
@@ -1736,5 +1754,45 @@
   .batch-modal-header {
     align-items: flex-start;
     gap: var(--space-3);
+  }
+}
+
+/* A narrow screen keeps the CPU and its metrics in the same reading order. */
+@media (max-width: 760px) {
+  .batch-results-table,
+  .batch-results-table tbody { display: block; min-width: 0; }
+  .batch-results-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .batch-results-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    padding: var(--space-4) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .batch-results-table tbody td {
+    display: block;
+    padding: 0;
+    border: 0;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .batch-results-table tbody td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+  .batch-results-table:not(.experiment-results-table) .config-name {
+    grid-column: 1 / -1;
+    font-size: var(--text-md);
   }
 }

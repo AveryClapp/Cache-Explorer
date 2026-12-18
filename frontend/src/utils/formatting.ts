@@ -5,6 +5,13 @@ export function formatPercent(rate: number): string {
   return (rate * 100).toFixed(1) + '%'
 }
 
+// Keep a significant digit for small changes so real differences never read as ±0.0%.
+export function formatRelativeChange(rate: number): string {
+  if (rate === 0) return '0%'
+  const magnitude = Math.abs(rate) * 100
+  return (rate > 0 ? '+' : '-') + (magnitude < 0.1 ? magnitude.toPrecision(1) : magnitude.toFixed(1)) + '%'
+}
+
 /**
  * Get CSS class based on hit rate quality
  */

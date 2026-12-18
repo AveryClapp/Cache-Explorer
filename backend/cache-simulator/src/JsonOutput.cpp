@@ -526,7 +526,10 @@ void JsonOutput::write_trace_completeness(std::ostream& out,
     out << "\"traceCompleteness\":{\"endMarker\":" << (end_marker ? "true" : "false")
         << ",\"limitReached\":" << (observed > emitted ? "true" : "false")
         << ",\"eventsEmitted\":" << emitted
-        << ",\"eventsObserved\":" << observed << "}";
+        << ",\"eventsObserved\":" << observed;
+    if (emitted != events_parsed)
+        out << ",\"countMismatch\":true";
+    out << "}";
 }
 
 void JsonOutput::write_binary_attribution(

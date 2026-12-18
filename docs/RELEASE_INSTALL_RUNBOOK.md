@@ -10,8 +10,9 @@ real usage metrics after deployment.
 ### Local Product
 
 ```bash
-./scripts/doctor.sh
 ./scripts/dev.sh
+# In a second terminal after startup
+./scripts/doctor.sh
 ```
 
 Use this path for contributors and demos. It starts the backend and frontend

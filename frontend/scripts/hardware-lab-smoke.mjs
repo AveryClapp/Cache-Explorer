@@ -107,6 +107,11 @@ try {
   assert.equal(await mobilePage.getByRole('spinbutton', { name: 'Page size (bytes)', exact: true }).inputValue(), '2097152')
   await mobilePage.getByRole('button', { name: 'Run baseline & scenario', exact: true }).click()
   await mobilePage.getByRole('status').filter({ hasText: 'Comparison complete.' }).waitFor({ timeout: 90000 })
+  await mobilePage.waitForFunction(() => {
+    const table = document.querySelector('.lab-results .lab-table')?.getBoundingClientRect()
+    return table && table.top >= 0 && table.top + 90 < innerHeight
+  }, null, { timeout: 3000 })
+  assert.doesNotMatch(await mobilePage.locator('.lab-results').innerText(), /[+-]0\.0%/, 'Small changes must retain their sign and magnitude')
   await mobilePage.screenshot({ path: join(output, 'mobile.png'), fullPage: true })
   assert(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2))
   await mobile.close()

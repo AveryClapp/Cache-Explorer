@@ -1,5 +1,24 @@
 # Cache Explorer Benchmarks
 
+## Measure simulator throughput
+
+Build two Release binaries with the same compiler and flags. Save the first
+binary outside the build directory before rebuilding. From the repository root run
+
+```sh
+python3 benchmarks/replay.py /path/to/before build/backend/cache-simulator/cache-sim
+```
+
+This runs the trusted row-major, column-major and demo examples locally. Each
+trace is captured once. Replay requires byte-identical JSON and complete event
+counts. The final row includes recompilation and execution of `demo-good.c`,
+so it compares event counts and completion status across runs. Compilation can
+change paths and addresses. Timings are wall-clock medians after one warmup
+per binary, with alternating order and seven runs by default. Use an idle host.
+These numbers measure analysis throughput. They do not measure CPU model accuracy.
+
+## Workload snapshots
+
 Executable workload metadata lives in `workloads/`.
 
 Each workload snapshot describes:

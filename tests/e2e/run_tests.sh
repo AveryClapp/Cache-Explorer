@@ -488,17 +488,16 @@ test_sampling() {
   local full_output
   full_output=$("$CACHE_EXPLORE" "$EXAMPLES_DIR/sequential.c" --json 2>/dev/null)
   local full_total
-  full_total=$(echo "$full_output" | grep -o '"total_events":[0-9]*' | cut -d: -f2)
+  full_total=$(printf '%s' "$full_output" | jq -r '.events')
 
   # Run with 10x sampling
   local sampled_output
   sampled_output=$("$CACHE_EXPLORE" "$EXAMPLES_DIR/sequential.c" --sample 10 --json 2>/dev/null)
   local sampled_total
-  sampled_total=$(echo "$sampled_output" | grep -o '"total_events":[0-9]*' | cut -d: -f2)
+  sampled_total=$(printf '%s' "$sampled_output" | jq -r '.events')
 
-  if [[ -z "$full_total" || -z "$sampled_total" ]]; then
-    # total_events might not be in output, skip this test
-    skip "$test_name (no total_events in output)"
+  if [[ ! "$full_total" =~ ^[1-9][0-9]*$ || ! "$sampled_total" =~ ^[1-9][0-9]*$ ]]; then
+    fail "$test_name" "Expected nonempty event counts for both traces"
     return
   fi
 

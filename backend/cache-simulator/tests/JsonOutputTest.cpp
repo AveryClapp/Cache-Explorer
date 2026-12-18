@@ -170,6 +170,12 @@ void test_write_trace_completeness() {
     assert(out.str().find("\"endMarker\":true,\"limitReached\":false") !=
            std::string::npos);
   }
+  {
+    manifest.end = TraceEnd{2, 2};
+    std::ostringstream out;
+    JsonOutput::write_trace_completeness(out, manifest, 1);
+    assert(out.str().find("\"countMismatch\":true") != std::string::npos);
+  }
   std::cout << "[PASS] test_write_trace_completeness\n";
 }
 

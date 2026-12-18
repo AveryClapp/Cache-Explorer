@@ -440,7 +440,9 @@ BottleneckSummary TraceProcessor::get_bottleneck_summary() const {
 
   summary.bottleneck_share =
       static_cast<double>(max_stall) / summary.estimated_cycles;
-  if (summary.bottleneck_share < 0.15) {
+  const bool tied = (max_stall == memory) + (max_stall == branch) +
+                    (max_stall == frontend) > 1;
+  if (tied || summary.bottleneck_share < 0.15) {
     summary.primary_bottleneck = "balanced";
     summary.reason = "Estimated cycles are not dominated by one stall source.";
   } else if (max_stall == memory) {
@@ -460,7 +462,8 @@ BottleneckSummary TraceProcessor::get_bottleneck_summary() const {
                      " of estimated cycles.";
   }
 
-  summary.confidence = summary.bottleneck_share >= 0.40 ? "high" : "medium";
+  summary.confidence = tied || !pipe.instructions ? "low" :
+                       summary.bottleneck_share >= 0.40 ? "high" : "medium";
 
   const SourceStats *top = nullptr;
   uint64_t top_cycles = 0;

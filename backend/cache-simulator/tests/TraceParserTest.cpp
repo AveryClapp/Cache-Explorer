@@ -24,6 +24,10 @@ void test_legacy_trace_compatibility() {
   assert(event.event->line == 9);
   assert(parser.manifest().version == 1);
 
+  const auto copy = parser.parse_line("M +0x1000 +0x2000 +4 old.c:9 T2");
+  assert(copy.event && copy.event->address == 0x1000 &&
+         copy.event->src_address == 0x2000 && copy.event->size == 4);
+
   // Legacy readers historically ignored unrelated application stdout.
   auto noise = parser.parse_line("game output mixed into stdout");
   assert(noise.kind == TraceLineKind::Ignored);
@@ -148,6 +152,9 @@ void test_invalid_v2_input_is_explicit() {
 
 void test_v2_strict_fields_and_ranges() {
   for (const auto &line : {
+      "L 0x1000 4 unknown:0 T1 T2", "L 0x1000 4 unknown:0 T1 K",
+      "B 0x1000 0 unknown:0 T1 D0 D1", "B 0x1000 0 unknown:0 T1 D2",
+      "L +0x1000 4 unknown:0 T1", "L 0x1000 +4 unknown:0 T1",
       "L 0x1000 -4 unknown:0 T1", "L 0x1000 0 unknown:0 T1",
       "L 0x1000 4294967296 unknown:0 T1", "Load 0x1000 4 unknown:0 T1",
       "L 0x1000 1048577 unknown:0 T1", "L -1 4 unknown:0 T1",

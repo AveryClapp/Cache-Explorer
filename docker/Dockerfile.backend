@@ -53,8 +53,7 @@ WORKDIR /build/backend/runtime
 RUN mkdir -p build && cd build && \
     cmake .. -G Ninja -DCMAKE_C_COMPILER=clang-20 && \
     ninja && \
-    ctest --output-on-failure && \
-    clang-20 -c ../zig_stubs.c -o zig_stubs.o
+    ctest --output-on-failure
 
 # Build cache simulator
 WORKDIR /build/backend/cache-simulator
@@ -142,6 +141,7 @@ COPY backend/runtime/*.h ./backend/runtime/
 COPY backend/scripts/ ./backend/scripts/
 COPY backend/server/ ./backend/server/
 COPY frontend/src/lab/fields.json ./frontend/src/lab/fields.json
+COPY frontend/src/latency/report.mjs ./frontend/src/latency/report.mjs
 COPY benchmarks/workloads/ ./benchmarks/workloads/
 COPY examples/ ./examples/
 

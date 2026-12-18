@@ -24,23 +24,27 @@ function extensionForLanguage(language) {
 export async function createTempProject(files, language = 'c', options = {}) {
   const tempRoot = options.tempRoot || tmpdir();
   const tempDir = join(tempRoot, `${TEMP_PROJECT_PREFIX}${randomUUID()}`);
-  await mkdir(tempDir, { recursive: true });
+  await mkdir(tempDir, { mode: 0o700 });
+  try {
+    if (Array.isArray(files)) {
+      const nameMap = new Map();
+      for (const file of files) {
+        const safeName = sanitizeFilename(file.name);
+        nameMap.set(file.name, safeName);
+        await writeFile(join(tempDir, safeName), file.code, { mode: 0o600, flag: 'wx' });
+      }
 
-  if (Array.isArray(files)) {
-    const nameMap = new Map();
-    for (const file of files) {
-      const safeName = sanitizeFilename(file.name);
-      nameMap.set(file.name, safeName);
-      await writeFile(join(tempDir, safeName), file.code);
+      const mainFile = files.find(f => f.code.includes('int main') || f.code.includes('fn main')) || files[0];
+      return { tempDir, mainFile: join(tempDir, nameMap.get(mainFile.name)) };
     }
 
-    const mainFile = files.find(f => f.code.includes('int main') || f.code.includes('fn main')) || files[0];
-    return { tempDir, mainFile: join(tempDir, nameMap.get(mainFile.name)) };
+    const mainFile = join(tempDir, `main${extensionForLanguage(language)}`);
+    await writeFile(mainFile, files, { mode: 0o600, flag: 'wx' });
+    return { tempDir, mainFile };
+  } catch (error) {
+    await cleanupTempProject(tempDir);
+    throw error;
   }
-
-  const mainFile = join(tempDir, `main${extensionForLanguage(language)}`);
-  await writeFile(mainFile, files);
-  return { tempDir, mainFile };
 }
 
 export async function cleanupTempProject(tempDir) {

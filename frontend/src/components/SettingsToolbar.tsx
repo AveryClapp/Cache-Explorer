@@ -33,7 +33,7 @@ const parseLimit = (input: string): number | null => {
   return Math.round(num)
 }
 
-const PRESET_LIMITS = ['10000', '50000', '100000', '500000', '1000000', '5000000', '0']
+const PRESET_LIMITS = ['10000', '50000', '100000', '500000', '1000000', '2000000']
 const labelOf = (options: { value: string; label: string }[], value: string) =>
   options.find(option => option.value === value)?.label
 
@@ -219,7 +219,7 @@ export function SettingsToolbar({
                   <input
                     ref={customLimitRef}
                     type="text"
-                    placeholder="e.g. 10M, 500K"
+                    placeholder="Max 2M"
                     value={customLimitText}
                     onChange={(e) => setCustomLimitText(e.target.value)}
                     onKeyDown={(e) => {

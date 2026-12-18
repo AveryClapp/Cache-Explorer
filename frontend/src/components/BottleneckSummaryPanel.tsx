@@ -1,6 +1,7 @@
 import type { BottleneckSummary } from '../types'
 
 interface BottleneckSummaryPanelProps {
+  coverage: string | null
   summary: BottleneckSummary
 }
 
@@ -15,7 +16,7 @@ function formatLocation(file: string, line: number) {
 }
 
 /** The one-sentence answer: what dominates the estimated cycles, and where. */
-export function BottleneckSummaryPanel({ summary }: BottleneckSummaryPanelProps) {
+export function BottleneckSummaryPanel({ summary, coverage }: BottleneckSummaryPanelProps) {
   const topSource = summary.topSource
   const dominated = summary.primaryBottleneck !== 'balanced'
 
@@ -24,13 +25,13 @@ export function BottleneckSummaryPanel({ summary }: BottleneckSummaryPanelProps)
       <p className="result-lead-text">
         {summary.reason}
         {dominated && topSource && (
-          <> The costliest line is <code>{formatLocation(topSource.file, topSource.line)}</code>.</>
+          <> Most {summary.primaryBottleneck} stall cycles came from <code>{formatLocation(topSource.file, topSource.line)}</code>.</>
         )}
       </p>
       <p className="result-lead-meta">
         {formatSubsystem(summary.primaryBottleneck)}
         <span aria-hidden="true"> · </span>
-        {summary.confidence} confidence
+        {coverage ? `${coverage} trace` : `${summary.confidence} confidence`}
         <span aria-hidden="true"> · </span>
         {summary.estimatedCycles.toLocaleString()} estimated cycles
       </p>

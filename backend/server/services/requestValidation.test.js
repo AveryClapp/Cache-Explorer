@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  normalizeEventLimit,
+  sandboxSource,
   normalizeRequestTimeout,
   parseConfigList,
   validateSharePayload,
@@ -44,4 +46,18 @@ test('share payloads must be serializable and stay within their byte budget', ()
   const circular = {};
   circular.self = circular;
   assert.match(validateSharePayload(circular, 64), /JSON serializable/);
+});
+
+test('effective event budgets match the native CLI', () => {
+  assert.equal(normalizeEventLimit(), 1_000_000);
+  for (const value of [0, 2_000_000, 2_000_001]) assert.equal(normalizeEventLimit(value), 2_000_000);
+  assert.equal(normalizeEventLimit(42), 42);
+  for (const value of [-1, 0.5, null, '1', Infinity]) assert.equal(normalizeEventLimit(value), null);
+});
+
+test('single-file sandbox preserves source and rejects partial projects', () => {
+  const code = ' int main() {}\n';
+  assert.equal(sandboxSource(code), code);
+  assert.equal(sandboxSource([{ code }]), code);
+  for (const value of [[], [{}], [{ code }, { code }], ' ', undefined]) assert.equal(sandboxSource(value), null);
 });

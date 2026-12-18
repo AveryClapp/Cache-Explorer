@@ -8,9 +8,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # Default paths
-LLVM_PASS="$PROJECT_ROOT/backend/llvm-pass/build/CacheProfiler.so"
-RUNTIME_LIB="$PROJECT_ROOT/backend/runtime/build/libcache-explorer-rt.a"
-CACHE_SIM="$PROJECT_ROOT/backend/cache-simulator/build/cache-sim"
+LLVM_PASS="${CACHE_EXPLORER_PASS:-$PROJECT_ROOT/backend/llvm-pass/build/CacheProfiler.so}"
+RUNTIME_LIB="${CACHE_EXPLORER_RUNTIME:-$PROJECT_ROOT/backend/runtime/build/libcache-explorer-rt.a}"
+CACHE_SIM="${CACHE_EXPLORER_SIM:-$PROJECT_ROOT/backend/cache-simulator/build/cache-sim}"
 
 # Configuration
 CONFIG="intel"
@@ -167,9 +167,9 @@ fi
 # macOS: clang (no _start conflict, and zig_stubs.o provides compiler-rt builtins)
 ZIG_STUBS="$(dirname "$RUNTIME_LIB")/zig_stubs.o"
 if [[ "$(uname)" == "Linux" ]]; then
-    LINK_CMD=(clang -nostartfiles "$OBJ_FILE" "$ZIG_STUBS" "$RUNTIME_LIB" -lc -lm -o "$EXE_FILE")
+    LINK_CMD=("${CACHE_EXPLORER_CC:-clang}" -nostartfiles "$OBJ_FILE" "$ZIG_STUBS" "$RUNTIME_LIB" -lc -lm -o "$EXE_FILE")
 else
-    LINK_CMD=(clang "$OBJ_FILE" "$ZIG_STUBS" "$RUNTIME_LIB" -lc -lm -o "$EXE_FILE")
+    LINK_CMD=("${CACHE_EXPLORER_CC:-clang}" "$OBJ_FILE" "$ZIG_STUBS" "$RUNTIME_LIB" -lc -lm -o "$EXE_FILE")
 fi
 
 if ! "${LINK_CMD[@]}" 2>"$TEMP_DIR/stderr.log"; then

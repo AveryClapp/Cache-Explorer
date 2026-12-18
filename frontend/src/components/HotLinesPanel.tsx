@@ -1,5 +1,5 @@
 import { formatPercent } from '../utils/formatting'
-import { sourceLineKey } from '../utils/sourcePath'
+import { matchesEditorFile, sourceLineKey } from '../utils/sourcePath'
 import {
   LINE_METRICS,
   availableLineMetrics,
@@ -9,18 +9,18 @@ import {
   type LineMetric,
 } from '../utils/lineMetrics'
 import type { HotLine } from '../types'
-import type { editor } from 'monaco-editor'
+import type { FileTab } from '../types'
 
 interface HotLinesPanelProps {
   hotLines: HotLine[]
   baselineHotLines?: HotLine[]
   diffMode?: boolean
-  code: string
+  files: FileTab[]
   selectedFile: string
   onFileChange: (file: string) => void
   metric: LineMetric
   onMetricChange: (metric: LineMetric) => void
-  editorRef: React.RefObject<editor.IStandaloneCodeEditor | null>
+  onJump: (id: string, line: number) => void
 }
 
 interface RankedLine extends HotLine {
@@ -35,12 +35,12 @@ export function HotLinesPanel({
   hotLines,
   baselineHotLines,
   diffMode,
-  code,
+  files,
   selectedFile,
   onFileChange,
   metric,
   onMetricChange,
-  editorRef,
+  onJump,
 }: HotLinesPanelProps) {
   const info = lineMetricInfo(metric)
   const metrics = availableLineMetrics(hotLines)
@@ -85,10 +85,11 @@ export function HotLinesPanel({
 
   if (ranked.length === 0 && metrics.length <= 1) return null
 
-  const filtered = ranked.filter(line => !selectedFile || line.file === selectedFile)
+  const filter = significant.some(line => line.file === selectedFile) ? selectedFile : ''
+  const filtered = ranked.filter(line => !filter || line.file === filter)
   const shown = filtered.slice(0, 10)
   const uniqueFiles = new Set(significant.map(line => line.file).filter(Boolean))
-  const sourceLines = code.split('\n')
+
 
   return (
     <div className="panel hotlines-panel">
@@ -114,7 +115,7 @@ export function HotLinesPanel({
       {uniqueFiles.size > 1 && (
         <div className="file-filter">
           <label htmlFor="hot-line-file-select">File</label>
-          <select id="hot-line-file-select" value={selectedFile} onChange={event => onFileChange(event.target.value)}>
+          <select id="hot-line-file-select" value={filter} onChange={event => onFileChange(event.target.value)}>
             <option value="">All files</option>
             {Array.from(uniqueFiles).sort().map(file => (
               <option key={file} value={file}>{fileName(file)}</option>
@@ -128,15 +129,15 @@ export function HotLinesPanel({
       ) : (
         <div className="hotspots">
           {shown.map(line => {
-            const isCurrentFile = uniqueFiles.size <= 1 || (selectedFile && line.file === selectedFile)
-            const sourceLine = isCurrentFile ? sourceLines[line.line - 1]?.trim() : null
+            const file = files.find(tab => matchesEditorFile(line.file, tab.name, files.length))
+            const sourceLine = file?.code.split('\n')[line.line - 1]?.trim()
             const classes = ['hotspot']
             if (comparable && line.isNew) classes.push('hotspot-new')
             else if (comparable && (line.delta ?? 0) > 0) classes.push('hotspot-regression')
 
             const rate = metric === 'l1Misses'
               ? `${formatPercent(line.missRate)} miss rate`
-              : `${formatPercent(line.value / total)} of total`
+              : `${formatPercent(line.value / total)} of ranked lines`
             const location = line.file ? `${fileName(line.file)}:${line.line}` : `Line ${line.line}`
 
             return (
@@ -145,14 +146,8 @@ export function HotLinesPanel({
                 key={sourceLineKey(line.file, line.line)}
                 className={classes.join(' ')}
                 title={`${location}: ${formatMetricCount(line.value, metric)} (${rate})`}
-                disabled={!isCurrentFile || line.line <= 0}
-                onClick={() => {
-                  if (editorRef.current) {
-                    editorRef.current.revealLineInCenter(line.line)
-                    editorRef.current.setPosition({ lineNumber: line.line, column: 1 })
-                    editorRef.current.focus()
-                  }
-                }}
+                disabled={sourceLine === undefined}
+                onClick={() => file && onJump(file.id, line.line)}
               >
                 <span className="hotspot-location">{location}</span>
                 <code className="hotspot-code">{sourceLine ?? ''}</code>

@@ -16,34 +16,30 @@ separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
 add_definitions(${LLVM_DEFINITIONS_LIST})
 
 # LLVM Pass - builds as a plugin (.so) that Clang can load
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/CacheExplorerPass.cpp)
-    add_library(CacheProfiler MODULE
-        CacheExplorerPass.cpp
-    )
+add_library(CacheProfiler MODULE
+    CacheExplorerPass.cpp
+)
 
-    target_include_directories(CacheProfiler PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${LLVM_INCLUDE_DIRS}
-    )
+target_include_directories(CacheProfiler PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LLVM_INCLUDE_DIRS}
+)
 
-    # LLVM passes need RTTI enabled
-    target_compile_options(CacheProfiler PRIVATE
-        -frtti -fexceptions
-        -Wall -Wextra
-    )
+# LLVM passes need RTTI enabled
+target_compile_options(CacheProfiler PRIVATE
+    -frtti -fexceptions
+    -Wall -Wextra
+)
 
-    # Output: CacheProfiler.so (no lib prefix)
-    set_target_properties(CacheProfiler PROPERTIES
-        PREFIX ""
-        SUFFIX ".so"
-    )
+# Output: CacheProfiler.so (no lib prefix)
+set_target_properties(CacheProfiler PROPERTIES
+    PREFIX ""
+    SUFFIX ".so"
+)
 
-    # On macOS, use undefined dynamic lookup (symbols resolved at load time)
-    if(APPLE)
-        target_link_options(CacheProfiler PRIVATE "-undefined" "dynamic_lookup")
-    endif()
-
-    message(STATUS "Building LLVM pass: CacheProfiler.so")
-else()
-    message(STATUS "Skipping LLVM pass - no CacheProfilerPass.cpp yet")
+# On macOS, use undefined dynamic lookup (symbols resolved at load time)
+if(APPLE)
+    target_link_options(CacheProfiler PRIVATE "-undefined" "dynamic_lookup")
 endif()
+
+message(STATUS "Building LLVM pass: CacheProfiler.so")

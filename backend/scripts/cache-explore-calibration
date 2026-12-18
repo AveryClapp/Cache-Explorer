@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+const { createHash } = require('node:crypto')
 const { readdir, readFile } = require('fs/promises')
 const { join, dirname, resolve } = require('path')
 
@@ -73,6 +74,13 @@ function validatePacket(packet) {
   requireArray(errors, packet, 'subsystems')
   requireArray(errors, packet, 'measurements')
   if (!Array.isArray(packet.caveats)) errors.push('caveats must be an array')
+  if (errors.length) return errors
+  if (!Number.isFinite(Date.parse(packet.capturedAt))) errors.push('Invalid capture date')
+  if (new Set(packet.counterSource.counters).size !== packet.counterSource.counters.length ||
+      packet.counterSource.counters.some(c => typeof c !== 'string' || !c.trim())) errors.push('Invalid counter names')
+  const measured = packet.subsystems.some(s => s?.level >= 2)
+  const variants = new Map(packet.measurements.map(m => [m?.variant, m]))
+  if (variants.size !== packet.measurements.length) errors.push('Duplicate measurement variant')
 
   for (const [index, subsystem] of (packet.subsystems || []).entries()) {
     if (!isObject(subsystem)) {
@@ -107,6 +115,12 @@ function validatePacket(packet) {
     if (!isObject(measurement.simulator)) {
       errors.push(`measurements[${index}].simulator must be an object`)
     }
+    for (const key of ['hardwareCounters', 'simulator']) {
+      const values = Object.values(measurement[key] || {})
+      if (!values.length || !values.every(Number.isFinite)) {
+        errors.push(`measurements[${index}].${key} needs finite numeric measurements`)
+      }
+    }
     if (!isObject(measurement.relationship)) {
       errors.push(`measurements[${index}].relationship must be an object`)
     } else {
@@ -115,13 +129,81 @@ function validatePacket(packet) {
           errors.push(`measurements[${index}].relationship.${key} must be a non-empty string`)
         }
       }
-      if (typeof measurement.relationship.passed !== 'boolean') {
-        errors.push(`measurements[${index}].relationship.passed must be boolean`)
+      const { metric, expected, observed, passed } = measurement.relationship
+      const match = /^([\w.-]+)\s*([<>])\s*([\w.-]+)$/.exec(expected)
+      if (!match || passed !== true || expected !== observed || typeof metric !== 'string') {
+        errors.push(`measurements[${index}] has an unverified relationship`)
+        continue
+      }
+      const [, left, op, right] = match
+      const field = metric.replace(/\.(\w)/g, (_, c) => c.toUpperCase())
+      const value = (variant, source) => {
+        const values = variants.get(variant)?.[source]
+        const direct = values?.[metric] ?? values?.[field]
+        return direct ?? (measured ? undefined : values?.[metric.split('.').pop()])
+      }
+      for (const source of ['simulator', 'hardwareCounters']) {
+        const a = value(left, source)
+        const b = value(right, source)
+        // A proxy counter cannot independently validate a simulator metric.
+        if (!measured && source === 'hardwareCounters' && a === undefined && b === undefined) continue
+        if (!Number.isFinite(a) || !Number.isFinite(b) || !(op === '>' ? a > b : a < b)) {
+          errors.push(`${source} does not support ${metric}: ${expected}`)
+        }
       }
     }
   }
 
   return errors
+}
+
+// Schema examples exercise parsing only. A measured claim must also identify
+// the source, CPU and counter relationship being compared.
+async function verifyMeasurement(packet, errors) {
+  const { workload, machine, toolchain, measurements, subsystems } = packet
+  const { getHardwareProfile } = await import('../server/hardwareProfiles.js')
+  const profile = getHardwareProfile(packet.profileId)
+  const generations = {
+    intel: /\b12(th|\d{3})/i, intel14: /\b14(th|\d{3})/i,
+    apple: /\bM1\b/i, m2: /\bM2\b/i, m3: /\bM3\b/i,
+  }
+  if (!profile || profile.id === 'educational' ||
+      profile.vendor.toLowerCase() !== machine.vendor.toLowerCase() ||
+      profile.architecture !== machine.architecture ||
+      (generations[profile.id] && !generations[profile.id].test(machine.cpu)) ||
+      /example|placeholder/i.test(machine.cpu)) errors.push('Machine does not match the named CPU profile')
+  if (!/^[0-9a-f]{7,64}$/i.test(toolchain.cacheExplorerCommit)) errors.push('Missing toolchain commit')
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(workload.id)) return errors.push('Invalid workload ID')
+  const manifestBytes = await readFile(join(projectRoot(), 'benchmarks/workloads', workload.id + '.json'))
+  const manifest = JSON.parse(manifestBytes)
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+  if (manifest.id !== workload.id || sha(manifestBytes) !== workload.manifestSha256 ||
+      getHardwareProfile(manifest.config)?.id !== profile?.id) errors.push('Workload identity or profile mismatch')
+  if (!/^examples\/[\w.-]+\.(c|cc|cpp|zig|rs)$/.test(manifest.example) ||
+      sha(await readFile(join(projectRoot(), manifest.example))) !== workload.sourceSha256) {
+    errors.push('Workload source digest mismatch')
+  }
+  const variants = new Map(manifest.variants.map(v => [v.id, v]))
+  const metrics = new Set()
+  for (const { variant, relationship } of measurements) {
+    const spec = variants.get(variant)
+    if (!spec || (spec.example && spec.example !== manifest.example) ||
+        (spec.config && getHardwareProfile(spec.config)?.id !== profile?.id)) {
+      errors.push('Unverified workload variant: ' + variant)
+    }
+    const metric = relationship.metric.replace(/^levels\./, '')
+    if (!manifest.expectedRelationships.some(r =>
+      r.metric.replace(/^levels\./, '') === metric && r.relationship === relationship.expected)) {
+      errors.push('Relationship missing from workload manifest: ' + metric)
+    }
+    metrics.add(metric.split('.')[0])
+  }
+  const families = { cacheHierarchy: ['l1d', 'l1i', 'l2', 'l3'], tlb: ['dtlb', 'itlb', 'tlb'], branchPrediction: ['branch'] }
+  for (const { name, level } of subsystems) {
+    if (level >= 2 && !(families[name] || [name]).some(field => metrics.has(field))) {
+      errors.push('No matching measured relationship for ' + name)
+    }
+  }
 }
 
 async function bundledEvidenceFiles() {
@@ -147,8 +229,9 @@ function subsystemClaims(packet) {
 function coverageSummary(results) {
   const coverage = new Map()
   for (const result of results) {
-    if (!result.ok) continue
+    if (!result.ok || result.fixture) continue
     for (const subsystem of result.subsystemClaims || []) {
+      if (subsystem.level < 2) continue
       const key = `${subsystem.name}:${subsystem.claim}:${subsystem.level}`
       const current = coverage.get(key) || {
         name: subsystem.name,
@@ -195,10 +278,15 @@ async function main() {
     try {
       const packet = JSON.parse(await readFile(file, 'utf8'))
       const errors = validatePacket(packet)
+      const fixture = file.endsWith('.example.json') || String(packet?.packetId).endsWith('-example')
+      if (!errors.length && !fixture && packet.subsystems.some(s => s.level >= 2)) {
+        await verifyMeasurement(packet, errors)
+      }
       if (errors.length > 0) failed = true
       results.push({
         file,
         ok: errors.length === 0,
+        fixture,
         packetId: packet.packetId,
         profileId: packet.profileId,
         subsystems: Array.isArray(packet.subsystems) ? packet.subsystems.length : 0,
@@ -223,7 +311,7 @@ async function main() {
   } else {
     for (const result of results) {
       const status = result.ok ? 'ok  ' : 'fail'
-      console.log(`${status} ${result.file}`)
+      console.log(`${status} ${result.file}${result.fixture ? " (fixture only)" : ""}`)
       for (const error of result.errors) {
         console.log(`     ${error}`)
       }

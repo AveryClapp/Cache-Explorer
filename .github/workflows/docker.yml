@@ -76,5 +76,20 @@ jobs:
           provenance: mode=max
           sbom: true
 
+      - name: Load sandbox for multi-run integration tests
+        if: github.event_name == 'pull_request' && matrix.name == 'sandbox'
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: cache-explorer-sandbox:latest
+          platforms: linux/amd64
+
+      - name: Test sandbox comparison, cancellation and resource limits
+        if: github.event_name == 'pull_request' && matrix.name == 'sandbox'
+        timeout-minutes: 5
+        run: node --test tests/integration/sandbox-plan.test.mjs
+
       - name: Image digest
         run: echo "Image pushed with tags - ${{ steps.meta.outputs.tags }}"

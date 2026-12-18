@@ -20,7 +20,8 @@ let pruneInterval = null;
  */
 export function generateCacheKey(inputs) {
   const normalized = {
-    schemaVersion: 4, // Corrected split-fetch instruction accounting / complete source totals.
+    schemaVersion: 6, // Include the compilation language and distinguish disabled L3.
+    language: inputs.language,
     files: inputs.files.map(f => ({ name: f.name, code: f.code, language: f.language })),
     config: inputs.config,
     optLevel: inputs.optLevel,
@@ -74,6 +75,7 @@ export function getCachedResult(inputs) {
  * Store a compilation result in cache
  */
 export function cacheResult(inputs, result) {
+  if (result?.error || result?.traceCompleteness?.endMarker === false || result?.traceCompleteness?.countMismatch) return false;
   const hash = generateCacheKey(inputs);
   const json = JSON.stringify(result);
 

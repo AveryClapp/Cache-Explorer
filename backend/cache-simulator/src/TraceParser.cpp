@@ -9,17 +9,6 @@
 
 namespace {
 
-std::string trim(const std::string &value) {
-  const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char c) {
-    return std::isspace(c);
-  });
-  if (first == value.end()) return {};
-  const auto last = std::find_if_not(value.rbegin(), value.rend(), [](unsigned char c) {
-    return std::isspace(c);
-  }).base();
-  return std::string(first, last);
-}
-
 bool is_sha256_identity(const std::string &value) {
   constexpr char prefix[] = "sha256:";
   if (value.size() != 7 + 64 || value.compare(0, 7, prefix) != 0)
@@ -43,51 +32,6 @@ TraceLineResult parsed_event(TraceEvent event) {
   result.kind = TraceLineKind::Event;
   result.event = std::move(event);
   return result;
-}
-
-bool valid_v2_event(const std::string &line, uint32_t address_width) {
-  std::istringstream input(line);
-  std::string type, address, source, size, location, thread, token;
-  if (!(input >> type >> address)) return false;
-  const bool memory_copy = type == "M" || type == "O";
-  if (type != "P0" && type != "P1" && type != "P2" && type != "P3" &&
-      (type.size() != 1 || std::string("LlRrSsIiPVUAXCZBMO").find(type[0]) == std::string::npos))
-    return false;
-  if (memory_copy && !(input >> source)) return false;
-  if (!(input >> size >> location >> thread)) return false;
-  const auto count = parse_trace_u32(size);
-  if (!count || (type == "B" ? *count > 1 : (*count == 0 || *count > TraceParser::kMaxAccessBytes)))
-    return false;
-  const auto valid_address = [&](const std::string &value) {
-    const size_t start = value.size() > 2 && value[0] == '0' &&
-                                (value[1] == 'x' || value[1] == 'X') ? 2 : 0;
-    if (value.size() == start || value.find_first_not_of("0123456789abcdefABCDEF", start) != std::string::npos)
-      return false;
-    const auto parsed = parse_trace_u64(value, 16);
-    const uint64_t max_address = address_width == 32
-        ? std::numeric_limits<uint32_t>::max() : std::numeric_limits<uint64_t>::max();
-    return parsed && *parsed <= max_address &&
-           (type == "B" || static_cast<uint64_t>(*count - 1) <= max_address - *parsed);
-  };
-  if (!valid_address(address) || (memory_copy && !valid_address(source))) return false;
-  const size_t colon = location.rfind(':');
-  if (colon == std::string::npos || colon == 0 || !parse_trace_u32(location.substr(colon + 1)))
-    return false;
-  if (thread.size() < 2 || thread[0] != 'T' || !parse_trace_u32(thread.substr(1))) return false;
-  bool saw_site = false;
-  bool saw_direction = false;
-  while (input >> token) {
-    if (type == "B" && (token == "D0" || token == "D1") && !saw_direction) {
-      saw_direction = true;
-      continue;
-    }
-    // Portable v2 records carry site references, never raw capture PCs.
-    if (token.size() < 2 || token[0] != 'K' || saw_site) return false;
-    const auto site = parse_trace_u32(token.substr(1));
-    if (!site || *site == 0) return false;
-    saw_site = true;
-  }
-  return true;
 }
 
 } // namespace
@@ -295,7 +239,7 @@ TraceLineResult TraceParser::parse_metadata(const std::string &line) {
   return ignored();
 }
 
-TraceLineResult TraceParser::parse_line(const std::string &raw_line) {
+TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   ++line_number_;
   // Legacy (v1) traces share stdout with the analyzed program, so oversized or
   // binary lines are program output, not trace records: skip them.
@@ -304,19 +248,18 @@ TraceLineResult TraceParser::parse_line(const std::string &raw_line) {
     return strict ? fail("record exceeds the 16384-byte safety limit") : ignored();
   if (raw_line.find('\0') != std::string::npos)
     return strict ? fail("record contains a NUL byte") : ignored();
-  const std::string line = trim(raw_line);
+  auto line = raw_line;
+  while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.remove_prefix(1);
   if (line.empty()) return ignored();
-  if (line[0] == '#') return parse_metadata(line);
+  if (line[0] == '#') {
+    while (std::isspace(static_cast<unsigned char>(line.back()))) line.remove_suffix(1);
+    return parse_metadata(std::string(line));
+  }
 
   if (manifest_.version == 2 && manifest_.end)
     return fail("trace event follows the trace end marker");
 
-  if (manifest_.version == 2 &&
-      !valid_v2_event(line, manifest_.capture ? manifest_.capture->address_width : 64)) {
-    return fail("invalid v2 event fields or address/access range");
-  }
-
-  auto event = parse_trace_event(line);
+  auto event = parse_trace_event(line, strict ? (manifest_.capture ? manifest_.capture->address_width : 64) : 0);
   if (!event) {
     if (manifest_.version == 2)
       return fail("malformed event record");
@@ -350,5 +293,5 @@ std::optional<TraceLineResult> TraceParser::next(std::istream &input) {
   }
   if (input.gcount() == 0 && input.eof()) return std::nullopt;
   const size_t count = static_cast<size_t>(input.gcount());
-  return parse_line(std::string(buffer, count - (input.eof() ? 0 : 1)));
+  return parse_line({buffer, count - (input.eof() ? 0 : 1)});
 }

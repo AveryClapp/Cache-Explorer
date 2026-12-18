@@ -1,0 +1,16 @@
+name: Question
+description: Ask about installation, interpreting results or using the project.
+title: "[Question] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. Use a synthetic example and omit private paths, credentials, workspace links and proprietary data. Follow the [security policy](https://github.com/AveryClapp/Cache-Explorer/security/policy) for vulnerabilities.
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do?
+      description: Include the version, what you tried and which part is unclear.
+    validations:
+      required: true

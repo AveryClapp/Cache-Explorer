@@ -5,14 +5,11 @@ path depends on what you need.
 
 ## Questions and Ideas
 
-Use GitHub Discussions for:
-
-- "How do I use this?" questions.
-- Hardware modeling ideas.
-- Optimization questions.
-- Design discussion before a large PR.
-
-Discussions: `https://github.com/AveryClapp/Cache-Explorer/discussions`
+[Ask a question](https://github.com/AveryClapp/Cache-Explorer/issues/new?template=question.yml)
+or [propose a feature](https://github.com/AveryClapp/Cache-Explorer/issues/new?template=feature_request.yml).
+Check [existing issues](https://github.com/AveryClapp/Cache-Explorer/issues) first.
+Everything in an issue is public. Remove proprietary code, private paths,
+credentials, trading data, workspace links and identifiable traces.
 
 ## Bugs
 

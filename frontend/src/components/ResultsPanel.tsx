@@ -1,5 +1,6 @@
+import { coverageIssue } from '../utils/resultQuality'
 import type { LineMetric } from '../utils/lineMetrics'
-import type { editor } from 'monaco-editor'
+import type { FileTab } from '../types'
 import type { CacheResult, ErrorResult, Stage } from '../types'
 import { MemoryEvidencePanel } from './MemoryEvidencePanel'
 import { TopologyPanel } from './TopologyPanel'
@@ -22,24 +23,7 @@ import { SourceAnnotationsPanel } from './SourceAnnotationsPanel'
 import { CacheGrid } from './CacheGrid'
 import { LoadingState } from './LoadingState'
 import { EmptyState } from './EmptyState'
-import { useDismissableDetails } from '../hooks/useDismissableDetails'
-
-function ExportMenu({ onExportJSON, onExportCSV }: { onExportJSON?: () => void; onExportCSV?: () => void }) {
-  const ref = useDismissableDetails()
-  const run = (action?: () => void) => () => {
-    if (ref.current) ref.current.open = false
-    action?.()
-  }
-  return (
-    <details ref={ref} className="export-menu">
-      <summary className="btn btn-small">Export <span aria-hidden="true">▾</span></summary>
-      <div className="popover-menu" role="menu">
-        <button type="button" role="menuitem" className="popover-menu-item" onClick={run(onExportJSON)}>Download JSON</button>
-        <button type="button" role="menuitem" className="popover-menu-item" onClick={run(onExportCSV)}>Download CSV</button>
-      </div>
-    </details>
-  )
-}
+import { ExportMenu } from './ExportMenu'
 
 interface ResultsPanelProps {
   result: CacheResult | null
@@ -52,12 +36,13 @@ interface ResultsPanelProps {
   diffMode: boolean
   showDetails: boolean
   onToggleDetails: () => void
-  code: string
+  outdated: boolean
+  files: FileTab[]
   selectedHotLineFile: string
   onHotLineFileChange: (file: string) => void
   lineMetric: LineMetric
   onLineMetricChange: (metric: LineMetric) => void
-  editorRef: React.RefObject<editor.IStandaloneCodeEditor | null>
+  onJump: (id: string, line: number) => void
   copied: boolean
   onShare: () => void
   onExportJSON?: () => void
@@ -82,12 +67,13 @@ export function ResultsPanel({
   diffMode,
   showDetails,
   onToggleDetails,
-  code,
+  outdated,
+  files,
   selectedHotLineFile,
   onHotLineFileChange,
   lineMetric,
   onLineMetricChange,
-  editorRef,
+  onJump,
   copied,
   onShare,
   onExportJSON,
@@ -100,6 +86,7 @@ export function ResultsPanel({
   isMobile,
   mobilePane,
 }: ResultsPanelProps) {
+  const comparable = !coverageIssue(result) && !coverageIssue(baselineResult)
   const execution = result?.subsystems?.execution ?? result?.execution
 
   return (
@@ -127,20 +114,22 @@ export function ResultsPanel({
             )}
 
             {/* The answer first, then the numbers behind it */}
-            {result.summary && <BottleneckSummaryPanel summary={result.summary} />}
-            <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode} />
+            {result.events === 0
+              ? <p role="status">No events were recorded. Try running without sampling.</p>
+              : result.summary && <BottleneckSummaryPanel summary={result.summary} coverage={coverageIssue(result)} />}
+            <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
 
             {/* Source lines with the most misses: the primary answer */}
             <HotLinesPanel
               hotLines={result.hotLines}
               baselineHotLines={diffMode && baselineResult ? baselineResult.hotLines : undefined}
-              diffMode={diffMode}
-              code={code}
+              diffMode={diffMode && comparable}
+              files={files}
               selectedFile={selectedHotLineFile}
               onFileChange={onHotLineFileChange}
               metric={lineMetric}
               onMetricChange={onLineMetricChange}
-              editorRef={editorRef}
+              onJump={onJump}
             />
 
             {result.suggestions && <SuggestionsPanel suggestions={result.suggestions} />}
@@ -174,7 +163,7 @@ export function ResultsPanel({
 
             {showDetails && (
               <div id="result-detail-sections" className="result-detail-sections">
-                <CacheHierarchyViz result={result} baselineResult={baselineResult} diffMode={diffMode} />
+                <CacheHierarchyViz result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
                 {execution && <ExecutionEnginePanel execution={execution} />}
                 {result.sourceAnnotations && <SourceAnnotationsPanel annotations={result.sourceAnnotations} />}
                 <MemoryEvidencePanel result={result} />
@@ -215,6 +204,7 @@ export function ResultsPanel({
 
         {!result && !error && !isLoading && (
           <EmptyState
+            outdated={outdated}
             targetSummary={targetSummary}
             onRun={onRun}
             onOpenHardware={onOpenHardware}

@@ -1,6 +1,6 @@
 /**
  * Connection Resource Tracker
- * Manages processes and temp directories per WebSocket connection
+ * Manages cancellation and capacity per WebSocket connection
  */
 
 import { CONFIG } from '../config.js';
@@ -29,12 +29,9 @@ export function activeExecutionCount() {
 export class ConnectionResourceTracker {
   constructor(connectionId) {
     this.connectionId = connectionId;
-    this.processes = new Set();
     this.abortControllers = new Set();
-    this.tempDirs = new Set();
     this.requestTimes = [];
     this.heartbeatInterval = null;
-    this.cleanupTempDir = null; // Set by caller
   }
 
   // Rate limiting
@@ -53,19 +50,7 @@ export class ConnectionResourceTracker {
   }
 
   canStartProcess() {
-    return this.processes.size < CONFIG.rateLimit.maxConcurrentProcesses;
-  }
-
-  addProcess(proc, tempDir) {
-    this.processes.add(proc);
-    if (tempDir) {
-      this.tempDirs.add(tempDir);
-    }
-    return () => this.removeProcess(proc, tempDir);
-  }
-
-  removeProcess(proc, tempDir) {
-    this.processes.delete(proc);
+    return this.abortControllers.size < CONFIG.rateLimit.maxConcurrentProcesses;
   }
 
   addAbortController(controller) {
@@ -73,36 +58,15 @@ export class ConnectionResourceTracker {
     return () => this.abortControllers.delete(controller);
   }
 
-  setCleanupFunction(fn) {
-    this.cleanupTempDir = fn;
-  }
-
-  async cleanup() {
-    // Kill all active processes
-    for (const proc of this.processes) {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // Ignore kill errors
-      }
-    }
-    this.processes.clear();
+  cancel() {
     for (const controller of this.abortControllers) controller.abort();
     this.abortControllers.clear();
+  }
 
-    // Clear heartbeat
-    if (this.heartbeatInterval) {
-      clearInterval(this.heartbeatInterval);
-      this.heartbeatInterval = null;
-    }
-
-    // Cleanup temp directories
-    if (this.cleanupTempDir) {
-      for (const tempDir of this.tempDirs) {
-        await this.cleanupTempDir(tempDir);
-      }
-    }
-    this.tempDirs.clear();
+  cleanup() {
+    this.cancel();
+    clearInterval(this.heartbeatInterval);
+    this.heartbeatInterval = null;
   }
 }
 

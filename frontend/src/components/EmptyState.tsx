@@ -1,4 +1,5 @@
 interface EmptyStateProps {
+  outdated: boolean
   targetSummary: string
   onRun: () => void
   onOpenHardware: () => void
@@ -9,6 +10,7 @@ interface EmptyStateProps {
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
 
 export function EmptyState({
+  outdated,
   targetSummary,
   onRun,
   onOpenHardware,
@@ -18,15 +20,14 @@ export function EmptyState({
   return (
     <div className="empty-state">
       <div className="empty-state-shell">
-        <h2 className="empty-state-title">No results yet</h2>
+        <h2 className="empty-state-title">{outdated ? 'Code or settings changed' : 'No results yet'}</h2>
         <p className="empty-state-target">{targetSummary}</p>
         <button className="btn-primary empty-state-run" onClick={onRun}>
-          Run analysis
+          {outdated ? 'Run again' : 'Run analysis'}
           <kbd>{isMac ? '⌘' : 'Ctrl'} ↵</kbd>
         </button>
         <p className="empty-state-desc">
-          You'll get cache misses by source line, the CPU model's assumptions, and a command to
-          reproduce the run.
+          {outdated ? 'Run again to update the metrics and line highlights.' : 'See which lines cause cache misses and where the CPU spends time.'}
         </p>
         <nav className="empty-state-links" aria-label="Other starting points">
           <button className="empty-state-link" onClick={onOpenWorkloads}>
@@ -38,7 +39,7 @@ export function EmptyState({
             <span>What each model covers</span>
           </button>
           <button className="empty-state-link" onClick={onOpenExperiment}>
-            <span>Experiments</span>
+            <span>Code variants</span>
             <span>Compare code variants across CPUs</span>
           </button>
         </nav>

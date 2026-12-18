@@ -1,11 +1,11 @@
 #pragma once
 
 #include <vector>
+#include <list>
 #include <unordered_map>
 #include <optional>
 #include <cstdint>
 #include "TraceEvent.hpp"
-#include "CacheStats.hpp"
 
 namespace cache_explorer {
 
@@ -62,22 +62,8 @@ namespace std {
 
 namespace cache_explorer {
 
-/**
- * Cache for storing simulation results of repetitive code segments
- *
- * This dramatically speeds up simulation of loops and repetitive code by:
- * 1. Detecting when the same access pattern repeats
- * 2. Checking if cache state is similar
- * 3. Replaying cached simulation results instead of re-simulating
- *
- * Example:
- *   for (int i = 0; i < 1000000; i++) {
- *       arr[i] = i;  // Same pattern 1M times
- *   }
- *
- * Simulate iteration 1-3, cache result, replay for iterations 4-1M
- * → 333,333x speedup!
- */
+// Approximate replay for repeated access patterns. Prior segments are a
+// proxy for cache state, so this mode cannot support timing comparisons.
 class SegmentCache {
 public:
     /**
@@ -133,7 +119,18 @@ public:
     }
     size_t get_cache_size() const { return cache_.size(); }
 
-    void clear() { cache_.clear(); cache_hits_ = 0; cache_misses_ = 0; }
+    void clear() {
+        cache_.clear();
+        recency_.clear();
+        cache_hits_ = cache_misses_ = 0;
+    }
+
+    SegmentCache(const SegmentCache &other);
+    SegmentCache(SegmentCache &&) = default;
+    SegmentCache &operator=(SegmentCache &&) = default;
+    SegmentCache &operator=(const SegmentCache &other) {
+        return *this = SegmentCache(other);
+    }
 
 private:
     size_t segment_size_;           // Number of events per segment
@@ -142,17 +139,14 @@ private:
     mutable uint64_t cache_hits_ = 0;
     mutable uint64_t cache_misses_ = 0;
 
-    std::unordered_map<SegmentCacheKey, CachedSegmentResult> cache_;
-
-    // LRU tracking
-    struct CacheEntry {
-        SegmentCacheKey key;
-        uint64_t last_used_time;
+    // The list owns the keys in most-recent-first order. A hit moves the
+    // existing node without allocating or invalidating its iterator.
+    struct Entry {
+        CachedSegmentResult result;
+        std::list<SegmentCacheKey>::iterator position;
     };
-    std::vector<CacheEntry> lru_list_;
-    uint64_t current_time_ = 0;
-
-    void evict_lru_if_needed();
+    mutable std::list<SegmentCacheKey> recency_;
+    mutable std::unordered_map<SegmentCacheKey, Entry> cache_;
 };
 
 } // namespace cache_explorer

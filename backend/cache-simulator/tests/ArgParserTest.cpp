@@ -250,8 +250,15 @@ void test_custom_config_l1_size() {
 
   assert(opts.config_name == "custom");
   assert(opts.l1_size == 32768);
-  // Note: build_cache_config passes bytes directly to kb_size field
+  assert(ArgParser::build_cache_config(opts).l1_data.kb_size == 32);
   std::cout << "[PASS] test_custom_config_l1_size\n";
+}
+
+void test_custom_config_without_l3() {
+  ArgvBuilder builder;
+  builder.add("--config").add("custom").add("--l3-size").add("0");
+  auto opts = ArgParser::parse(builder.argc(), builder.argv());
+  assert(ArgParser::build_cache_config(opts).l3.kb_size == 0);
 }
 
 void test_custom_config_line_size() {
@@ -288,11 +295,27 @@ void test_combined_flags() {
   std::cout << "[PASS] test_combined_flags\n";
 }
 
-void test_unknown_config_defaults_to_intel() {
-  auto cfg = ArgParser::get_preset_config("nonexistent");
-  auto intel_cfg = ArgParser::get_preset_config("intel");
-  assert(cfg.l1_data.kb_size == intel_cfg.l1_data.kb_size);
-  std::cout << "[PASS] test_unknown_config_defaults_to_intel\n";
+void test_unknown_config_rejected() {
+  ArgvBuilder equals;
+  equals.add("--config=intel14").add("--check-config");
+  auto parsed = ArgParser::parse(equals.argc(), equals.argv());
+  assert(parsed.config_name == "intel14" && parsed.cache_config.l1_data.kb_size == 48);
+  for (const auto bad : {"--hardware=typo", "--conf=amd", "--prefetch", "--cores"}) {
+    ArgvBuilder builder;
+    builder.add(bad);
+    bool rejected = false;
+    try { (void)ArgParser::parse(builder.argc(), builder.argv()); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+  }
+  for (const auto option : {"--config", "--hardware"}) {
+    ArgvBuilder builder;
+    builder.add(option).add("intle14").add("--check-config");
+    bool rejected = false;
+    try { (void)ArgParser::parse(builder.argc(), builder.argv()); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+  }
 }
 
 void test_profile_metadata() {
@@ -306,9 +329,10 @@ void test_profile_metadata() {
   assert(educational.profile_class == "learning");
   assert(educational.model_confidence == "educational");
 
-  auto unknown = ArgParser::get_profile_metadata("nonexistent");
-  assert(unknown.id == "intel");
-  assert(unknown.vendor == "Intel");
+  bool rejected = false;
+  try { (void)ArgParser::get_profile_metadata("nonexistent"); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  assert(rejected);
   std::cout << "[PASS] test_profile_metadata\n";
 }
 
@@ -344,16 +368,17 @@ int main() {
   test_preset_config_amd();
   test_preset_config_apple();
   test_preset_config_educational();
-  test_unknown_config_defaults_to_intel();
+  test_unknown_config_rejected();
   test_profile_metadata();
 
   // Custom configs
   test_custom_config_l1_size();
+  test_custom_config_without_l3();
   test_custom_config_line_size();
 
   // Combined flags
   test_combined_flags();
 
-  std::cout << "\n=== All 28 ArgParser tests passed! ===\n";
+  std::cout << "\n=== All ArgParser tests passed! ===\n";
   return 0;
 }

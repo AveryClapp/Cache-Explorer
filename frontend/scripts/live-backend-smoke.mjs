@@ -7,6 +7,7 @@ import { chromium } from 'playwright-core'
 const baseUrl = (process.env.HARDWARE_EXPLORER_LIVE_URL
   || process.env.CACHE_EXPLORER_E2E_URL
   || 'http://127.0.0.1:8080').replace(/\/$/, '')
+const apiUrl = process.env.HARDWARE_EXPLORER_LIVE_API_URL || baseUrl
 const timeoutMs = Number(process.env.HARDWARE_EXPLORER_LIVE_TIMEOUT_MS || 180000)
 
 function assert(condition, message) {
@@ -38,7 +39,7 @@ async function waitForHealthy() {
   let lastError
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
-      const response = await fetch(`${baseUrl}/health`)
+      const response = await fetch(`${apiUrl}/health`)
       const health = await response.json()
       if (response.ok && health.status === 'healthy') return health
       lastError = new Error(`HTTP ${response.status}: ${JSON.stringify(health)}`)
@@ -65,7 +66,9 @@ try {
   timer.unref?.()
 
   const health = await waitForHealthy()
-  assert(health.sandboxStatus?.publicMode === 'local', `expected local Docker product, got ${health.sandboxStatus?.publicMode}`)
+  const sandbox = await fetch(`${apiUrl}/sandbox-status`).then(response => response.json())
+  assert(sandbox.publicMode === 'local' && sandbox.mode === health.sandboxStatus?.mode, 'sandbox status disagrees with health')
+  assert(health.sandboxStatus?.publicMode === 'local', `expected local product, got ${health.sandboxStatus?.publicMode}`)
 
   const executablePath = browserExecutable()
   assert(executablePath, 'No Chrome/Chromium executable found. Set CACHE_EXPLORER_BROWSER.')
@@ -107,8 +110,12 @@ try {
   await visible(experiment.getByText('Compare code variants', { exact: true }), 'experiment workspace')
   await experiment.getByRole('button', { name: 'Apply', exact: true }).click()
   await experiment.getByRole('button', { name: 'Run', exact: true }).click()
-  await visible(experiment.getByText('Overall', { exact: true }), 'default experiment result', 120000)
+  await visible(experiment.locator('.experiment-results-table tbody tr').first(), 'default experiment result', 120000)
   const resultRows = await experiment.locator('.experiment-results-table tbody tr').count()
+  const limited = await experiment.getByText('Limited', { exact: true }).count()
+  if (limited) {
+    await visible(experiment.getByText(/No overall ranking/), 'limited runs should suppress winner')
+  }
   assert(resultRows === 8, `default experiment should produce 8 rows, saw ${resultRows}`)
 
   const mobileStartedAt = Date.now()

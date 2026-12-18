@@ -122,9 +122,7 @@ else
 
   if cmake -S "$SAMPLE_PROJECT" -B "$FP_BUILD" \
        "${FP_COMPILER_ARGS[@]}" \
-       -DCACHE_EXPLORER_PATH="$PROJECT_ROOT/backend" \
-       -DCACHE_EXPLORER_PASS="$PASS_PATH" \
-       -DCACHE_EXPLORER_RUNTIME="$RUNTIME_PATH" \
+       -DCacheExplorer_DIR="$PROJECT_ROOT/backend/integration/cmake" \
        -DUSE_FIND_PACKAGE=ON \
        > /dev/null 2>&1 \
      && cmake --build "$FP_BUILD" > /dev/null 2>&1 \

@@ -497,7 +497,8 @@ export interface ResultProvenance {
   fidelity: {
     trace: 'full' | 'sampled' | string
     sampleRate: number
-    eventLimit: number
+    eventLimit?: number
+    eventLimits?: number[]
     fastMode: boolean
     cacheSegments: boolean
     prefetch: string
@@ -551,6 +552,7 @@ export interface TraceCompleteness {
   endMarker: boolean
   // True when the event limit cut the trace off.
   limitReached: boolean
+  countMismatch?: boolean
   eventsEmitted: number
   eventsObserved: number
 }
@@ -567,7 +569,7 @@ export interface ExperimentSummaryRow {
   config: string
   profile?: HardwareProfile
   primaryBottleneck: string
-  estimatedCycles: number
+  estimatedCycles: number | null
   cycleDelta: number | null
   cycleDeltaPercent: number | null
   confidence?: string
@@ -582,6 +584,7 @@ export interface ExperimentSummaryRow {
 }
 
 export interface HardwareExperimentResult {
+  failures?: { variant: string; config: string; type: string }[]
   source: string
   baselineVariant: string
   provenance?: ResultProvenance
@@ -625,6 +628,7 @@ export interface WorkloadIdentity {
 }
 
 export interface WorkloadSnapshot {
+  sources?: Record<string, string>
   id: string
   description: string
   identity?: WorkloadIdentity
@@ -874,6 +878,8 @@ export interface ShareableState {
   customConfig?: CustomCacheConfig
   runHardwareConfigIds?: string[]
   experimentVariants?: string
+  experimentVariantSources?: ExperimentVariantSource[]
+  experimentVariantSourceLabel?: string
 }
 
 // =============================================================================

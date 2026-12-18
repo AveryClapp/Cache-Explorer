@@ -9,6 +9,9 @@ export function TraceCompletenessNotice({ completeness }: TraceCompletenessNotic
   if (!completeness) return null
   const abnormalExit = completeness.endMarker === false
   const limitReached = completeness.limitReached === true
+  if (completeness.countMismatch) {
+    return <div role="status" className="trace-completeness-notice warning">Trace incomplete. The recorded and processed event counts differ.</div>
+  }
   if (!abnormalExit && !limitReached) return null
 
   return (
@@ -17,8 +20,7 @@ export function TraceCompletenessNotice({ completeness }: TraceCompletenessNotic
         <div className="trace-completeness-notice warning">
           <span className="trace-completeness-icon" aria-hidden="true">!</span>
           <span>
-            The program exited abnormally (crash or signal); results cover only the events traced
-            before it stopped.
+            The end of the trace is missing. Results cover only the events received.
           </span>
         </div>
       )}

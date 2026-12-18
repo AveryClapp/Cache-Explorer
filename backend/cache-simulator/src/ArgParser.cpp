@@ -71,18 +71,18 @@ void ArgParser::print_usage(const char* prog) {
               << "  --l1-line <bytes>   Cache line size (default: 64)\n"
               << "  --l2-size <bytes>   L2 cache size (default: 262144)\n"
               << "  --l2-assoc <n>      L2 associativity (default: 8)\n"
-              << "  --l3-size <bytes>   L3 cache size (default: 8388608)\n"
+              << "  --l3-size <bytes>   L3 cache size (0 disables L3, default: 8388608)\n"
               << "  --l3-assoc <n>      L3 associativity (default: 16)\n";
 }
 
 PrefetchPolicy ArgParser::parse_prefetch_policy(std::string_view name) {
     if (name == "none") return PrefetchPolicy::NONE;
-    if (name == "next" || name == "nextline" || name == "next-line") return PrefetchPolicy::NEXT_LINE;
+    if (name == "next" || name == "nextline" || name == "next-line" || name == "next_line") return PrefetchPolicy::NEXT_LINE;
     if (name == "stream") return PrefetchPolicy::STREAM;
     if (name == "stride") return PrefetchPolicy::STRIDE;
     if (name == "adaptive") return PrefetchPolicy::ADAPTIVE;
     if (name == "intel") return PrefetchPolicy::INTEL;
-    return PrefetchPolicy::NONE;
+    throw std::invalid_argument("Unknown prefetch policy: " + std::string(name));
 }
 
 std::string ArgParser::prefetch_policy_name(PrefetchPolicy p) {
@@ -122,8 +122,7 @@ CacheHierarchyConfig ArgParser::get_preset_config(std::string_view name) {
     // Educational preset
     if (name == "educational") return make_educational_config();
 
-    // Default to Intel 12th gen
-    return make_intel_12th_gen_config();
+    throw std::invalid_argument("Unknown CPU preset: " + std::string(name));
 }
 
 HardwareProfileMetadata ArgParser::get_profile_metadata(std::string_view name) {
@@ -150,7 +149,7 @@ HardwareProfileMetadata ArgParser::get_profile_metadata(std::string_view name) {
     }
     if (name == "xeon8488c" || name == "sapphire") {
         return {std::string(name), "Intel Xeon Platinum 8488C", "Intel",
-                "x86_64", "server", "calibrated"};
+                "x86_64", "server", "directional"};
     }
 
     if (name == "amd" || name == "zen4") {
@@ -190,8 +189,7 @@ HardwareProfileMetadata ArgParser::get_profile_metadata(std::string_view name) {
                 "embedded", "directional"};
     }
 
-    return {"intel", "Intel 12th Gen", "Intel", "x86_64", "client",
-            "directional"};
+    throw std::invalid_argument("Unknown CPU preset: " + std::string(name));
 }
 
 CacheHierarchyConfig ArgParser::build_cache_config(const SimulatorOptions& opts) {
@@ -231,8 +229,11 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
 
-        if ((arg == "--config" || arg == "--hardware") && i + 1 < argc) {
+        if (arg == "--config" || arg == "--hardware") {
+            if (i + 1 == argc) throw std::invalid_argument(arg + " requires a preset");
             opts.config_name = argv[++i];
+        } else if (arg.rfind("--config=", 0) == 0 || arg.rfind("--hardware=", 0) == 0) {
+            opts.config_name = arg.substr(arg.find('=') + 1);
         } else if (arg == "--lab") {
             if (++i >= argc) throw std::invalid_argument("--lab expects field=value");
             opts.lab.emplace_back(argv[i]);
@@ -264,7 +265,8 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
         } else if (arg == "--l2-assoc" && i + 1 < argc) {
             opts.l2_assoc = parse_int_value(argv[++i], "--l2-assoc", 1, 1024);
         } else if (arg == "--l3-size" && i + 1 < argc) {
-            opts.l3_size = parse_size_value(argv[++i], "--l3-size", 1024, 128ULL * 1024 * 1024);
+            const std::string value = argv[++i];
+            opts.l3_size = value == "0" ? 0 : parse_size_value(value.c_str(), "--l3-size", 1024, 128ULL * 1024 * 1024);
         } else if (arg == "--l3-assoc" && i + 1 < argc) {
             opts.l3_assoc = parse_int_value(argv[++i], "--l3-assoc", 1, 1024);
         } else if (arg == "--prefetch" && i + 1 < argc) {
@@ -285,6 +287,8 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.segment_size = parse_size_value(argv[++i], "--segment-size", 1, 1000000);
         } else if (arg == "--help") {
             opts.show_help = true;
+        } else {
+            throw std::invalid_argument("Unknown or incomplete option: " + arg);
         }
     }
 

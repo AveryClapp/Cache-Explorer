@@ -41,5 +41,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag_name }}
         run: |
-          gh workflow run release.yml --ref "$TAG" -f tag="$TAG"
+          gh workflow run release.yml --ref "$TAG" -f tag="$TAG" -f prerelease=false
           gh workflow run docker.yml --ref "$TAG"

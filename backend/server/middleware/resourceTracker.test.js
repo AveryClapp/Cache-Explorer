@@ -28,7 +28,7 @@ test('ConnectionResourceTracker enforces concurrent process limits', () => {
 
   for (let i = 0; i < CONFIG.rateLimit.maxConcurrentProcesses; i += 1) {
     assert.equal(tracker.canStartProcess(), true);
-    cleanupFns.push(tracker.addProcess({ kill() {} }, `/tmp/cache-explorer-${i}`));
+    cleanupFns.push(tracker.addAbortController(new AbortController()));
   }
 
   assert.equal(tracker.canStartProcess(), false);
@@ -92,27 +92,20 @@ test('HTTP execution lease releases an unstarted disconnected request', () => {
   assert.equal(activeExecutionCount(), 0);
 });
 
-test('ConnectionResourceTracker cleanup kills processes and removes temp dirs', async () => {
+test('cancel aborts outstanding requests and preserves heartbeat for reuse', () => {
   const tracker = new ConnectionResourceTracker('cleanup-test');
-  const killedSignals = [];
-  const removedDirs = [];
-
-  tracker.setCleanupFunction(async tempDir => {
-    removedDirs.push(tempDir);
-  });
-
-  tracker.addProcess({
-    kill(signal) {
-      killedSignals.push(signal);
-    },
-  }, '/tmp/cache-explorer-cleanup');
-
-  await tracker.cleanup();
-
-  assert.deepEqual(killedSignals, ['SIGKILL']);
-  assert.deepEqual(removedDirs, ['/tmp/cache-explorer-cleanup']);
-  assert.equal(tracker.processes.size, 0);
-  assert.equal(tracker.tempDirs.size, 0);
+  const controller = new AbortController();
+  tracker.heartbeatInterval = setInterval(() => {}, 10000);
+  tracker.addAbortController(controller);
+  tracker.cancel();
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(tracker.abortControllers.size, 0);
+  assert.ok(tracker.heartbeatInterval);
+  const next = new AbortController();
+  tracker.addAbortController(next);
+  tracker.cleanup();
+  assert.equal(next.signal.aborted, true);
+  assert.equal(tracker.heartbeatInterval, null);
 });
 
 function mockResponse() {

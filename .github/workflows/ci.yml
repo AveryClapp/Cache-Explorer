@@ -7,9 +7,16 @@ on:
     branches: [main]
 
 jobs:
+  repository:
+    name: Check public repository files
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: python3 scripts/check-repository.py
+
   build-and-test:
     name: Build and Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -17,15 +24,11 @@ jobs:
 
       - name: Install LLVM 18
         run: |
-          curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSLo llvm.sh https://apt.llvm.org/llvm.sh
-          echo '03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae  llvm.sh' | sha256sum -c -
-          chmod +x llvm.sh
-          sudo ./llvm.sh 18
+          sudo apt-get update
           sudo apt-get install -y llvm-18-dev clang-18 lld-18
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y \
             cmake \
             ninja-build \
@@ -67,15 +70,14 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++-18
           ninja
 
-      - name: Run all unit tests
-        working-directory: backend/cache-simulator/build
-        run: |
-          for test in ./*Test; do
-            if [ -x "$test" ]; then
-              echo "Running $test..."
-              $test || exit 1
-            fi
-          done
+      - name: Run simulator tests
+        run: ctest --test-dir backend/cache-simulator/build --output-on-failure --no-tests=error
+
+      - name: Check trace pipes, buffer boundaries and streaming output
+        run: python3 tests/integration/check-trace-input.py backend/cache-simulator/build/cache-sim
+
+      - name: Check compiler selection in CLI wrappers
+        run: bash tests/integration/test-compiler-wrappers.sh
 
       - name: Check hardware profile drift
         run: node tests/integration/check-profile-drift.mjs
@@ -86,7 +88,17 @@ jobs:
           test -x backend/scripts/hardware-explore
 
       - name: Validate calibration evidence packets
-        run: backend/scripts/cache-explore calibration
+        run: |
+          backend/scripts/cache-explore calibration
+          python3 tests/integration/check-calibration-gates.py
+
+      - name: Verify measured latency analysis and CLI gates
+        run: |
+          node --test tests/integration/latency.test.mjs
+          clang++-18 -O3 -std=c++17 benchmarks/latency/book.cpp -o "$RUNNER_TEMP/book"
+          "$RUNNER_TEMP/book" > "$RUNNER_TEMP/book.latency.csv"
+          backend/scripts/hardware-explore latency "$RUNNER_TEMP/book.latency.csv" --json | jq -e '.totalPairs == 120000 and .failures.pairs == 0'
+          node --test tests/integration/evidence.test.cjs
 
       - name: Run E2E tests
         run: |
@@ -156,7 +168,7 @@ jobs:
 
       - name: Lint (if available)
         working-directory: backend/server
-        run: npm run lint || true
+        run: npm run lint --if-present
 
       - name: Run server tests
         working-directory: backend/server
@@ -189,6 +201,7 @@ jobs:
         working-directory: frontend
         run: |
           npm run paths:check
+          node scripts/check-result-quality.mjs
           npm run diagnostics:check
 
       - name: Lint frontend
@@ -229,7 +242,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: vscode-extension
-        run: npm install
+        run: npm ci
 
       - name: Compile extension
         working-directory: vscode-extension

@@ -32,11 +32,11 @@ function LevelRate({
   const missDelta = baseline ? stats.misses - baseline.misses : 0
   return (
     <div
-      className={`level-rate${isConcerning(label, stats, totalAccesses) ? ' concerning' : ''}`}
+      className={`level-rate${accesses && isConcerning(label, stats, totalAccesses) ? ' concerning' : ''}`}
       title={`${stats.misses.toLocaleString()} misses of ${accesses.toLocaleString()} accesses`}
     >
       <dt>{label} hit rate</dt>
-      <dd className="level-rate-value">{formatPercent(stats.hitRate)}</dd>
+      <dd className="level-rate-value">{accesses ? formatPercent(stats.hitRate) : '—'}</dd>
       <dd className="level-rate-detail">
         {stats.misses.toLocaleString()} misses
         {baseline && missDelta !== 0 && (

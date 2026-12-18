@@ -542,6 +542,8 @@ async function verifyLineMetricSelector() {
   const panel = page.locator('.hotlines-panel')
   const select = panel.getByLabel('Rank hot lines by')
   const firstLocation = () => panel.locator('.hotspot-location').first().innerText()
+  if (await select.inputValue() !== 'stallCycles') throw new Error('Expected stall cycles at launch')
+  await select.selectOption('l1Misses')
   if ((await firstLocation()).trim() !== 'main.c:6') throw new Error('L1 misses should rank main.c:6 first')
   await select.selectOption('stallCycles')
   if ((await firstLocation()).trim() !== 'main.c:9') throw new Error('Stall cycles should rank main.c:9 first')

@@ -2,6 +2,7 @@
 
 Hardware Explorer is now an end-to-end workflow around the cache simulator:
 
+- [Compare measured replay latency](docs/LATENCY.md) and apply per-repeat budgets to local captures.
 - Browse a catalog of modeled hardware profiles.
 - Apply a profile to the active analysis.
 - Persist and compare a run set across profiles.
@@ -51,7 +52,7 @@ limits, CLI examples and verification commands.
 ## Performance Notes
 
 - The comparison path uses the direct compare endpoint for supported single-file C/C++ inputs, avoiding a frontend loop of independent per-profile compile requests.
-- Experiment templates enable fast mode and segment caching for heavy cache-locality kernels where detailed 3C classification is less important than quick comparative feedback.
+- Templates that compare execution estimates keep segment caching disabled. Segment caching suppresses the execution model.
 - Templates also set bounded event limits so real-kernel experiments stay interactive by default.
 - Server responses strip the large cache-state payload before returning successful compile results, which keeps UI rendering and export payloads smaller.
 - Run-set selection is normalized against canonical profile IDs when profiles load, preventing alias churn from causing repeated or missing runs.

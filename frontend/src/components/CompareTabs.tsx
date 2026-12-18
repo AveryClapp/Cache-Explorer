@@ -9,10 +9,11 @@ interface CompareTabsProps {
 const TABS: { area: ProductArea; label: string; hint: string }[] = [
   { area: 'comparisons', label: 'Across CPUs', hint: 'Same code on every CPU in the run set' },
   { area: 'experiments', label: 'Code variants', hint: 'Source variants (via -D flags) across CPUs' },
+  { area: 'latency', label: 'Latency', hint: 'Compare measured event timings locally' },
   { area: 'lab', label: 'Hardware Lab', hint: 'Change one cache parameter and see what moves' },
 ]
 
-/** Secondary navigation shared by the three Compare views. */
+/** Secondary navigation shared by the Compare views. */
 export function CompareTabs({ active, onNavigate, onPreload }: CompareTabsProps) {
   return (
     <nav className="compare-tabs" aria-label="Compare">

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   publish:
     name: Publish Workload Dashboard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -28,15 +28,11 @@ jobs:
 
       - name: Install LLVM 18
         run: |
-          curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSLo llvm.sh https://apt.llvm.org/llvm.sh
-          echo '03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae  llvm.sh' | sha256sum -c -
-          chmod +x llvm.sh
-          sudo ./llvm.sh 18
+          sudo apt-get update
           sudo apt-get install -y llvm-18-dev clang-18 lld-18
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y \
             cmake \
             ninja-build \

@@ -24,11 +24,11 @@ jobs:
       fail-fast: false
       matrix:
         llvm-version: [17, 18, 19, 20, 21]
-        os: [ubuntu-22.04, macos-14]
+        os: [ubuntu-22.04, macos-15]
         include:
           - os: ubuntu-22.04
             platform: linux-x64
-          - os: macos-14
+          - os: macos-15
             platform: darwin-arm64
 
     steps:

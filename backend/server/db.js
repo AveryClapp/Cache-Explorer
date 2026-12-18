@@ -5,13 +5,13 @@
 
 import Database from 'better-sqlite3';
 import { mkdirSync, existsSync } from 'fs';
-import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
+import { homedir } from 'os';
 import crypto from 'crypto';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = process.env.HARDWARE_EXPLORER_DATA_DIR || process.env.CACHE_EXPLORER_DATA_DIR || join(__dirname, 'data');
-const DB_PATH = join(DATA_DIR, 'cache-explorer.db');
+const DATA_DIR = process.env.HARDWARE_EXPLORER_DATA_DIR || process.env.CACHE_EXPLORER_DATA_DIR
+  || join(homedir(), '.hardware-explorer');
+const DB_PATH = process.env.HARDWARE_EXPLORER_EPHEMERAL === '1' ? ':memory:' : join(DATA_DIR, 'cache-explorer.db');
 
 let db = null;
 let dbUnavailableError = null;
@@ -60,8 +60,8 @@ export function initDb() {
 
   try {
     // Create data directory if needed
-    if (!existsSync(DATA_DIR)) {
-      mkdirSync(DATA_DIR, { recursive: true });
+    if (DB_PATH !== ':memory:' && !existsSync(DATA_DIR)) {
+      mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     }
 
     db = new Database(DB_PATH);
@@ -95,7 +95,7 @@ export function initDb() {
       )
     `);
 
-    console.log('Database initialized at', DB_PATH);
+    console.log('Database initialized', DB_PATH === ':memory:' ? '(ephemeral)' : '(persistent)');
     return db;
   } catch (err) {
     db = null;

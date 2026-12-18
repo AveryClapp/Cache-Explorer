@@ -13,7 +13,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-CACHE_EXPLORE="$PROJECT_ROOT/backend/scripts/cache-explore"
+CACHE_EXPLORE="${CACHE_EXPLORE:-$PROJECT_ROOT/backend/scripts/cache-explore}"
 BENCHMARKS_DIR="$SCRIPT_DIR/benchmarks"
 BASELINES_DIR="$SCRIPT_DIR/baselines"
 
@@ -48,114 +48,45 @@ if [[ ! -x "$CACHE_EXPLORE" ]]; then
     exit 1
 fi
 
-# Check for jq (used to parse JSON)
-if ! command -v jq &> /dev/null; then
-    echo -e "${YELLOW}Warning: jq not found, using grep-based parsing${NC}"
-    USE_JQ=false
-else
-    USE_JQ=true
-fi
+# Both historical flat records and current per-level records use percentages.
+exec python3 - "$BASELINE_FILE" "$CACHE_EXPLORE" "$BENCHMARKS_DIR" "$THRESHOLD" <<'PYTHON'
+import json
+import pathlib
+import subprocess
+import sys
 
-# Extract baseline metadata
-if $USE_JQ; then
-    BASELINE_HW=$(jq -r '.hardware' "$BASELINE_FILE")
-    BASELINE_DATE=$(jq -r '.date' "$BASELINE_FILE")
-else
-    BASELINE_HW=$(grep -o '"hardware"[[:space:]]*:[[:space:]]*"[^"]*"' "$BASELINE_FILE" | cut -d'"' -f4)
-    BASELINE_DATE=$(grep -o '"date"[[:space:]]*:[[:space:]]*"[^"]*"' "$BASELINE_FILE" | cut -d'"' -f4)
-fi
+path, cli, directory, threshold = sys.argv[1:]
+with open(path, encoding="utf8") as stream:
+    baseline = json.load(stream)
+profile = baseline.get("simulator_config")
+options = []
+if not profile and "8488C" in baseline.get("hardware", ""):
+    profile = "xeon8488c"
+    options = ["--prefetch", "adaptive"]
+if not profile:
+    sys.exit("Missing simulator_config for hardware baseline")
 
-echo -e "${BLUE}=== Cache Explorer Baseline Validation ===${NC}"
-echo "Baseline: $BASELINE_HW"
-echo "Date: $BASELINE_DATE"
-echo "File: $(basename "$BASELINE_FILE")"
-echo ""
-
-# Benchmarks to test
-BENCHMARKS=(sequential strided_16 strided_64 random matrix_row matrix_col linked_list working_set)
-
-# Results
-declare -A SIM_RATE BASELINE_RATE
-FAILURES=0
-
-echo -e "${YELLOW}Running benchmarks...${NC}"
-echo ""
-
-for bench in "${BENCHMARKS[@]}"; do
-    BENCH_FILE="$BENCHMARKS_DIR/$bench.c"
-
-    if [[ ! -f "$BENCH_FILE" ]]; then
-        echo -e "${YELLOW}Skipping $bench (file not found)${NC}"
-        continue
-    fi
-
-    # Get baseline value
-    if $USE_JQ; then
-        BASELINE_RATE[$bench]=$(jq -r ".benchmarks.$bench.hardware_hit_rate // \"N/A\"" "$BASELINE_FILE")
-    else
-        # Grep-based fallback
-        BASELINE_RATE[$bench]=$(grep -A5 "\"$bench\"" "$BASELINE_FILE" | grep "hardware_hit_rate" | grep -o '[0-9.]*' | head -1 || echo "N/A")
-    fi
-
-    if [[ "${BASELINE_RATE[$bench]}" == "null" ]] || [[ -z "${BASELINE_RATE[$bench]}" ]]; then
-        BASELINE_RATE[$bench]="N/A"
-    fi
-
-    # Run simulator with exact Xeon 8488C config and adaptive prefetching
-    SIM_OUTPUT=$("$CACHE_EXPLORE" "$BENCH_FILE" --config xeon8488c -O2 --prefetch adaptive --json 2>/dev/null || echo "{}")
-
-    # Parse L1 data cache results from "levels": {"l1d": {"hits": N, "misses": M, ...}}
-    # Note: "l1d" appears twice (cacheConfig and levels), we need the one with "hits"
-    L1D_BLOCK=$(echo "$SIM_OUTPUT" | grep -o '"l1d":[^}]*}' | grep '"hits"' | head -1)
-    SIM_HITS=$(echo "$L1D_BLOCK" | grep -oE '"hits":[[:space:]]*[0-9]+' | grep -o '[0-9]*' || echo "0")
-    SIM_MISSES=$(echo "$L1D_BLOCK" | grep -oE '"misses":[[:space:]]*[0-9]+' | grep -o '[0-9]*' || echo "0")
-
-    SIM_TOTAL=$((${SIM_HITS:-0} + ${SIM_MISSES:-0}))
-    if [[ $SIM_TOTAL -gt 0 ]]; then
-        SIM_RATE[$bench]=$(echo "scale=1; ${SIM_HITS:-0} * 100 / $SIM_TOTAL" | bc)
-    else
-        SIM_RATE[$bench]="0.0"
-    fi
-
-    echo "[$bench] Simulator: ${SIM_RATE[$bench]}% | Baseline: ${BASELINE_RATE[$bench]}%"
-done
-
-echo ""
-
-# Print summary table
-echo -e "${BLUE}=== Validation Results ===${NC}"
-echo ""
-printf "| %-12s | %10s | %10s | %8s | %6s |\n" "Benchmark" "Simulator" "Baseline" "Delta" "Status"
-printf "|--------------|------------|------------|----------|--------|\n"
-
-for bench in "${BENCHMARKS[@]}"; do
-    SIM="${SIM_RATE[$bench]:-N/A}"
-    BASE="${BASELINE_RATE[$bench]:-N/A}"
-
-    if [[ "$SIM" != "N/A" ]] && [[ "$BASE" != "N/A" ]] && [[ "$BASE" != "0" ]]; then
-        DELTA=$(echo "scale=1; $SIM - $BASE" | bc 2>/dev/null)
-        DELTA_ABS=$(echo "$DELTA" | sed 's/^-//')
-
-        if (( $(echo "$DELTA_ABS > $THRESHOLD" | bc -l) )); then
-            STATUS="${RED}FAIL${NC}"
-            FAILURES=$((FAILURES + 1))
-        else
-            STATUS="${GREEN}PASS${NC}"
-        fi
-
-        printf "| %-12s | %9s%% | %9s%% | %+7s%% | " "$bench" "$SIM" "$BASE" "$DELTA"
-        echo -e "$STATUS |"
-    else
-        printf "| %-12s | %9s%% | %9s%% | %8s | SKIP   |\n" "$bench" "$SIM" "$BASE" "N/A"
-    fi
-done
-
-echo ""
-
-if [[ $FAILURES -eq 0 ]]; then
-    echo -e "${GREEN}Result: PASS - All benchmarks within ±${THRESHOLD}% of baseline${NC}"
-    exit 0
-else
-    echo -e "${RED}Result: FAIL - $FAILURES benchmark(s) exceed ±${THRESHOLD}% threshold${NC}"
-    exit 1
-fi
+print(f"Baseline: {path} ({profile})")
+failed = False
+for name in "sequential strided_16 strided_64 random matrix_row matrix_col linked_list working_set".split():
+    record = baseline["benchmarks"].get(name, {})
+    l1 = record.get("l1", record)
+    reference = l1.get("hardware_hit_rate")
+    if type(reference) not in (float, int) or not 0 <= reference <= 100 or l1.get("hardware_loads", 1) <= 0:
+        sys.exit(f"{name}: missing or invalid L1 hardware measurement")
+    command = [cli, str(pathlib.Path(directory) / (name + ".c")), "--config", profile, "-O2", *options, "--json"]
+    result = json.loads(subprocess.check_output(command, timeout=120))
+    trace = result.get("traceCompleteness", {})
+    if trace.get("endMarker") is not True or trace.get("limitReached") or trace.get("countMismatch"):
+        sys.exit(f"{name}: cannot validate against a partial or unverified trace")
+    cache = result["levels"]["l1d"]
+    total = cache["hits"] + cache["misses"]
+    if total <= 0:
+        sys.exit(f"{name}: no simulated L1 accesses")
+    predicted = 100 * cache["hits"] / total
+    delta = predicted - reference
+    passed = abs(delta) <= float(threshold)
+    failed |= not passed
+    print(f"{name:14} predicted {predicted:6.2f}%  measured {reference:6.2f}%  {delta:+6.2f} pp  {'PASS' if passed else 'FAIL'}")
+sys.exit(int(failed))
+PYTHON

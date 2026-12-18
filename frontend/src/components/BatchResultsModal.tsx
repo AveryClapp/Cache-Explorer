@@ -1,3 +1,6 @@
+import { ComparisonProfiles } from './ComparisonProfiles'
+import { ExportMenu } from './ExportMenu'
+import { coverageIssue } from '../utils/resultQuality'
 import { formatPercent } from '../utils/formatting'
 import { formatTrustLabel, provenanceClass } from '../utils/provenance'
 import type { CacheResult } from '../types'
@@ -11,7 +14,8 @@ interface BatchResultsModalProps {
   results: BatchResult[]
   error?: string | null
   running: boolean
-  total: number
+  profiles: string[]
+  onToggleProfile: (id: string) => void
   onRun: () => void
   onExportCSV?: () => void
   onExportJSON?: () => void
@@ -26,7 +30,7 @@ function formatBottleneck(result: CacheResult) {
 }
 
 function formatCycles(result: CacheResult) {
-  const cycles = result.summary?.estimatedCycles ?? result.timing?.totalCycles
+  const cycles = result.summary?.estimatedCycles
   return cycles ? cycles.toLocaleString() : '-'
 }
 
@@ -42,7 +46,8 @@ function bottleneckClass(result: CacheResult) {
   return `bottleneck-chip ${bottleneck}`
 }
 
-export function BatchResultsModal({ results, error, running, total, onRun, onExportCSV, onExportJSON }: BatchResultsModalProps) {
+export function BatchResultsModal({ results, error, running, profiles, onToggleProfile, onRun, onExportCSV, onExportJSON }: BatchResultsModalProps) {
+  const total = profiles.length
   const showEmptyState = !running && results.length === 0
 
   return (
@@ -55,25 +60,17 @@ export function BatchResultsModal({ results, error, running, total, onRun, onExp
         <div className="batch-modal-header">
           <div className="product-surface-title">
             <h1 className="batch-modal-title" id="hardware-comparison-title">Compare across CPUs</h1>
-            <p>Run the current source across the CPU profiles in your run set.</p>
+            <p>Run the same code on the selected CPU profiles.</p>
           </div>
           <div className="batch-modal-header-actions">
             <button className="btn-primary" onClick={onRun} disabled={running}>
               {running ? 'Comparing...' : results.length > 0 ? 'Run again' : 'Run comparison'}
             </button>
-            {onExportCSV && (
-              <button className="btn" onClick={onExportCSV} disabled={results.length === 0}>
-                Export CSV
-              </button>
-            )}
-            {onExportJSON && (
-              <button className="btn" onClick={onExportJSON} disabled={results.length === 0}>
-                Export JSON
-              </button>
-            )}
+            {results.length > 0 && !running && <ExportMenu onExportCSV={onExportCSV} onExportJSON={onExportJSON} />}
           </div>
         </div>
         <div className="batch-modal-content">
+          <ComparisonProfiles selected={profiles} onToggle={onToggleProfile} running={running} />
           {running && results.length < total && (
             <div className="batch-loading">
               <span className="loading-spinner" />
@@ -84,11 +81,12 @@ export function BatchResultsModal({ results, error, running, total, onRun, onExp
             <div className={`batch-empty-state${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>
               <div className="batch-empty-title">{error ? 'No hardware results' : 'Ready to compare'}</div>
               <div className="batch-empty-desc">
-                {error || 'Run the active source across the selected CPU profiles.'}
+                {error || 'Uses the current source and settings from Analyze.'}
               </div>
-              <div className="batch-empty-meta">{total} profiles requested</div>
+              <div className="batch-empty-meta">{total} {total === 1 ? 'profile' : 'profiles'} requested</div>
             </div>
           )}
+          {!showEmptyState && error && <p role="alert">{error}</p>}
           {results.length > 0 && (
             <table className="batch-results-table">
               <thead>
@@ -96,7 +94,7 @@ export function BatchResultsModal({ results, error, running, total, onRun, onExp
                   <th>Hardware</th>
                   <th>Trust</th>
                   <th>Bottleneck</th>
-                  <th>Cycles</th>
+                  <th>Estimated cycles</th>
                   <th>L1D hit</th>
                   <th>Top source</th>
                   <th>Events</th>
@@ -104,22 +102,23 @@ export function BatchResultsModal({ results, error, running, total, onRun, onExp
               </thead>
               <tbody>
                 {results.map(({ config, result: r }) => {
+                  const issue = coverageIssue(r)
                   const l1 = r.levels.l1d || r.levels.l1
                   return (
                     <tr key={config}>
-                      <td className="config-name">{formatHardwareName(config, r)}</td>
-                      <td>
-                        <span className={`provenance-inline ${provenanceClass(r.provenance)}`}>
-                          {formatTrustLabel(r.provenance)}
+                      <td data-label="Hardware" className="config-name">{formatHardwareName(config, r)}</td>
+                      <td data-label="Trust">
+                        <span className={`provenance-inline ${issue ? 'directional' : provenanceClass(r.provenance)}`}>
+                          {issue || formatTrustLabel(r.provenance)}
                         </span>
                       </td>
-                      <td><span className={bottleneckClass(r)}>{formatBottleneck(r)}</span></td>
-                      <td>{formatCycles(r)}</td>
-                      <td className={l1 && l1.hitRate > 0.9 ? 'good' : 'warning'}>{l1 ? formatPercent(l1.hitRate) : '-'}</td>
-                      <td className="source-cell" title={r.summary?.topSource ? `${r.summary.topSource.file}:${r.summary.topSource.line}` : undefined}>
+                      <td data-label="Bottleneck"><span className={bottleneckClass(r)}>{formatBottleneck(r)}</span></td>
+                      <td data-label="Estimated cycles">{formatCycles(r)}</td>
+                      <td data-label="L1D hit" className={l1 && l1.hitRate > 0.9 ? 'good' : 'warning'}>{l1 ? formatPercent(l1.hitRate) : '-'}</td>
+                      <td data-label="Top source" className="source-cell" title={r.summary?.topSource ? `${r.summary.topSource.file}:${r.summary.topSource.line}` : undefined}>
                         {formatTopSource(r)}
                       </td>
-                      <td>{r.events.toLocaleString()}</td>
+                      <td data-label="Events">{r.events.toLocaleString()}</td>
                     </tr>
                   )
                 })}

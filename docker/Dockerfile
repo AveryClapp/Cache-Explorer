@@ -59,8 +59,7 @@ RUN mkdir -p /build/runtime/build && cd /build/runtime/build \
     && cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release \
        -DCMAKE_C_FLAGS="-mno-outline-atomics" \
     && ninja \
-    && ctest --output-on-failure \
-    && clang -c /build/runtime/zig_stubs.c -o /build/runtime/build/zig_stubs.o
+    && ctest --output-on-failure
 
 # Build cache simulator
 RUN mkdir -p /build/cache-simulator/build && cd /build/cache-simulator/build \

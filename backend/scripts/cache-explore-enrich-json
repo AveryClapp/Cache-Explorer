@@ -237,6 +237,10 @@ function mergeRunProvenance(result, config, resultKind = 'simulated') {
 
   const existing = result.provenance || {}
   const fidelity = fidelityFromEnv(existing.fidelity)
+  const trace = result.traceCompleteness
+  if (trace?.countMismatch || trace?.endMarker === false) fidelity.trace = 'incomplete'
+  else if (trace?.limitReached) fidelity.trace = 'limited'
+  if (result.summary && fidelity.trace !== 'full') result.summary.confidence = 'low'
   if (result.profile?.labOverrides?.['prefetch.policy']) fidelity.prefetch = result.profile.labOverrides['prefetch.policy']
   const toolchain = cachedToolchainFromEnv()
   const source = compactObject(sourceFromEnv(config))
@@ -296,6 +300,16 @@ function enrichPayload(payload) {
     }
   }
 
+  for (const row of payload.summary || []) {
+    const run = (row.variant ? payload.variants[row.variant] : payload).configs[row.config]
+    if (run?.summary) row.confidence = run.summary.confidence
+    if (!row.variant) continue
+    const base = payload.variants[payload.baselineVariant]?.configs[row.config]
+    if (run?.provenance?.fidelity.trace !== 'full' || base?.provenance?.fidelity.trace !== 'full') {
+      row.cycleDelta = null
+      row.cycleDeltaPercent = null
+    }
+  }
   mergeAggregateProvenance(payload, resultKind)
   return payload
 }

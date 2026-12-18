@@ -1,0 +1,65 @@
+.latency {
+  width: 100%;
+  max-width: 1100px;
+  margin-inline: auto;
+  padding: var(--space-8);
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+.latency header, .latency-actions, .latency-controls, .latency-paired {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.latency header { justify-content: space-between; margin-bottom: var(--space-6); }
+.latency h1 { font-size: var(--text-xl); color: var(--text-bright); font-weight: 600; }
+.latency h2 { font-size: var(--text-md); color: var(--text-bright); font-weight: 600; }
+.latency small { color: var(--text-secondary); margin-left: var(--space-2); font-weight: 400; }
+.latency p { color: var(--text-secondary); margin-top: var(--space-2); }
+.latency-start { max-width: 68ch; margin: 8vh auto; }
+.latency pre { margin-block: var(--space-4); background: var(--panel); padding: var(--space-4); font-family: var(--font-code); overflow: auto; }
+.latency-controls { align-items: end; border-block: 1px solid var(--border); padding-block: var(--space-4); }
+.latency-controls label { display: grid; gap: var(--space-1); color: var(--text-secondary); font-size: var(--text-sm); }
+.latency-controls input, .latency-controls select {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text-bright);
+  width: 100%;
+  max-width: 144px;
+  padding: var(--space-2);
+  font: inherit;
+}
+.latency-controls .btn { margin-left: auto; }
+.latency-status { margin-top: var(--space-5); font-size: var(--text-md); }
+.latency-identity { overflow-wrap: anywhere; }
+.latency .latency-controls select { appearance: auto; min-width: 88px; }
+.latency-status[data-state="pass"] { color: var(--signal-excellent); }
+.latency-status[data-state="fail"], .latency-status[data-state="insufficient"],
+.latency .slower, .latency .latency-warning { color: var(--signal-warning); }
+.latency-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-8); margin-block: var(--space-6); }
+.latency-scroll { max-height: 300px; overflow-y: auto; }
+.latency table { width: 100%; border-collapse: collapse; margin-top: var(--space-2); }
+.latency td, .latency th { padding: var(--space-2); border-bottom: 1px solid var(--border); text-align: right; font-weight: 400; overflow-wrap: anywhere; }
+.latency th:first-child { text-align: left; }
+.latency thead th { position: sticky; top: 0; background: var(--void); color: var(--text-secondary); z-index: 1; font-size: var(--text-sm); }
+.latency .selected { background: var(--accent-subtle); color: var(--text-bright); }
+.latency-bar { position: relative; isolation: isolate; }
+.latency-bar span { position: absolute; inset: 18% auto 18% 0; background: var(--accent-glow); z-index: -1; }
+.latency-paired { margin-top: var(--space-4); gap: var(--space-2); }
+.latency details { border-top: 1px solid var(--border); margin-top: var(--space-3); padding-top: var(--space-3); }
+.latency summary { cursor: pointer; }
+.latency dl div { display: grid; grid-template-columns: 110px 1fr; gap: var(--space-3); padding-block: var(--space-1); overflow-wrap: anywhere; }
+.latency dt { color: var(--text-secondary); }
+@media (max-width: 840px) {
+  .latency { padding: var(--space-4); }
+  .latency-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .latency .btn { min-height: 40px; font-size: var(--text-base); }
+  .latency-controls { display: grid; grid-template-columns: 1fr 1fr; }
+  .latency-controls .btn { margin-left: 0; }
+  .latency td, .latency th { padding-inline: var(--space-1); font-size: var(--text-sm); }
+  .latency-start { margin-top: var(--space-6); }
+}

@@ -74,7 +74,7 @@ Line    Misses   Miss Rate
 Results open with a one-sentence summary of the estimated execution, for example:
 
 ```
-Memory stalls account for 19% of estimated cycles. The costliest line is conv2d_kernel.c:36.
+Memory stalls account for 19% of estimated cycles. Most memory stall cycles came from conv2d_kernel.c:36.
 Memory · medium confidence · 651,742 estimated cycles
 ```
 
@@ -86,11 +86,21 @@ Memory · medium confidence · 651,742 estimated cycles
 
 **Estimated cycles** is a directional pipeline estimate, not a replacement for a cycle-accurate CPU model. Use it to compare versions of the same kernel under the same settings.
 
-**The costliest line** (`summary.topSource`) is the source line with the largest attributed share of the primary bottleneck. It is repeated in `sourceAnnotations`.
+**The top source line** (`summary.topSource`) is the source line with the largest attributed share of the primary bottleneck. It is repeated in `sourceAnnotations`.
 
-## Evidence & Fidelity
+Hot lines initially rank by estimated stall cycles when available. The gutter
+follows the selected metric. Total stalls include all modeled stall sources,
+so a different line can lead the list for a specific bottleneck.
 
-The Evidence & Fidelity panel explains how reproducible a result is and where
+**Limited**, **Incomplete** and **Sampled** describe trace coverage. These
+runs can help locate hot lines, but they do not support speedup claims. The
+experiment view ranks variants only on CPUs with complete, comparable rows
+for all variants. An overall winner requires every requested CPU and a unique
+lowest total. Cache service cycles are never substituted for execution cycles.
+
+## Run details
+
+The Run details panel explains how reproducible a result is and where
 the model boundary sits.
 
 - **Hardware** names the selected profile and profile ID.

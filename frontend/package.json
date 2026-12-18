@@ -41,10 +41,14 @@
     "vite": "^7.3.6"
   },
   "overrides": {
-    "dompurify": "3.4.14"
+    "dompurify": "3.5.1"
   },
   "allowScripts": {
     "esbuild@0.27.2": true,
     "fsevents@2.3.3": true
+  },
+  "license": "MIT",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

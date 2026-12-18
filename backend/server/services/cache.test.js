@@ -7,6 +7,7 @@ function inputs(overrides = {}) {
   return {
     files: [{ name: 'main.c', code: 'int main(void) { return 0; }', language: 'c' }],
     config: 'intel',
+    language: 'c',
     optLevel: '-O2',
     prefetch: 'stream',
     defines: [{ name: 'SIZE', value: '64' }],
@@ -24,6 +25,7 @@ function inputs(overrides = {}) {
 test('cache key includes every result-affecting nested input', () => {
   const baseline = generateCacheKey(inputs());
   const variants = [
+    inputs({ language: 'cpp' }),
     inputs({ files: [{ name: 'main.c', code: 'int main(void) { return 1; }', language: 'c' }] }),
     inputs({ files: [{ name: 'other.c', code: 'int main(void) { return 0; }', language: 'c' }] }),
     inputs({ files: [{ name: 'main.cpp', code: 'int main() { return 0; }', language: 'cpp' }] }),

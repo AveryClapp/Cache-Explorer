@@ -429,3 +429,16 @@
 .diff-change.same {
   color: var(--text-muted);
 }
+
+.result-provenance-panel > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.result-provenance-panel > summary::-webkit-details-marker { display: none; }
+.result-provenance-panel:not([open]) > summary { border-bottom: none; }
+.result-provenance-panel > summary::after {
+  content: '▸';
+  color: var(--text-secondary);
+}
+.result-provenance-panel[open] > summary::after { transform: rotate(90deg); }
+.result-provenance-panel > summary .panel-title { flex: 1; }

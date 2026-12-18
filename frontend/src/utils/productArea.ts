@@ -1,7 +1,7 @@
-export type ProductArea = 'analyze' | 'profiles' | 'comparisons' | 'workloads' | 'experiments' | 'binary' | 'lab'
+export type ProductArea = 'analyze' | 'profiles' | 'comparisons' | 'workloads' | 'experiments' | 'binary' | 'lab' | 'latency'
 
 /** Areas that live under the single Compare destination. */
-export const COMPARE_AREAS: readonly ProductArea[] = ['comparisons', 'experiments', 'lab']
+export const COMPARE_AREAS: readonly ProductArea[] = ['comparisons', 'experiments', 'lab', 'latency']
 
 export function isCompareArea(area: ProductArea) {
   return COMPARE_AREAS.includes(area)

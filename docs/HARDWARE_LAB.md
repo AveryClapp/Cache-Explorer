@@ -61,8 +61,8 @@ HTTP callers use `POST /compile` with the normal source/settings fields plus
 Only C/C++ detailed local execution accepts overrides. Hosted mode returns 501,
 and other HTTP/streaming routes reject them instead of ignoring them. Existing
 `cache-explore`, `--config` and `CACHE_EXPLORER_*` names remain supported.
-`HARDWARE_EXPLORER_DATA_DIR` (or `CACHE_EXPLORER_DATA_DIR`) can isolate the local
-server's SQLite cache from the repository during tests.
+The default SQLite directory is `~/.hardware-explorer`. Override it with
+`HARDWARE_EXPLORER_DATA_DIR` or set `HARDWARE_EXPLORER_EPHEMERAL=1` to keep server-side data in memory during tests.
 
 ### Branch prediction
 

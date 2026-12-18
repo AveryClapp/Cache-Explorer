@@ -164,7 +164,7 @@ function commandForVariant(workload, variant) {
   args.push('--config', variant.config || workload.config)
   const limit = variant.limit ?? workload.limit
   if (limit) args.push('--limit', String(limit))
-  args.push('--json')
+  args.push('--sample', '1', '--json')
 
   return args.map(shellQuote).join(' ')
 }
@@ -184,7 +184,7 @@ function argsForVariant(workload, variant) {
   args.push('--config', variant.config || workload.config)
   const limit = variant.limit ?? workload.limit
   if (limit) args.push('--limit', String(limit))
-  args.push('--json')
+  args.push('--sample', '1', '--json')
 
   return args
 }
@@ -233,6 +233,18 @@ function compareValues(left, operator, right) {
   }
 }
 
+function validateTrace(data, limit) {
+  const trace = data?.traceCompleteness
+  if ((data.provenance?.fidelity?.sampleRate ?? 1) !== 1) throw new Error('Cannot verify a sampled trace')
+  if (trace?.endMarker !== true || trace.countMismatch ||
+      !Number.isSafeInteger(data.events) || data.events < 1 || trace.eventsEmitted !== data.events ||
+      !Number.isSafeInteger(trace.eventsObserved) || trace.eventsObserved < data.events ||
+      trace.limitReached !== (trace.eventsObserved > data.events))
+    throw new Error('Cannot verify an incomplete or empty trace')
+  if (trace.limitReached && limit !== trace.eventsEmitted)
+    throw new Error('Trace hit an undeclared event limit')
+}
+
 function runVariant(workload, variant, variantTimeoutMs) {
   const start = Date.now()
   const result = spawnSync(join(projectRoot(), 'backend', 'scripts', 'cache-explore'), argsForVariant(workload, variant), {
@@ -267,12 +279,9 @@ function runVariant(workload, variant, variantTimeoutMs) {
   }
 
   try {
-    return {
-      id: variant.id,
-      ok: true,
-      durationMs,
-      result: JSON.parse(result.stdout.trim()),
-    }
+    const data = JSON.parse(result.stdout.trim())
+    validateTrace(data, variant.limit ?? workload.limit)
+    return { id: variant.id, ok: true, durationMs, result: data }
   } catch (error) {
     return {
       id: variant.id,
@@ -293,7 +302,7 @@ function evaluateRelationships(workload, variants) {
     const rightRaw = right?.ok ? metricValue(right.result, item.metric) : undefined
     const leftValue = leftRaw ?? missingValue
     const rightValue = rightRaw ?? missingValue
-    const numeric = typeof leftValue === 'number' && typeof rightValue === 'number'
+    const numeric = left?.ok === true && right?.ok === true && typeof leftValue === 'number' && typeof rightValue === 'number'
     const passed = numeric ? compareValues(leftValue, operator, rightValue) : false
 
     return {
@@ -316,7 +325,8 @@ function summarizeResult(result) {
   const levels = result.levels || {}
   return {
     events: result.events,
-    estimatedCycles: summary.estimatedCycles ?? result.timing?.totalCycles,
+    traceCompleteness: result.traceCompleteness,
+    estimatedCycles: summary.estimatedCycles,
     primaryBottleneck: summary.primaryBottleneck,
     hitRates: {
       l1d: levels.l1d?.hitRate ?? levels.l1?.hitRate,
@@ -738,6 +748,8 @@ function printVerification(results) {
     for (const [variantId, variant] of Object.entries(result.variants)) {
       const status = variant.ok ? 'PASS' : 'FAIL'
       console.log(`  Variant: ${variantId} ${status} (${variant.durationMs}ms)`)
+      const trace = variant.summary?.traceCompleteness
+      if (trace?.limitReached) console.log(`    Limited to ${trace.eventsEmitted} of ${trace.eventsObserved} events by the workload manifest`)
       if (variant.error) console.log(`    ${variant.error}`)
     }
     for (const check of result.checks) {
@@ -935,7 +947,9 @@ async function main() {
   }
 }
 
-main().catch(error => {
+module.exports = { validateTrace, evaluateRelationships }
+
+if (require.main === module) main().catch(error => {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1
 })

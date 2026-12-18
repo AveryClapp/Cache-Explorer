@@ -1625,6 +1625,9 @@ components:
           type: boolean
           description: True when the event limit cut the trace off.
           example: false
+        countMismatch:
+          type: boolean
+          description: The number of parsed records differs from the runtime trailer.
         eventsEmitted:
           type: integer
           description: Events written to the trace and simulated
@@ -1785,7 +1788,13 @@ components:
               example: 1
             eventLimit:
               type: integer
+              description: Effective limit shared by all runs. Omitted for mixed limits.
               example: 1000000
+            eventLimits:
+              type: array
+              description: Distinct effective limits when variants use different limits.
+              items:
+                type: integer
             fastMode:
               type: boolean
               example: false
@@ -1794,6 +1803,7 @@ components:
               example: false
             prefetch:
               type: string
+              description: Effective policy or mixed when policies differ across variants.
               example: none
         caveats:
           type: array

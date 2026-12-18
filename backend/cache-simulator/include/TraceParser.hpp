@@ -66,9 +66,9 @@ public:
   static constexpr size_t kMaxCodeSites = 1'000'000;
   static constexpr size_t kMaxImageNameBytes = 4096;
   static constexpr size_t kMaxLineBytes = 16 * 1024;
-  static constexpr uint32_t kMaxAccessBytes = 1024 * 1024;
+  static constexpr uint32_t kMaxAccessBytes = max_trace_access_bytes;
 
-  TraceLineResult parse_line(const std::string &line);
+  TraceLineResult parse_line(std::string_view line);
   // Bounded input reader; nullopt means EOF, Error means stop reading.
   std::optional<TraceLineResult> next(std::istream &input);
   const TraceManifest &manifest() const { return manifest_; }

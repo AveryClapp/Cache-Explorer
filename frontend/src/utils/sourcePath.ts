@@ -18,7 +18,7 @@ export function sanitizedSourceName(name: string): string {
 }
 
 export function isRunSourcePath(path: string): boolean {
-  return RUN_DIR_PATTERN.test(path) || !/[/\\]/.test(path)
+  return /^\/workspace\/input\.\w+$/.test(path) || RUN_DIR_PATTERN.test(path) || !/[/\\]/.test(path)
 }
 
 // True when a result path refers to the given editor tab.

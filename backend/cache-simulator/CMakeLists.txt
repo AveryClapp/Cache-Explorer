@@ -43,58 +43,22 @@ if(WIN32)
 endif()
 
 # Tests
-add_executable(CacheLevelTest tests/CacheLevelTest.cpp)
-target_link_libraries(CacheLevelTest CacheSimulator)
 
-add_executable(CacheSystemTest tests/CacheSystemTest.cpp)
-target_link_libraries(CacheSystemTest CacheSimulator)
-
-add_executable(MESICoherenceTest tests/MESICoherenceTest.cpp)
-target_link_libraries(MESICoherenceTest CacheSimulator)
-
-add_executable(MultiCorePrefetchTest tests/MultiCorePrefetchTest.cpp)
-target_link_libraries(MultiCorePrefetchTest CacheSimulator)
-
-add_executable(AdvancedInstrumentationTest tests/AdvancedInstrumentationTest.cpp)
-target_link_libraries(AdvancedInstrumentationTest CacheSimulator)
-
-add_executable(MultiCoreTLBTest tests/MultiCoreTLBTest.cpp)
-target_link_libraries(MultiCoreTLBTest CacheSimulator)
-
-add_executable(MultiCoreTraceProcessorTest tests/MultiCoreTraceProcessorTest.cpp)
-target_link_libraries(MultiCoreTraceProcessorTest CacheSimulator)
-
-add_executable(ArgParserTest tests/ArgParserTest.cpp)
-target_link_libraries(ArgParserTest CacheSimulator)
-
-add_executable(TraceProcessorTest tests/TraceProcessorTest.cpp)
-target_link_libraries(TraceProcessorTest CacheSimulator)
-
-add_executable(TraceParserTest tests/TraceParserTest.cpp)
-target_link_libraries(TraceParserTest CacheSimulator)
-
-add_executable(JsonOutputTest tests/JsonOutputTest.cpp)
-target_link_libraries(JsonOutputTest CacheSimulator)
-
-add_executable(SegmentCacheTest tests/SegmentCacheTest.cpp)
-target_link_libraries(SegmentCacheTest CacheSimulator)
-
-add_executable(BranchPredictorTest tests/BranchPredictorTest.cpp)
-target_link_libraries(BranchPredictorTest CacheSimulator)
-
-add_executable(PipelineModelTest tests/PipelineModelTest.cpp)
-target_link_libraries(PipelineModelTest CacheSimulator)
-
-add_executable(HardwareLabTest tests/HardwareLabTest.cpp)
-target_link_libraries(HardwareLabTest CacheSimulator)
-
-enable_testing()
-foreach(test CacheLevelTest CacheSystemTest MESICoherenceTest MultiCorePrefetchTest
-    AdvancedInstrumentationTest MultiCoreTLBTest MultiCoreTraceProcessorTest ArgParserTest
-    TraceProcessorTest TraceParserTest JsonOutputTest SegmentCacheTest BranchPredictorTest
-    PipelineModelTest HardwareLabTest)
-  # Tests check with assert(); keep it active in Release, where NDEBUG would
-  # otherwise compile every check (and its side effects) out.
-  target_compile_options(${test} PRIVATE -UNDEBUG)
-  add_test(NAME ${test} COMMAND ${test})
-endforeach()
+include(CTest)
+if(BUILD_TESTING)
+  foreach(test CacheLevelTest CacheSystemTest MESICoherenceTest MultiCorePrefetchTest
+      AdvancedInstrumentationTest MultiCoreTLBTest MultiCoreTraceProcessorTest ArgParserTest
+      TraceProcessorTest TraceParserTest JsonOutputTest SegmentCacheTest BranchPredictorTest
+      PipelineModelTest HardwareLabTest)
+    add_executable(${test} tests/${test}.cpp)
+    target_link_libraries(${test} PRIVATE CacheSimulator)
+    # Tests check with assert(); keep it active in Release, where NDEBUG would
+    # otherwise compile every check (and its side effects) out.
+    if(MSVC)
+      target_compile_options(${test} PRIVATE /UNDEBUG)
+    else()
+      target_compile_options(${test} PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME ${test} COMMAND ${test})
+  endforeach()
+endif()

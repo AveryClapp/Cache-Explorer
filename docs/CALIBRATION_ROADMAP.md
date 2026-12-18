@@ -49,18 +49,28 @@ benchmarks:
 ./backend/scripts/cache-explore calibration --json benchmarks/calibration/evidence/*.json
 ```
 
-The validator also prints a subsystem coverage summary. Bundled example packets
-currently cover these claim shapes:
+The validator checks numeric variant relationships and excludes examples and
+placeholder hashes from the coverage summary. Coverage lists submitted claims.
+Independent review and physical measurements are still required for promotion.
+Bundled examples exercise these claim shapes:
 
-| Packet | Profile | Promoted Claim | Purpose |
+| Packet | Profile | Example claim | Purpose |
 | --- | --- | --- | --- |
 | `intel14-conv2d-cache-hierarchy-example` | `intel14` | cache hierarchy Level 2 calibrated | Shows the narrow shape for cache hit-rate promotion. |
 | `zen4-pointer-chase-tlb-example` | `zen4` | TLB Level 2 calibrated | Shows page-size/TLB relationship evidence. |
 | `m3-stream-prefetch-example` | `m3` | prefetch Level 1 modeled, bandwidth Level 1 estimated | Keeps Apple counter limits explicit. |
 | `sapphirerapids-branch-frontend-example` | `sapphirerapids` | branch/frontend Level 1 estimated | Records directional evidence without claiming predictor internals. |
 
-Example packets are schema fixtures until placeholder hashes and host metadata
-are replaced with real captured values.
+Files ending in `.example.json` and packet IDs ending in `-example` are fixtures.
+They never count toward coverage. For Level 2 and above, validation checks the
+named CPU profile, repository workload and source digests, declared variants,
+and expected metric relationship. Use the full metric name in both hardware
+and simulator data. A proxy counter alone cannot support a calibrated claim.
+
+A passing packet checks internal consistency. Reviewers still need to inspect
+the original counter captures, host details, repeatability and variance before
+promoting a model. A synthetic test can exercise these checks without measuring
+any hardware.
 
 ## Subsystem Matrix
 

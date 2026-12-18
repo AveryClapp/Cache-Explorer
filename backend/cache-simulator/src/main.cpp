@@ -6,14 +6,42 @@
 #include "../include/TraceParser.hpp"
 #include "../include/TraceProcessor.hpp"
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <unordered_set>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 constexpr size_t kMaxTraceEvents = 2'000'000;
+
+// Amortize input overhead without waiting for a full block on an open pipe.
+// A malformed record must fail even if its producer is still running.
+class BatchInput final : public std::streambuf {
+  char bytes[64 * 1024];
+  int_type underflow() override {
+    for (;;) {
+#ifdef _WIN32
+      const auto n = _read(_fileno(stdin), bytes, sizeof bytes);
+#else
+      const auto n = ::read(STDIN_FILENO, bytes, sizeof bytes);
+#endif
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) throw std::ios_base::failure("trace input failed");
+      if (!n) return traits_type::eof();
+      setg(bytes, bytes, bytes + n);
+      return traits_type::to_int_type(*bytes);
+    }
+  }
+};
 
 std::string escape_svg_text(std::string_view value) {
   std::string escaped;
@@ -135,7 +163,161 @@ void output_flamegraph_svg(const std::vector<HotLineType>& hot_lines, const std:
   std::cout << "</svg>\n";
 }
 
+template <typename Processor>
+static void write_advanced_stats(std::ostream &out, const Processor &processor) {
+  const auto &sw_pf = processor.get_software_prefetch_stats();
+  const auto &vec = processor.get_vector_stats();
+  const auto &atomic = processor.get_atomic_stats();
+  const auto &mem = processor.get_memory_intrinsic_stats();
+
+  const bool has_atomic = atomic.load_count || atomic.store_count || atomic.rmw_count || atomic.cmpxchg_count;
+  const bool has_intrinsics = mem.memcpy_count || mem.memset_count || mem.memmove_count;
+  if (sw_pf.issued || vec.loads || vec.stores || has_atomic || has_intrinsics) {
+    out << ",\n  \"advancedStats\": {\n";
+    bool need_comma = false;
+    if (sw_pf.issued > 0) {
+      out << "    \"softwarePrefetch\": {\"issued\": " << sw_pf.issued
+                << ", \"useful\": " << sw_pf.useful
+                << ", \"accuracy\": " << std::fixed << std::setprecision(3) << sw_pf.accuracy() << "}";
+      need_comma = true;
+    }
+    if (vec.loads > 0 || vec.stores > 0) {
+      if (need_comma) out << ",\n";
+      out << "    \"vector\": {\"loads\": " << vec.loads
+                << ", \"stores\": " << vec.stores
+                << ", \"bytesLoaded\": " << vec.bytes_loaded
+                << ", \"bytesStored\": " << vec.bytes_stored
+                << ", \"crossLineAccesses\": " << vec.cross_line_accesses << "}";
+      need_comma = true;
+    }
+    if (has_atomic) {
+      if (need_comma) out << ",\n";
+      out << "    \"atomic\": {\"loads\": " << atomic.load_count
+                << ", \"stores\": " << atomic.store_count
+                << ", \"rmw\": " << atomic.rmw_count
+                << ", \"cmpxchg\": " << atomic.cmpxchg_count << "}";
+      need_comma = true;
+    }
+    if (has_intrinsics) {
+      if (need_comma) out << ",\n";
+      out << "    \"memoryIntrinsics\": {\"memcpyCount\": " << mem.memcpy_count
+                << ", \"memcpyBytes\": " << mem.memcpy_bytes
+                << ", \"memsetCount\": " << mem.memset_count
+                << ", \"memsetBytes\": " << mem.memset_bytes
+                << ", \"memmoveCount\": " << mem.memmove_count
+                << ", \"memmoveBytes\": " << mem.memmove_bytes << "}";
+    }
+    out << "\n  }";
+  }
+}
+
+template <typename Processor>
+static cache_explorer::CachedSegmentResult process_batch(
+    Processor &processor, const std::vector<TraceEvent> &events, const SimulatorOptions &opts) {
+  using namespace cache_explorer;
+  CachedSegmentResult skipped;
+  if (!opts.cache_segments) {
+    for (const auto &event : events) processor.process(event);
+    return skipped;
+  }
+
+  SegmentCache cache(opts.segment_size, 10000);
+
+  size_t i = 0;
+  while (i < events.size()) {
+    // Cache state hash: hash of the previous TWO segments' events.
+    // Two segments of history avoids false hits in alternating patterns (ABABAB...)
+    // where a 1-segment history would match B-cold with B-warm contexts.
+    // During warmup (i < 2*seg), use i as a unique sentinel to prevent false matches.
+    size_t history_len = 2 * opts.segment_size;
+    uint64_t cache_state_hash = (i < history_len)
+        ? static_cast<uint64_t>(i)
+        : SegmentCache::hash_pattern(events, i - history_len, history_len);
+
+    auto cached = cache.lookup(events, i, cache_state_hash);
+
+    if (cached.has_value()) {
+      // Cache HIT - accumulate stats instead of re-simulating
+      skipped.l1d_hits += cached->l1d_hits;
+      skipped.l1d_misses += cached->l1d_misses;
+      skipped.l1i_hits += cached->l1i_hits;
+      skipped.l1i_misses += cached->l1i_misses;
+      skipped.l2_hits += cached->l2_hits;
+      skipped.l2_misses += cached->l2_misses;
+      skipped.l3_hits += cached->l3_hits;
+      skipped.l3_misses += cached->l3_misses;
+      skipped.coherence_invalidations += cached->coherence_invalidations;
+      skipped.dtlb_hits += cached->dtlb_hits;
+      skipped.dtlb_misses += cached->dtlb_misses;
+      skipped.itlb_hits += cached->itlb_hits;
+      skipped.itlb_misses += cached->itlb_misses;
+      i += cached->segment_length;
+    } else {
+      // Cache MISS - simulate and cache result
+      auto stats_before    = processor.get_stats();
+      auto tlb_before      = processor.get_cache_system().get_tlb_stats();
+
+      size_t segment_end = std::min(i + opts.segment_size, events.size());
+      for (size_t j = i; j < segment_end; j++) {
+        processor.process(events[j]);
+      }
+
+      auto stats_after = processor.get_stats();
+      auto tlb_after   = processor.get_cache_system().get_tlb_stats();
+
+      // Compute per-segment deltas
+      CachedSegmentResult result;
+      result.segment_length = segment_end - i;
+      if constexpr (std::is_same_v<Processor, MultiCoreTraceProcessor>) {
+        for (size_t core = 0; core < stats_before.l1_per_core.size(); ++core) {
+          result.l1d_hits += stats_after.l1_per_core[core].hits - stats_before.l1_per_core[core].hits;
+          result.l1d_misses += stats_after.l1_per_core[core].misses - stats_before.l1_per_core[core].misses;
+        }
+        result.coherence_invalidations = stats_after.coherence_invalidations - stats_before.coherence_invalidations;
+      } else {
+        result.l1d_hits = stats_after.l1d.hits - stats_before.l1d.hits;
+        result.l1d_misses = stats_after.l1d.misses - stats_before.l1d.misses;
+        result.l1i_hits = stats_after.l1i.hits - stats_before.l1i.hits;
+        result.l1i_misses = stats_after.l1i.misses - stats_before.l1i.misses;
+      }
+      result.l2_hits   = stats_after.l2.hits   - stats_before.l2.hits;
+      result.l2_misses = stats_after.l2.misses - stats_before.l2.misses;
+      result.l3_hits   = stats_after.l3.hits   - stats_before.l3.hits;
+      result.l3_misses = stats_after.l3.misses - stats_before.l3.misses;
+      result.dtlb_hits   = tlb_after.dtlb.hits   - tlb_before.dtlb.hits;
+      result.dtlb_misses = tlb_after.dtlb.misses - tlb_before.dtlb.misses;
+      result.itlb_hits   = tlb_after.itlb.hits   - tlb_before.itlb.hits;
+      result.itlb_misses = tlb_after.itlb.misses - tlb_before.itlb.misses;
+
+      cache.store(events, i, cache_state_hash, result);
+      i = segment_end;
+    }
+  }
+
+  if (opts.verbose && !opts.json_output) {
+    std::cerr << "\n[Segment Cache] Hits: " << cache.get_hits()
+              << " Misses: " << cache.get_misses()
+              << " Hit Rate: " << std::fixed << std::setprecision(1)
+              << (cache.get_hit_rate() * 100.0) << "%\n";
+  }
+  return skipped;
+}
+
+static void json_level(const char *name, const CacheStats &s, bool last) {
+  std::cout << "    \"" << name << "\": {"
+            << "\"hits\": " << s.hits << ", "
+            << "\"misses\": " << s.misses << ", "
+            << "\"hitRate\": " << std::fixed << std::setprecision(3) << s.hit_rate() << ", "
+            << "\"writebacks\": " << s.writebacks << ", "
+            << "\"compulsory\": " << s.compulsory_misses << ", "
+            << "\"capacity\": " << s.capacity_misses << ", "
+            << "\"conflict\": " << s.conflict_misses << "}"
+            << (last ? "\n" : ",\n");
+}
+
 static int run_simulator(int argc, char *argv[]) {
+  std::ios::sync_with_stdio(false);
+  std::cin.tie(nullptr);
   // Parse command line arguments
   SimulatorOptions opts;
   try {
@@ -208,6 +390,39 @@ static int run_simulator(int argc, char *argv[]) {
     std::vector<TimelineEvent> recent_events;
     recent_events.reserve(batch_size);
 
+    auto flush_progress = [&] {
+      auto stats = processor.get_stats();
+      CacheStats l1_total;
+      for (const auto &l1 : stats.l1_per_core) {
+        l1_total.hits += l1.hits;
+        l1_total.misses += l1.misses;
+        l1_total.writebacks += l1.writebacks;
+      }
+      std::cout << "{\"type\":\"progress\""
+                << ",\"events\":" << event_count
+                << ",\"threads\":" << processor.get_thread_count()
+                << ",\"l1d\":{\"hits\":" << l1_total.hits << ",\"misses\":" << l1_total.misses << "}"
+                << ",\"l2\":{\"hits\":" << stats.l2.hits << ",\"misses\":" << stats.l2.misses << "}"
+                << ",\"l3\":{\"hits\":" << stats.l3.hits << ",\"misses\":" << stats.l3.misses << "}"
+                << ",\"coherence\":" << stats.coherence_invalidations
+                << ",\"timeline\":[";
+      for (size_t i = 0; i < recent_events.size(); i++) {
+        if (i > 0) std::cout << ",";
+        const auto& e = recent_events[i];
+        std::cout << "{\"i\":" << e.index
+                  << ",\"t\":\"" << (e.is_icache ? "I" : (e.is_write ? "W" : "R")) << "\""
+                  << ",\"l\":" << e.hit_level
+                  << ",\"a\":" << e.address;
+        if (!e.file.empty()) {
+          std::cout << ",\"f\":\"" << JsonOutput::escape(e.file) << "\",\"n\":" << e.line;
+        }
+        std::cout << "}";
+      }
+      std::cout << "]}\n" << std::flush;
+      recent_events.clear();
+      batch_count = 0;
+    };
+
     // Track current event for callback
     const TraceEvent* current_event = nullptr;
     size_t current_index = 0;
@@ -258,77 +473,9 @@ static int run_simulator(int argc, char *argv[]) {
       current_event = nullptr;
       batch_count++;
 
-      // Output batch of events periodically
-      if (batch_count >= batch_size) {
-        auto stats = processor.get_stats();
-        // Aggregate L1 stats from all cores
-        CacheStats l1_total;
-        for (const auto &l1 : stats.l1_per_core) {
-          l1_total.hits += l1.hits;
-          l1_total.misses += l1.misses;
-          l1_total.writebacks += l1.writebacks;
-        }
-        std::cout << "{\"type\":\"progress\""
-                  << ",\"events\":" << event_count
-                  << ",\"threads\":" << processor.get_thread_count()
-                  << ",\"l1d\":{\"hits\":" << l1_total.hits << ",\"misses\":" << l1_total.misses << "}"
-                  << ",\"l2\":{\"hits\":" << stats.l2.hits << ",\"misses\":" << stats.l2.misses << "}"
-                  << ",\"l3\":{\"hits\":" << stats.l3.hits << ",\"misses\":" << stats.l3.misses << "}"
-                  << ",\"coherence\":" << stats.coherence_invalidations
-                  << ",\"timeline\":[";
-        // Note: l1i stats not tracked separately in multi-core mode
-
-        // Output recent events for timeline
-        for (size_t i = 0; i < recent_events.size(); i++) {
-          if (i > 0) std::cout << ",";
-          const auto& e = recent_events[i];
-          std::cout << "{\"i\":" << e.index
-                    << ",\"t\":\"" << (e.is_icache ? "I" : (e.is_write ? "W" : "R")) << "\""
-                    << ",\"l\":" << e.hit_level
-                    << ",\"a\":" << e.address;
-          if (!e.file.empty()) {
-            std::cout << ",\"f\":\"" << JsonOutput::escape(e.file) << "\",\"n\":" << e.line;
-          }
-          std::cout << "}";
-        }
-        std::cout << "]}\n" << std::flush;
-
-        recent_events.clear();
-        batch_count = 0;
-      }
+      if (batch_count >= batch_size) flush_progress();
     }
-
-    // Output any remaining events as final progress
-    if (!recent_events.empty()) {
-      auto stats = processor.get_stats();
-      CacheStats l1_total;
-      for (const auto &l1 : stats.l1_per_core) {
-        l1_total.hits += l1.hits;
-        l1_total.misses += l1.misses;
-        l1_total.writebacks += l1.writebacks;
-      }
-      std::cout << "{\"type\":\"progress\""
-                << ",\"events\":" << event_count
-                << ",\"threads\":" << processor.get_thread_count()
-                << ",\"l1d\":{\"hits\":" << l1_total.hits << ",\"misses\":" << l1_total.misses << "}"
-                << ",\"l2\":{\"hits\":" << stats.l2.hits << ",\"misses\":" << stats.l2.misses << "}"
-                << ",\"l3\":{\"hits\":" << stats.l3.hits << ",\"misses\":" << stats.l3.misses << "}"
-                << ",\"coherence\":" << stats.coherence_invalidations
-                << ",\"timeline\":[";
-      for (size_t i = 0; i < recent_events.size(); i++) {
-        if (i > 0) std::cout << ",";
-        const auto& e = recent_events[i];
-        std::cout << "{\"i\":" << e.index
-                  << ",\"t\":\"" << (e.is_icache ? "I" : (e.is_write ? "W" : "R")) << "\""
-                  << ",\"l\":" << e.hit_level
-                  << ",\"a\":" << e.address;
-        if (!e.file.empty()) {
-          std::cout << ",\"f\":\"" << JsonOutput::escape(e.file) << "\",\"n\":" << e.line;
-        }
-        std::cout << "}";
-      }
-      std::cout << "]}\n" << std::flush;
-    }
+    if (!recent_events.empty()) flush_progress();
 
     // Output final results
     auto stats = processor.get_stats();
@@ -477,48 +624,7 @@ static int run_simulator(int argc, char *argv[]) {
                 << "}";
     }
 
-    // Advanced instrumentation stats
-    auto sw_pf = processor.get_software_prefetch_stats();
-    auto vec = processor.get_vector_stats();
-    auto atomic = processor.get_atomic_stats();
-    auto mem = processor.get_memory_intrinsic_stats();
-
-    bool has_advanced = sw_pf.issued > 0 || vec.loads > 0 || vec.stores > 0 ||
-                        atomic.load_count > 0 || atomic.store_count > 0 ||
-                        mem.memcpy_count > 0 || mem.memset_count > 0;
-    if (has_advanced) {
-      std::cout << ",\"advancedStats\":{";
-      if (sw_pf.issued > 0) {
-        std::cout << "\"softwarePrefetch\":{\"issued\":" << sw_pf.issued
-                  << ",\"useful\":" << sw_pf.useful
-                  << ",\"accuracy\":" << std::fixed << std::setprecision(3) << sw_pf.accuracy() << "}";
-      }
-      if (vec.loads > 0 || vec.stores > 0) {
-        if (sw_pf.issued > 0) std::cout << ",";
-        std::cout << "\"vector\":{\"loads\":" << vec.loads
-                  << ",\"stores\":" << vec.stores
-                  << ",\"bytesLoaded\":" << vec.bytes_loaded
-                  << ",\"bytesStored\":" << vec.bytes_stored
-                  << ",\"crossLineAccesses\":" << vec.cross_line_accesses << "}";
-      }
-      if (atomic.load_count > 0 || atomic.store_count > 0 || atomic.rmw_count > 0 || atomic.cmpxchg_count > 0) {
-        if (sw_pf.issued > 0 || vec.loads > 0 || vec.stores > 0) std::cout << ",";
-        std::cout << "\"atomic\":{\"loads\":" << atomic.load_count
-                  << ",\"stores\":" << atomic.store_count
-                  << ",\"rmw\":" << atomic.rmw_count
-                  << ",\"cmpxchg\":" << atomic.cmpxchg_count << "}";
-      }
-      if (mem.memcpy_count > 0 || mem.memset_count > 0 || mem.memmove_count > 0) {
-        if (sw_pf.issued > 0 || vec.loads > 0 || vec.stores > 0 || atomic.load_count > 0 || atomic.store_count > 0) std::cout << ",";
-        std::cout << "\"memoryIntrinsics\":{\"memcpyCount\":" << mem.memcpy_count
-                  << ",\"memcpyBytes\":" << mem.memcpy_bytes
-                  << ",\"memsetCount\":" << mem.memset_count
-                  << ",\"memsetBytes\":" << mem.memset_bytes
-                  << ",\"memmoveCount\":" << mem.memmove_count
-                  << ",\"memmoveBytes\":" << mem.memmove_bytes << "}";
-      }
-      std::cout << "}";
-    }
+    write_fragment([&](std::ostream &out) { write_advanced_stats(out, processor); });
 
     if (trace_parser.manifest().version == 2) {
       std::cout << ",";
@@ -538,9 +644,10 @@ static int run_simulator(int argc, char *argv[]) {
   std::vector<TraceEvent> events;
   std::unordered_set<uint32_t> threads;
 
-  // Parse trace events
+  BatchInput buffer;
+  std::istream batch(&buffer);
   TraceParser trace_parser;
-  while (auto input = trace_parser.next(std::cin)) {
+  while (auto input = trace_parser.next(batch)) {
     auto &parsed = *input;
     if (parsed.kind == TraceLineKind::Error) {
       std::cerr << "Error: " << parsed.error << "\n";
@@ -599,88 +706,7 @@ static int run_simulator(int argc, char *argv[]) {
       });
     }
 
-    // Accumulate stats from segments that were served from cache (skipped simulation)
-    cache_explorer::CachedSegmentResult seg_cache_accumulated;
-
-    // Process events with optional segment caching
-    if (opts.cache_segments) {
-      using namespace cache_explorer;
-      SegmentCache cache(opts.segment_size, 10000);
-
-      size_t i = 0;
-      while (i < events.size()) {
-        // Cache state hash: hash of the previous TWO segments' events.
-        // Two segments of history avoids false hits in alternating patterns (ABABAB...)
-        // where a 1-segment history would match B-cold with B-warm contexts.
-        // During warmup (i < 2*seg), use i as a unique sentinel to prevent false matches.
-        size_t history_len = 2 * opts.segment_size;
-        uint64_t cache_state_hash = (i < history_len)
-            ? static_cast<uint64_t>(i)
-            : SegmentCache::hash_pattern(events, i - history_len, history_len);
-
-        auto cached = cache.lookup(events, i, cache_state_hash);
-
-        if (cached.has_value()) {
-          // Cache HIT - accumulate stats instead of re-simulating
-          seg_cache_accumulated.l1d_hits               += cached->l1d_hits;
-          seg_cache_accumulated.l1d_misses             += cached->l1d_misses;
-          seg_cache_accumulated.l2_hits                += cached->l2_hits;
-          seg_cache_accumulated.l2_misses              += cached->l2_misses;
-          seg_cache_accumulated.l3_hits                += cached->l3_hits;
-          seg_cache_accumulated.l3_misses              += cached->l3_misses;
-          seg_cache_accumulated.coherence_invalidations += cached->coherence_invalidations;
-          seg_cache_accumulated.dtlb_hits              += cached->dtlb_hits;
-          seg_cache_accumulated.dtlb_misses            += cached->dtlb_misses;
-          seg_cache_accumulated.itlb_hits              += cached->itlb_hits;
-          seg_cache_accumulated.itlb_misses            += cached->itlb_misses;
-          i += cached->segment_length;
-        } else {
-          // Cache MISS - simulate and cache result
-          auto stats_before    = processor.get_stats();
-          auto tlb_before      = processor.get_cache_system().get_tlb_stats();
-
-          size_t segment_end = std::min(i + opts.segment_size, events.size());
-          for (size_t j = i; j < segment_end; j++) {
-            processor.process(events[j]);
-          }
-
-          auto stats_after = processor.get_stats();
-          auto tlb_after   = processor.get_cache_system().get_tlb_stats();
-
-          // Compute per-segment deltas
-          CachedSegmentResult result;
-          result.segment_length = segment_end - i;
-          for (size_t core = 0; core < stats_before.l1_per_core.size(); core++) {
-            result.l1d_hits   += stats_after.l1_per_core[core].hits   - stats_before.l1_per_core[core].hits;
-            result.l1d_misses += stats_after.l1_per_core[core].misses - stats_before.l1_per_core[core].misses;
-          }
-          result.l2_hits   = stats_after.l2.hits   - stats_before.l2.hits;
-          result.l2_misses = stats_after.l2.misses - stats_before.l2.misses;
-          result.l3_hits   = stats_after.l3.hits   - stats_before.l3.hits;
-          result.l3_misses = stats_after.l3.misses - stats_before.l3.misses;
-          result.coherence_invalidations = stats_after.coherence_invalidations - stats_before.coherence_invalidations;
-          result.dtlb_hits   = tlb_after.dtlb.hits   - tlb_before.dtlb.hits;
-          result.dtlb_misses = tlb_after.dtlb.misses - tlb_before.dtlb.misses;
-          result.itlb_hits   = tlb_after.itlb.hits   - tlb_before.itlb.hits;
-          result.itlb_misses = tlb_after.itlb.misses - tlb_before.itlb.misses;
-
-          cache.store(events, i, cache_state_hash, result);
-          i = segment_end;
-        }
-      }
-
-      if (verbose && !json_output) {
-        std::cerr << "\n[Segment Cache] Hits: " << cache.get_hits()
-                  << " Misses: " << cache.get_misses()
-                  << " Hit Rate: " << std::fixed << std::setprecision(1)
-                  << (cache.get_hit_rate() * 100.0) << "%\n";
-      }
-    } else {
-      for (const auto &event : events) {
-        processor.process(event);
-      }
-    }
-
+    const auto seg_cache_accumulated = process_batch(processor, events, opts);
     auto stats = processor.get_stats();
 
     // Apply deltas from cache hits (segments that were skipped during simulation)
@@ -696,8 +722,6 @@ static int run_simulator(int argc, char *argv[]) {
       stats.l3.misses += seg_cache_accumulated.l3_misses;
       stats.coherence_invalidations += seg_cache_accumulated.coherence_invalidations;
     }
-    // TLB stats are fetched separately; carry accumulated hits/misses forward.
-    auto seg_tlb_accumulated_mc = seg_cache_accumulated;  // alias for clarity at output site
 
     auto hot = processor.get_hot_lines(flamegraph_output ? 20 : 10);  // More lines for flamegraph
     auto false_sharing = processor.get_false_sharing_reports();
@@ -726,17 +750,6 @@ static int run_simulator(int argc, char *argv[]) {
       }
 
       std::cout << "  \"levels\": {\n";
-      auto json_level = [](const char *name, const CacheStats &s, bool last) {
-        std::cout << "    \"" << name << "\": {"
-                  << "\"hits\": " << s.hits << ", "
-                  << "\"misses\": " << s.misses << ", "
-                  << "\"hitRate\": " << std::fixed << std::setprecision(3) << s.hit_rate() << ", "
-                  << "\"writebacks\": " << s.writebacks << ", "
-                  << "\"compulsory\": " << s.compulsory_misses << ", "
-                  << "\"capacity\": " << s.capacity_misses << ", "
-                  << "\"conflict\": " << s.conflict_misses << "}"
-                  << (last ? "\n" : ",\n");
-      };
       json_level("l1", l1_total, false);
       json_level("l2", stats.l2, false);
       json_level("l3", stats.l3, true);
@@ -744,10 +757,10 @@ static int run_simulator(int argc, char *argv[]) {
 
       // TLB statistics (aggregated from all cores + segment-cache accumulated hits)
       auto tlb_stats = processor.get_cache_system().get_tlb_stats();
-      tlb_stats.dtlb.hits   += seg_tlb_accumulated_mc.dtlb_hits;
-      tlb_stats.dtlb.misses += seg_tlb_accumulated_mc.dtlb_misses;
-      tlb_stats.itlb.hits   += seg_tlb_accumulated_mc.itlb_hits;
-      tlb_stats.itlb.misses += seg_tlb_accumulated_mc.itlb_misses;
+      tlb_stats.dtlb.hits   += seg_cache_accumulated.dtlb_hits;
+      tlb_stats.dtlb.misses += seg_cache_accumulated.dtlb_misses;
+      tlb_stats.itlb.hits   += seg_cache_accumulated.itlb_hits;
+      tlb_stats.itlb.misses += seg_cache_accumulated.itlb_misses;
       std::cout << "  \"tlb\": {\n";
       std::cout << "    \"dtlb\": {\"hits\": " << tlb_stats.dtlb.hits
                 << ", \"misses\": " << tlb_stats.dtlb.misses
@@ -875,54 +888,7 @@ static int run_simulator(int argc, char *argv[]) {
                   << "  }";
       }
 
-      // Advanced instrumentation stats
-      {
-        auto sw_pf = processor.get_software_prefetch_stats();
-        auto vec = processor.get_vector_stats();
-        auto atomic = processor.get_atomic_stats();
-        auto mem = processor.get_memory_intrinsic_stats();
-
-        bool has_advanced = sw_pf.issued > 0 || vec.loads > 0 || vec.stores > 0 ||
-                            atomic.load_count > 0 || atomic.store_count > 0 ||
-                            mem.memcpy_count > 0 || mem.memset_count > 0;
-        if (has_advanced) {
-          std::cout << ",\n  \"advancedStats\": {\n";
-          bool need_comma = false;
-          if (sw_pf.issued > 0) {
-            std::cout << "    \"softwarePrefetch\": {\"issued\": " << sw_pf.issued
-                      << ", \"useful\": " << sw_pf.useful
-                      << ", \"accuracy\": " << std::fixed << std::setprecision(3) << sw_pf.accuracy() << "}";
-            need_comma = true;
-          }
-          if (vec.loads > 0 || vec.stores > 0) {
-            if (need_comma) std::cout << ",\n";
-            std::cout << "    \"vector\": {\"loads\": " << vec.loads
-                      << ", \"stores\": " << vec.stores
-                      << ", \"bytesLoaded\": " << vec.bytes_loaded
-                      << ", \"bytesStored\": " << vec.bytes_stored
-                      << ", \"crossLineAccesses\": " << vec.cross_line_accesses << "}";
-            need_comma = true;
-          }
-          if (atomic.load_count > 0 || atomic.store_count > 0 || atomic.rmw_count > 0 || atomic.cmpxchg_count > 0) {
-            if (need_comma) std::cout << ",\n";
-            std::cout << "    \"atomic\": {\"loads\": " << atomic.load_count
-                      << ", \"stores\": " << atomic.store_count
-                      << ", \"rmw\": " << atomic.rmw_count
-                      << ", \"cmpxchg\": " << atomic.cmpxchg_count << "}";
-            need_comma = true;
-          }
-          if (mem.memcpy_count > 0 || mem.memset_count > 0 || mem.memmove_count > 0) {
-            if (need_comma) std::cout << ",\n";
-            std::cout << "    \"memoryIntrinsics\": {\"memcpyCount\": " << mem.memcpy_count
-                      << ", \"memcpyBytes\": " << mem.memcpy_bytes
-                      << ", \"memsetCount\": " << mem.memset_count
-                      << ", \"memsetBytes\": " << mem.memset_bytes
-                      << ", \"memmoveCount\": " << mem.memmove_count
-                      << ", \"memmoveBytes\": " << mem.memmove_bytes << "}";
-          }
-          std::cout << "\n  }";
-        }
-      }
+      write_advanced_stats(std::cout, processor);
 
       // Output L1 cache state for visualization
       if (trace_parser.manifest().version == 2) {
@@ -1042,82 +1008,7 @@ static int run_simulator(int argc, char *argv[]) {
       });
     }
 
-    // Accumulate stats from segments served from cache (single-core)
-    cache_explorer::CachedSegmentResult sc_accumulated;
-
-    // Process events with optional segment caching (single-core)
-    if (opts.cache_segments) {
-      using namespace cache_explorer;
-      SegmentCache cache(opts.segment_size, 10000);
-
-      size_t i = 0;
-      while (i < events.size()) {
-        size_t sc_history_len = 2 * opts.segment_size;
-        uint64_t cache_state_hash = (i < sc_history_len)
-            ? static_cast<uint64_t>(i)
-            : SegmentCache::hash_pattern(events, i - sc_history_len, sc_history_len);
-
-        auto cached = cache.lookup(events, i, cache_state_hash);
-
-        if (cached.has_value()) {
-          // Cache HIT - accumulate stats instead of re-simulating
-          sc_accumulated.l1d_hits   += cached->l1d_hits;
-          sc_accumulated.l1d_misses += cached->l1d_misses;
-          sc_accumulated.l1i_hits   += cached->l1i_hits;
-          sc_accumulated.l1i_misses += cached->l1i_misses;
-          sc_accumulated.l2_hits    += cached->l2_hits;
-          sc_accumulated.l2_misses  += cached->l2_misses;
-          sc_accumulated.l3_hits    += cached->l3_hits;
-          sc_accumulated.l3_misses  += cached->l3_misses;
-          sc_accumulated.dtlb_hits  += cached->dtlb_hits;
-          sc_accumulated.dtlb_misses += cached->dtlb_misses;
-          sc_accumulated.itlb_hits  += cached->itlb_hits;
-          sc_accumulated.itlb_misses += cached->itlb_misses;
-          i += cached->segment_length;
-        } else {
-          auto stats_before = processor.get_stats();
-          auto tlb_before   = processor.get_cache_system().get_tlb_stats();
-
-          size_t segment_end = std::min(i + opts.segment_size, events.size());
-          for (size_t j = i; j < segment_end; j++) {
-            processor.process(events[j]);
-          }
-
-          auto stats_after = processor.get_stats();
-          auto tlb_after   = processor.get_cache_system().get_tlb_stats();
-
-          CachedSegmentResult result;
-          result.segment_length = segment_end - i;
-          result.l1d_hits   = stats_after.l1d.hits   - stats_before.l1d.hits;
-          result.l1d_misses = stats_after.l1d.misses - stats_before.l1d.misses;
-          result.l1i_hits   = stats_after.l1i.hits   - stats_before.l1i.hits;
-          result.l1i_misses = stats_after.l1i.misses - stats_before.l1i.misses;
-          result.l2_hits    = stats_after.l2.hits    - stats_before.l2.hits;
-          result.l2_misses  = stats_after.l2.misses  - stats_before.l2.misses;
-          result.l3_hits    = stats_after.l3.hits    - stats_before.l3.hits;
-          result.l3_misses  = stats_after.l3.misses  - stats_before.l3.misses;
-          result.dtlb_hits   = tlb_after.dtlb.hits   - tlb_before.dtlb.hits;
-          result.dtlb_misses = tlb_after.dtlb.misses - tlb_before.dtlb.misses;
-          result.itlb_hits   = tlb_after.itlb.hits   - tlb_before.itlb.hits;
-          result.itlb_misses = tlb_after.itlb.misses - tlb_before.itlb.misses;
-
-          cache.store(events, i, cache_state_hash, result);
-          i = segment_end;
-        }
-      }
-
-      if (verbose && !json_output) {
-        std::cerr << "\n[Segment Cache] Hits: " << cache.get_hits()
-                  << " Misses: " << cache.get_misses()
-                  << " Hit Rate: " << std::fixed << std::setprecision(1)
-                  << (cache.get_hit_rate() * 100.0) << "%\n";
-      }
-    } else {
-      for (const auto &event : events) {
-        processor.process(event);
-      }
-    }
-
+    const auto sc_accumulated = process_batch(processor, events, opts);
     auto stats = processor.get_stats();
 
     // Apply deltas from cache hits
@@ -1148,8 +1039,15 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << ",\n";
       std::cout << "  \"events\": " << events.size() << ",\n";
       if (!opts.cache_segments) {
-        JsonOutput::write_bottleneck_summary(
-            std::cout, processor.get_bottleneck_summary());
+        auto summary = processor.get_bottleneck_summary();
+        const auto &end = trace_parser.manifest().end;
+        if (opts.expect_trace_end &&
+            (!end || end->events_emitted != events.size() ||
+             end->events_observed != end->events_emitted))
+          summary.confidence = "low";
+        if (events.empty())
+          summary.reason = "No trace events available for a diagnosis.";
+        JsonOutput::write_bottleneck_summary(std::cout, summary);
         std::cout << ",\n";
       }
 
@@ -1175,17 +1073,6 @@ static int run_simulator(int argc, char *argv[]) {
 
       std::cout << "  \"levels\": {\n";
 
-      auto json_level = [](const char *name, const CacheStats &s, bool last) {
-        std::cout << "    \"" << name << "\": {"
-                  << "\"hits\": " << s.hits << ", "
-                  << "\"misses\": " << s.misses << ", "
-                  << "\"hitRate\": " << std::fixed << std::setprecision(3) << s.hit_rate() << ", "
-                  << "\"writebacks\": " << s.writebacks << ", "
-                  << "\"compulsory\": " << s.compulsory_misses << ", "
-                  << "\"capacity\": " << s.capacity_misses << ", "
-                  << "\"conflict\": " << s.conflict_misses << "}"
-                  << (last ? "\n" : ",\n");
-      };
 
       json_level("l1d", stats.l1d, false);
       json_level("l1i", stats.l1i, false);
@@ -1285,54 +1172,7 @@ static int run_simulator(int argc, char *argv[]) {
                   << "  }";
       }
 
-      // Advanced instrumentation stats
-      {
-        auto sw_pf = processor.get_software_prefetch_stats();
-        auto vec = processor.get_vector_stats();
-        auto atomic = processor.get_atomic_stats();
-        auto mem = processor.get_memory_intrinsic_stats();
-
-        bool has_advanced = sw_pf.issued > 0 || vec.loads > 0 || vec.stores > 0 ||
-                            atomic.load_count > 0 || atomic.store_count > 0 ||
-                            mem.memcpy_count > 0 || mem.memset_count > 0;
-        if (has_advanced) {
-          std::cout << ",\n  \"advancedStats\": {\n";
-          bool need_comma = false;
-          if (sw_pf.issued > 0) {
-            std::cout << "    \"softwarePrefetch\": {\"issued\": " << sw_pf.issued
-                      << ", \"useful\": " << sw_pf.useful
-                      << ", \"accuracy\": " << std::fixed << std::setprecision(3) << sw_pf.accuracy() << "}";
-            need_comma = true;
-          }
-          if (vec.loads > 0 || vec.stores > 0) {
-            if (need_comma) std::cout << ",\n";
-            std::cout << "    \"vector\": {\"loads\": " << vec.loads
-                      << ", \"stores\": " << vec.stores
-                      << ", \"bytesLoaded\": " << vec.bytes_loaded
-                      << ", \"bytesStored\": " << vec.bytes_stored
-                      << ", \"crossLineAccesses\": " << vec.cross_line_accesses << "}";
-            need_comma = true;
-          }
-          if (atomic.load_count > 0 || atomic.store_count > 0 || atomic.rmw_count > 0 || atomic.cmpxchg_count > 0) {
-            if (need_comma) std::cout << ",\n";
-            std::cout << "    \"atomic\": {\"loads\": " << atomic.load_count
-                      << ", \"stores\": " << atomic.store_count
-                      << ", \"rmw\": " << atomic.rmw_count
-                      << ", \"cmpxchg\": " << atomic.cmpxchg_count << "}";
-            need_comma = true;
-          }
-          if (mem.memcpy_count > 0 || mem.memset_count > 0 || mem.memmove_count > 0) {
-            if (need_comma) std::cout << ",\n";
-            std::cout << "    \"memoryIntrinsics\": {\"memcpyCount\": " << mem.memcpy_count
-                      << ", \"memcpyBytes\": " << mem.memcpy_bytes
-                      << ", \"memsetCount\": " << mem.memset_count
-                      << ", \"memsetBytes\": " << mem.memset_bytes
-                      << ", \"memmoveCount\": " << mem.memmove_count
-                      << ", \"memmoveBytes\": " << mem.memmove_bytes << "}";
-          }
-          std::cout << "\n  }";
-        }
-      }
+      write_advanced_stats(std::cout, processor);
 
       std::cout << ",\n";
       if (opts.cache_segments) {

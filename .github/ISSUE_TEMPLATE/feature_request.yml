@@ -1,14 +1,18 @@
 name: Feature Request
 description: Suggest a product, compiler, hardware, or workflow improvement.
 title: "[Feature]: "
-labels: ["enhancement", "needs-triage"]
+labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. Use synthetic examples. Remove credentials, workspace links, private paths, proprietary source and raw production data from logs and screenshots. For sensitive reports see the [security policy](https://github.com/AveryClapp/Cache-Explorer/security/policy).
   - type: checkboxes
     id: preflight
     attributes:
       label: Preflight
       options:
-        - label: I searched existing issues and discussions.
+        - label: I searched existing issues.
           required: true
 
   - type: textarea

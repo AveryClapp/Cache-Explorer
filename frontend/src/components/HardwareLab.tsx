@@ -4,6 +4,7 @@ import { API_BASE } from '../constants/config'
 import { HARDWARE_OPTIONS } from '../constants/options'
 import { captureScenario, fields, MAX_SCENARIO_BYTES, parseScenario, projectRun, sourceDeltas, validateOverrides } from '../lab/scenario'
 import type { LabRun, LabScenario } from '../lab/scenario'
+import { formatRelativeChange } from '../utils/formatting'
 import './HardwareLab.css'
 
 interface Props {
@@ -35,7 +36,7 @@ function Change({ before, after }: { before: number | null | undefined; after: n
   if (before == null || after == null) return <td className="lab-change">Not comparable</td>
   const diff = after - before
   if (diff === 0) return <td className="lab-change same">No change</td>
-  const pct = before === 0 ? '' : ` (${diff > 0 ? '+' : ''}${(diff / before * 100).toFixed(1)}%)`
+  const pct = before === 0 ? '' : ` (${formatRelativeChange(diff / before)})`
   return <td className={`lab-change ${diff < 0 ? 'better' : 'worse'}`}>{diff > 0 ? '+' : ''}{format(diff)}{pct}</td>
 }
 
@@ -43,26 +44,31 @@ const pressure = (value: number | null) => value === null ? 'Unavailable' : `${f
 const percent = (value: number | null) => value === null ? null : Math.round(value * 100000) / 1000
 
 function Comparison({ baseline, variant }: { baseline: LabRun; variant: LabRun }) {
+  const partial = [baseline, variant].some(run =>
+    ['limited', 'sampled'].includes(run.provenance['fidelity.trace']))
   const lines = sourceDeltas(baseline, variant)
   const moved = lines.filter(({ before, after }) => !before || !after || before.misses !== after.misses || before.stallCycles !== after.stallCycles)
   const unchanged = lines.length - moved.length
   return <>
     <div className="lab-table-scroll"><table className="lab-table">
-      <caption>Lower is better for every row.</caption>
+      <caption>{partial ? 'Sampled or limited trace. Changes apply only to the captured events.' : 'Lower is better for every row.'}</caption>
       <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Scenario</th><th scope="col">Change</th></tr></thead>
       <tbody>
         {metrics.map(([label, key]) => <tr key={key}><th scope="row">{label}</th><td>{format(baseline[key])}</td><td>{format(variant[key])}</td><Change before={baseline[key]} after={variant[key]} /></tr>)}
         <tr><th scope="row">Demand bandwidth pressure</th><td>{pressure(baseline.bandwidthPressure)}</td><td>{pressure(variant.bandwidthPressure)}</td><Change before={percent(baseline.bandwidthPressure)} after={percent(variant.bandwidthPressure)} /></tr>
       </tbody>
     </table></div>
-    <p className="lab-note">The scenario is uncalibrated, and cycles are analytical estimates rather than measured runtime. Details are under "Configuration and caveats".</p>
+    {baseline.cycles != null && baseline.cycles === variant.cycles && baseline.l1Misses !== variant.l1Misses && (
+      <p className="lab-note">L1 misses changed, but estimated cycles stayed flat. The model allows memory requests to overlap with other work.</p>
+    )}
     <h3>Source lines that changed</h3>
-    {moved.length === 0 ? <p className="lab-note">No sampled source line changed.</p> : <div className="lab-source-deltas">{moved.map(({ key, before, after }) => <details key={key}>
+    {moved.length === 0 ? <p className="lab-note">{unchanged ? 'No changes among the sampled lines.' : 'No source lines were captured.'}</p> : <div className="lab-source-deltas">{moved.map(({ key, before, after }) => <details key={key}>
       <summary><span>{key}</span><span>L1 misses {delta(before?.misses, after?.misses)} · stall cycles {delta(before?.stallCycles, after?.stallCycles)}</span></summary>
       <p><strong>Baseline:</strong> {before?.explanation || 'No explanation in the saved sample.'}</p>
       <p><strong>Scenario:</strong> {after?.explanation || 'No explanation in the saved sample.'}</p>
     </details>)}</div>}
-    {unchanged > 0 && <p className="lab-note">{unchanged} other sampled {unchanged === 1 ? 'line' : 'lines'} unchanged. Lines are a bounded sample; "Not comparable" means a line appeared in only one run's sample.</p>}
+    {moved.length > 0 && unchanged > 0 && <p className="lab-note">{unchanged} other sampled {unchanged === 1 ? 'line' : 'lines'} unchanged.</p>}
+    {moved.some(line => !line.before || !line.after) && <p className="lab-note">“Not comparable” means a line appeared in only one sample.</p>}
     <details className="lab-report-details"><summary>Configuration and caveats</summary>
       <p>Baseline: {baseline.profile} ({baseline.confidence}). Scenario: {variant.confidence}, uncalibrated.</p>
       <p>Cache/TLB service cycles sum access costs without overlap and are not added to execution cycles; the execution model does not include page-walk stalls. Bandwidth pressure is demand fill bytes against the assumed service capacity, not measured utilization.</p>
@@ -89,7 +95,17 @@ export function HardwareLab({ files, config, payload, scenario, onChange, onOpen
   const [fieldToAdd, setFieldToAdd] = useState(fields[0].key)
   const abortRef = useRef<AbortController | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const resultsRef = useRef<HTMLElement>(null)
+  const wasRunning = useRef(false)
   useEffect(() => () => abortRef.current?.abort(), [])
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: 'nearest' })
+    else if (wasRunning.current && !running && current?.report && window.matchMedia('(max-width: 720px)').matches) {
+      resultsRef.current?.scrollIntoView({ block: 'start' })
+    }
+    wasRunning.current = running
+  }, [error, running, current?.report])
 
   const update = (patch: Partial<LabScenario>) => {
     if (current) onChange({ ...current, ...patch, report: undefined })
@@ -137,6 +153,10 @@ export function HardwareLab({ files, config, payload, scenario, onChange, onOpen
         // A proxy or crashed backend can answer with HTML; report the status, not a JSON parse error.
         const data = await response.json().catch(() => ({ error: `Analysis failed (${response.status}); the backend did not return JSON.` }))
         if (!response.ok || data.error) throw new Error(data.message || data.error || `Analysis failed (${response.status}).`)
+        const trace = data.traceCompleteness
+        if (!data.events || trace?.endMarker === false || trace?.countMismatch) {
+          throw new Error('Missing or incomplete trace. No comparison was made.')
+        }
         results.push(projectRun(data as CacheResult))
       }
       if (controller.signal.aborted) return
@@ -150,11 +170,11 @@ export function HardwareLab({ files, config, payload, scenario, onChange, onOpen
 
   return <section className="hardware-lab" aria-labelledby="hardware-lab-title">
     <div className="lab-heading"><div><h1 id="hardware-lab-title">Hardware Lab</h1>
-      <p>Run the same C/C++ code on a CPU profile and on a modified copy of it, then compare. Runs locally; estimates, not cycle-accurate.</p></div>
+      <p>Change one CPU setting and compare the estimates for the same C/C++ program.</p></div>
       <div className="lab-actions"><button className="btn" disabled={running} onClick={() => fileRef.current?.click()}>Import scenario</button><button className="btn" disabled={!current || running} onClick={exportFile}>Export scenario</button></div>
     </div>
     <input ref={fileRef} type="file" accept=".json,application/json" hidden aria-label="Import Hardware Lab scenario" onChange={event => { void importFile(event.target.files?.[0]); event.target.value = '' }} />
-    {error && <p role="alert" className="lab-error">{error}</p>}
+    {error && <p ref={errorRef} role="alert" className="lab-error">{error}</p>}
     {status && <p role="status" className="lab-status">{status}</p>}
     {hosted && <p className="lab-status">This server can't run Lab scenarios yet. You can still import, export and view saved reports; running them needs a local install.</p>}
     {!current ? <div className="lab-card"><p>{initial.error}</p><button className="btn" onClick={onOpenSource}>Open source workspace</button></div> : <div className="lab-layout">
@@ -181,7 +201,7 @@ export function HardwareLab({ files, config, payload, scenario, onChange, onOpen
         </fieldset>
         <div className="lab-run">{running ? <button className="btn" onClick={() => abortRef.current?.abort()}>Cancel comparison</button> : <button className="btn btn-primary" disabled={hosted} onClick={() => void run()}>Run baseline &amp; scenario</button>}</div>
       </aside>
-      <section className="lab-results" aria-label="Scenario evidence"><h2>Results</h2>
+      <section ref={resultsRef} className="lab-results" aria-label="Scenario evidence"><h2>Results</h2>
         {current.report ? <><p className="lab-note">Run <time dateTime={current.report.generatedAt}>{new Date(current.report.generatedAt).toLocaleString()}</time></p><Comparison baseline={current.report.baseline} variant={current.report.variant} /></>
           : <div className="lab-empty"><p>Pick a change, then run. You'll see how cache misses, TLB misses and estimated cycles move, and which source lines changed.</p></div>}
       </section>

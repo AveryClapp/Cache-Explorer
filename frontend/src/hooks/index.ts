@@ -1,7 +1,4 @@
 export { useBaseline } from './useBaseline'
-export {
-  normalizeProgressMessage,
-  useThrottledProgress,
-  type AnalysisProgress,
-} from './useThrottledProgress'
+export { useAnalysis } from './useAnalysis'
+export type { AnalysisProgress } from './useThrottledProgress'
 export { useDismissableDetails } from './useDismissableDetails'

@@ -42,7 +42,7 @@ OPT_LEVEL="-O0"
 COMMON_DEFINES=()
 INCLUDES=()
 VARIANTS=()
-SAMPLE_RATE=""
+SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
 EVENT_LIMIT=""
 PREFETCH=""
 PREFETCH_DEGREE=""
@@ -142,6 +142,7 @@ trap cleanup EXIT
 
 RESULT_DIR=$(mktemp -d /tmp/cache-explore-experiment-results.XXXXXX)
 SUMMARY_ARGS=()
+VARIANT_NAMES=()
 
 for i in "${!VARIANTS[@]}"; do
   spec="${VARIANTS[$i]}"
@@ -158,6 +159,13 @@ for i in "${!VARIANTS[@]}"; do
     exit 1
   fi
 
+  for previous in "${VARIANT_NAMES[@]}"; do
+    if [[ "$previous" == "$name" ]]; then
+      echo "Error: duplicate variant name: $name" >&2
+      exit 1
+    fi
+  done
+  VARIANT_NAMES+=("$name")
   result_path="$RESULT_DIR/variant-$i.json"
   compare_args=("$INPUT_FILE" "--configs" "$CONFIGS" "$OPT_LEVEL" "--json")
 
@@ -233,10 +241,7 @@ def estimated_cycles(row, result, config):
     value = row.get("estimatedCycles")
     if isinstance(value, (int, float)) and value > 0:
         return value
-    config_result = (result.get("configs") or {}).get(config) or {}
-    timing = config_result.get("timing") or {}
-    value = timing.get("totalCycles")
-    return value if isinstance(value, (int, float)) else 0
+    return None
 
 
 source = sys.argv[1]
@@ -256,11 +261,17 @@ for index in range(0, len(triples), 3):
     for row in result.get("summary", []):
         config = row.get("config")
         cycles = estimated_cycles(row, result, config)
+        run = (result.get("configs") or {}).get(config) or {}
+        trace = run.get("traceCompleteness") or {}
+        fidelity = (run.get("provenance") or {}).get("fidelity") or {}
+        eligible = (trace.get("endMarker") is True and not trace.get("countMismatch")
+                    and not trace.get("limitReached") and (run.get("events") or 0) > 0
+                    and fidelity.get("trace") == "full")
         if index == 0:
-            baseline_cycles[config] = cycles
+            baseline_cycles[config] = cycles if eligible else None
 
         base = baseline_cycles.get(config)
-        delta = cycles - base if isinstance(cycles, int) and isinstance(base, int) else None
+        delta = cycles - base if eligible and isinstance(cycles, int) and isinstance(base, int) else None
         delta_pct = (delta / base) if delta is not None and base else None
 
         flat_summary.append({
@@ -334,10 +345,7 @@ def estimated_cycles(summary, result, config):
     value = summary.get("estimatedCycles")
     if isinstance(value, (int, float)) and value > 0:
         return value
-    config_result = (result.get("configs") or {}).get(config) or {}
-    timing = config_result.get("timing") or {}
-    value = timing.get("totalCycles")
-    return value if isinstance(value, (int, float)) else 0
+    return None
 
 
 triples = sys.argv[1:]
@@ -352,10 +360,16 @@ for index in range(0, len(triples), 3):
     for summary in result.get("summary", []):
         config = summary.get("config", "unknown")
         cycles = estimated_cycles(summary, result, config)
+        run = (result.get("configs") or {}).get(config) or {}
+        trace = run.get("traceCompleteness") or {}
+        fidelity = (run.get("provenance") or {}).get("fidelity") or {}
+        eligible = (trace.get("endMarker") is True and not trace.get("countMismatch")
+                    and not trace.get("limitReached") and (run.get("events") or 0) > 0
+                    and fidelity.get("trace") == "full")
         if index == 0:
-            baseline_cycles[config] = cycles
+            baseline_cycles[config] = cycles if eligible else None
         base = baseline_cycles.get(config)
-        delta = cycles - base if isinstance(cycles, int) and isinstance(base, int) else None
+        delta = cycles - base if eligible and isinstance(cycles, int) and isinstance(base, int) else None
         delta_pct = (delta / base) if delta is not None and base else None
         hit_rates = summary.get("hitRates") or {}
         profile = summary.get("profile") or {}
