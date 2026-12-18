@@ -47,7 +47,7 @@ function distribution(left, right) {
   return { count, metrics }
 }
 
-export async function analyzeLatency(bytes) {
+export async function analyzeLatency(bytes, budgetNs) {
   if (bytes.byteLength > MAX_BYTES) throw new Error('Capture exceeds 64 MiB.')
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   // The shortest record needs eight bytes. Only successful pairs enter
@@ -58,12 +58,14 @@ export async function analyzeLatency(bytes) {
   const runs = [], worst = []
   const failures = { baseline: 0, candidate: 0, pairs: 0 }
   let metadata = null, lineNo = 0, header = false, slower = 0, equal = 0
-  let totalPairs = 0, written = 0, runStart = 0, events = 0
+  let exceeded = 0, totalPairs = 0, written = 0, runStart = 0, events = 0
   function finishRun() {
     if (metadata && events !== metadata.eventsPerRun)
       throw new Error(`Run ${runs.length + 1} does not match the declared event count.`)
     const stats = distribution(baseline.subarray(runStart, written), candidate.subarray(runStart, written))
-    runs.push({ ...stats, failedPairs: events - stats.count })
+    runs.push({ ...stats, failedPairs: events - stats.count,
+      ...(budgetNs != null && { budgetNs, exceeded }) })
+    exceeded = 0
     runStart = written
     events = 0
   }
@@ -101,6 +103,7 @@ export async function analyzeLatency(bytes) {
       continue
     }
     baseline[written] = a
+    if (budgetNs != null && b > budgetNs) exceeded++
     candidate[written] = b
     written++
     if (b > a) slower++
@@ -122,25 +125,53 @@ export async function analyzeLatency(bytes) {
     pooled: distribution(baseline.subarray(0, written), candidate.subarray(0, written)), runs, slower, equal, worst }
 }
 
+// Lower tail P(X <= k) under the largest allowed exceedance rate.
+// Sum the binomial probabilities in log space to avoid underflow on long runs.
+function binomialTail(n, k, p) {
+  const logOdds = Math.log(p) - Math.log1p(-p)
+  let term = n * Math.log1p(-p)
+  let sum = 0
+  for (let i = 0; i <= k; i++) {
+    sum += Math.exp(term)
+    term += Math.log((n - i) / (i + 1)) + logOdds
+  }
+  return sum
+}
+
 // A single violating repeat must not disappear into a pooled percentile.
-export function evaluateBudget(report, metric, budgetNs, maxRegressionBps) {
+export function evaluateBudget(report, metric, budgetNs, maxRegressionBps, evidence = 'empirical') {
   if (!PERCENTILES.includes(metric) || metric === 'max') throw new Error('Choose p50, p95, p99 or p99.9.')
   if (budgetNs == null && maxRegressionBps == null) throw new Error('Enter at least one limit.')
   if (budgetNs != null && (!Number.isSafeInteger(budgetNs) || budgetNs < 1)) throw new Error('Budget must be a positive integer in ns.')
   if (maxRegressionBps != null && (!Number.isSafeInteger(maxRegressionBps) || maxRegressionBps < 0)) throw new Error('Regression limit must be a nonnegative integer in basis points.')
-  const policy = { metric, budgetNs: budgetNs ?? null, maxRegressionBps: maxRegressionBps ?? null }
-  const blocked = reason => ({ ...policy, status: 'insufficient', reason, violations: [] })
-  if (report.failures.pairs) return blocked('Timeouts or errors were recorded. The successful pairs alone cannot pass a budget.')
-  if (!report.metadata) return blocked('Add capture metadata with the planned event and run counts to check a budget.')
-  if (report.runs.length < 3) return blocked('Budget checks require at least three paired runs.')
+  if (!['empirical', 'iid', 'runs'].includes(evidence)) throw new Error('Unknown evidence mode.')
+  if (evidence === 'iid' && (budgetNs == null || maxRegressionBps != null))
+    throw new Error('IID confidence checks require an absolute budget only.')
+  const policy = { metric, evidence, budgetNs: budgetNs ?? null, maxRegressionBps: maxRegressionBps ?? null }
   const violations = []
+  let reason
+  if (report.failures.pairs) reason = 'Timeouts or errors were recorded. The successful pairs alone cannot pass a budget.'
+  else if (!report.metadata) reason = 'Add capture metadata with the planned event and run counts to check a budget.'
+  else if (report.runs.length < 3) reason = 'Budget checks require at least three paired runs.'
   for (const [i, run] of report.runs.entries()) {
+    if (run.failedPairs) continue
     const value = run.metrics[metric]
-    if (!value) return blocked(`Too few pairs in run ${i + 1} to assess ${metric}.`)
+    if (!value) {
+      reason ??= `Too few pairs in run ${i + 1} to assess ${metric}.`
+      continue
+    }
     const overBudget = budgetNs != null && value.candidate > budgetNs
     const regression = maxRegressionBps != null &&
       BigInt(value.delta) * 10000n > BigInt(value.baseline) * BigInt(maxRegressionBps)
     if (overBudget || regression) violations.push({ run: i + 1, overBudget, regression })
+    else if (evidence === 'iid') {
+      if (run.budgetNs !== budgetNs) throw new Error('Reanalyze the capture with the requested budget.')
+      const tail = (1000 - ranks[PERCENTILES.indexOf(metric)]) / 1000
+      if (binomialTail(run.count, run.exceeded, tail) > 0.05 / report.runs.length)
+        reason ??= `Run ${i + 1} cannot establish the target at 95% simultaneous confidence.`
+    }
   }
-  return { ...policy, status: violations.length ? 'fail' : 'pass', violations }
+  if (evidence === 'runs' && Math.pow(0.95, report.runs.length) > 0.05)
+    reason ??= 'At least 59 independent runs are needed for the 95% run reliability check.'
+  return { ...policy, status: violations.length ? 'fail' : reason ? 'insufficient' : 'pass', violations, reason }
 }

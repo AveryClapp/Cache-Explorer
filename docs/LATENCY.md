@@ -54,6 +54,26 @@ Limits are 64 MiB, two million total pairs, 1,000 runs and 200 characters per me
 | 2 | Invalid input, option or I/O failure |
 | 3 | Requested check lacks sufficient evidence |
 
+A breach on a complete repeat takes precedence over missing data in other
+repeats. The report retains both the breach and the reason evidence is incomplete.
+Passing the default empirical check only describes the recorded repeats.
+
+Two optional CLI checks can withhold a pass (exit 3) when evidence is weak.
+
+- Use `--evidence iid --metric p99 --budget-ns 500` for independent, identically
+  distributed events and an absolute limit. Each run must reject a 1% or
+  higher exceedance rate using the exact lower binomial tail at 0.05 divided
+  by the number of runs. The corresponding tail target changes with the
+  percentile. Do not use this mode for correlated ticks or relative limits.
+- Use `--evidence runs` for independent, representative replay runs with
+  arbitrary dependence within a run. At least 59 complete runs with no
+  violations are required. At a true 95% run pass rate the chance that all
+  59 pass is under 5%. This checks repeat reliability, not independence of
+  events or a population latency percentile.
+
+Choose the limit, evidence mode and sample size before collecting data.
+Repeatedly testing until a pass invalidates these confidence statements.
+
 ## Before using a result for release
 
 Capture the production boundary, include delays from scheduled arrival when assessing queueing, and preserve timeouts and drops. A closed-loop benchmark can omit the backlog that forms during a stall. Record the input digest, binary and compiler options, host CPU, microcode, kernel, affinity, NUMA placement, power policy, clock overhead and background load. Verify outputs independently. Balance execution order, repeat on isolated target hardware, compare against A/A noise and inspect individual outliers before making a release decision.

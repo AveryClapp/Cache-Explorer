@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import { analyzeLatency, evaluateBudget, MAX_BYTES, PERCENTILES } from '../../frontend/src/latency/report.mjs'
 
 const usage = `Usage: hardware-explore latency capture.csv [--json]
-       [--metric p50|p95|p99|p99.9] [--budget-ns N] [--max-regression-bps N]
+       [--metric p50|p95|p99|p99.9] [--budget-ns N] [--max-regression-bps N]\n       [--evidence empirical|iid|runs]
 
 Both limits apply to every run independently. Default metric is p99.
 Exit 0 for a report or a passed gate, 1 for any limit breach, 2 for
@@ -38,7 +38,7 @@ function integer(value) {
 async function main() {
   const { positionals, values, tokens } = parseArgs({
     allowPositionals: true, tokens: true, options: {
-      json: { type: 'boolean' }, help: { type: 'boolean' }, metric: { type: 'string' },
+      json: { type: 'boolean' }, help: { type: 'boolean' }, metric: { type: 'string' }, evidence: { type: 'string' },
       'budget-ns': { type: 'string' }, 'max-regression-bps': { type: 'string' },
     },
   })
@@ -46,9 +46,13 @@ async function main() {
   if (positionals.length !== 1) throw new Error(usage)
   const options = tokens.filter(t => t.kind === 'option').map(t => t.name)
   if (options.length !== new Set(options).size) throw new Error('Duplicate option.')
-  const report = await analyzeLatency(await readCapture(positionals[0]))
-  if (values.metric != null || values['budget-ns'] != null || values['max-regression-bps'] != null) {
-    report.gate = evaluateBudget(report, values.metric ?? 'p99', integer(values['budget-ns']), integer(values['max-regression-bps']))
+  const metric = values.metric ?? 'p99'
+  if (!PERCENTILES.includes(metric)) throw new Error('Unknown percentile.')
+  const budget = integer(values['budget-ns'])
+  const regression = integer(values['max-regression-bps'])
+  const report = await analyzeLatency(await readCapture(positionals[0]), budget)
+  if (budget != null || regression != null || values.evidence != null) {
+    report.gate = evaluateBudget(report, metric, budget, regression, values.evidence)
     process.exitCode = { pass: 0, fail: 1, insufficient: 3 }[report.gate.status]
   }
   if (values.json) return console.log(JSON.stringify(report))
@@ -56,13 +60,13 @@ async function main() {
   if (report.failures.pairs) console.log(`${report.failures.pairs} failed pairs excluded. Successful pairs only.`)
   if (!report.metadata) console.log('No capture metadata. Completeness unknown.')
   console.log('Pooled\tBaseline\tCandidate\tChange')
-  for (const key of PERCENTILES) {
+  for (const key of values.metric ? [metric] : PERCENTILES) {
     const row = report.pooled.metrics[key]
     console.log(row ? `${key}\t${row.baseline}\t\t${row.candidate}\t\t${row.delta}` : `${key}\tInsufficient pairs`)
   }
   if (report.gate) {
     const gate = report.gate
-    console.log(`${gate.metric} gate ${gate.status}${gate.reason ? ' — ' + gate.reason : ''}`)
+    console.log(`${gate.evidence} ${gate.metric} gate ${gate.status}${gate.reason ? ' — ' + gate.reason : ''}`)
     for (const breach of gate.violations) {
       const row = report.runs[breach.run - 1].metrics[gate.metric]
       console.log(`Run ${breach.run}   ${row.baseline} → ${row.candidate} ns   ${[breach.overBudget && 'budget', breach.regression && 'regression'].filter(Boolean).join(', ')}`)

@@ -60,6 +60,9 @@ test('CLI gate exits distinguish regression, malformed input and insufficient ev
   const run = (...args) => spawnSync('backend/scripts/hardware-explore', ['latency', path, '--json', ...args], { encoding: 'utf8' })
   try {
     writeFileSync(path, capture(() => [1000, 1001]))
+    assert.equal(run('--metric', 'p99').status, 0)
+    assert.equal(run('--metric', 'bogus').status, 2)
+    assert.equal(run('--budget-ns', '10000', '--evidence', 'iid').status, 0)
     assert.equal(run('--max-regression-bps', '10').status, 0)
     const regression = run('--max-regression-bps', '9')
     assert.equal(regression.status, 1)
@@ -72,4 +75,23 @@ test('CLI gate exits distinguish regression, malformed input and insufficient ev
     writeFileSync(path, 'bad')
     assert.equal(run().status, 2)
   } finally { unlinkSync(path); rmdirSync(dir) }
+})
+
+test('a timeout cannot hide a violation in another repeat', async () => {
+  const report = await analyzeLatency(capture((r, i) => [100, r === 1 ? 180 : r === 3 && i === 1 ? 'timeout' : 100]))
+  const gate = evaluateBudget(report, 'p99', 150)
+  assert.equal(gate.status, 'fail')
+  assert.deepEqual(gate.violations.map(v => v.run), [1])
+  assert.match(gate.reason, /Timeouts/)
+})
+
+test('empirical, independent-event and independent-run evidence have distinct thresholds', async () => {
+  const borderline = await analyzeLatency(capture((_, i) => [100, i <= 10 ? 900 : 100]), 100)
+  assert.equal(evaluateBudget(borderline, 'p99', 100).status, 'pass')
+  assert.equal(evaluateBudget(borderline, 'p99', 100, null, 'iid').status, 'insufficient')
+  for (const runs of [58, 59]) {
+    const clean = await analyzeLatency(capture(() => [100, 100], { ...metadata, runs }), 100)
+    assert.equal(evaluateBudget(clean, 'p99', 100, null, 'iid').status, 'pass')
+    assert.equal(evaluateBudget(clean, 'p99', 100, null, 'runs').status, runs === 59 ? 'pass' : 'insufficient')
+  }
 })
