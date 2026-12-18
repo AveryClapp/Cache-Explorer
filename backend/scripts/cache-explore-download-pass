@@ -9,135 +9,25 @@
 #   cache-explore-download-pass [LLVM_VERSION]
 #
 # Environment variables:
-#   CACHE_EXPLORER_CACHE_DIR  - Override cache location (default: ~/.cache/cache-explorer/passes)
-#   CACHE_EXPLORER_RELEASE    - Specific release tag (default: latest)
-#   CACHE_EXPLORER_REPO       - GitHub repo (default: AveryClapp/Cache-Explorer)
-#   CACHE_EXPLORER_REQUIRE_CHECKSUM
-#                            - Set to 1 to fail if SHA256SUMS is unavailable
+#   HARDWARE_EXPLORER_CACHE_DIR  - Override cache location (legacy CACHE_EXPLORER_CACHE_DIR also works)
+#   HARDWARE_EXPLORER_RELEASE    - Specific release tag (legacy CACHE_EXPLORER_RELEASE also works)
+#   HARDWARE_EXPLORER_REPO       - GitHub repo (legacy CACHE_EXPLORER_REPO also works)
+#   HARDWARE_EXPLORER_REQUIRE_CHECKSUM
+#                            - Defaults to 1; set to 0 only for an explicit unsafe override
 #
 set -e
 
 # Configuration
 DEFAULT_REPO="AveryClapp/Cache-Explorer"
-REPO="${CACHE_EXPLORER_REPO:-$DEFAULT_REPO}"
-RELEASE="${CACHE_EXPLORER_RELEASE:-latest}"
-CACHE_DIR="${CACHE_EXPLORER_CACHE_DIR:-$HOME/.cache/cache-explorer/passes}"
-REQUIRE_CHECKSUM="${CACHE_EXPLORER_REQUIRE_CHECKSUM:-0}"
+REPO="${HARDWARE_EXPLORER_REPO:-${CACHE_EXPLORER_REPO:-$DEFAULT_REPO}}"
+RELEASE="${HARDWARE_EXPLORER_RELEASE:-${CACHE_EXPLORER_RELEASE:-latest}}"
+CACHE_DIR="${HARDWARE_EXPLORER_CACHE_DIR:-${CACHE_EXPLORER_CACHE_DIR:-$HOME/.cache/cache-explorer/passes}}"
+REQUIRE_CHECKSUM="${HARDWARE_EXPLORER_REQUIRE_CHECKSUM:-${CACHE_EXPLORER_REQUIRE_CHECKSUM:-1}}"
 
 # Parse optional LLVM version argument
 LLVM_VERSION_OVERRIDE="${1:-}"
 
-#######################################
-# Detect LLVM major version from clang
-# Globals:
-#   LLVM_VERSION_OVERRIDE
-# Arguments:
-#   None
-# Outputs:
-#   LLVM major version number (e.g., 17, 18, 19)
-#######################################
-detect_llvm_version() {
-  # Use override if provided
-  if [[ -n "$LLVM_VERSION_OVERRIDE" ]]; then
-    echo "$LLVM_VERSION_OVERRIDE"
-    return 0
-  fi
-
-  # Find clang - check common locations
-  local clang_cmd=""
-  if [[ -n "${CACHE_EXPLORER_CC:-}" ]]; then
-    clang_cmd="$CACHE_EXPLORER_CC"
-  elif command -v clang &>/dev/null; then
-    clang_cmd="clang"
-  else
-    # Try versioned clang (Ubuntu/Debian)
-    for ver in 21 20 19 18 17 16 15; do
-      if command -v "clang-$ver" &>/dev/null; then
-        clang_cmd="clang-$ver"
-        break
-      fi
-    done
-  fi
-
-  if [[ -z "$clang_cmd" ]]; then
-    echo "Error: clang not found. Please install LLVM/clang or set CACHE_EXPLORER_CC." >&2
-    return 1
-  fi
-
-  # Parse version from clang --version output
-  # Examples:
-  #   "Homebrew clang version 17.0.6"
-  #   "Ubuntu clang version 18.1.3-1ubuntu1"
-  #   "Apple clang version 15.0.0"
-  local version_output
-  version_output=$("$clang_cmd" --version 2>/dev/null | head -1)
-
-  # Extract version number (major.minor.patch or major.minor)
-  local version
-  version=$(echo "$version_output" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
-
-  if [[ -z "$version" ]]; then
-    echo "Error: Could not parse LLVM version from: $version_output" >&2
-    return 1
-  fi
-
-  # Extract major version
-  local major_version
-  major_version=$(echo "$version" | cut -d. -f1)
-
-  # Apple clang uses different versioning - map to upstream LLVM
-  if echo "$version_output" | grep -qi "apple"; then
-    echo "Warning: Apple clang detected. Apple clang versions differ from upstream LLVM." >&2
-    echo "         You may need to install upstream LLVM via Homebrew: brew install llvm" >&2
-    echo "         Then set CACHE_EXPLORER_CC=/opt/homebrew/opt/llvm/bin/clang" >&2
-    return 1
-  fi
-
-  echo "$major_version"
-}
-
-#######################################
-# Detect platform (OS and architecture)
-# Globals:
-#   None
-# Arguments:
-#   None
-# Outputs:
-#   Platform string (e.g., darwin-arm64, linux-x64)
-#######################################
-detect_platform() {
-  local os arch
-
-  # Detect OS
-  case "$(uname -s)" in
-    Darwin)
-      os="darwin"
-      ;;
-    Linux)
-      os="linux"
-      ;;
-    *)
-      echo "Error: Unsupported operating system: $(uname -s)" >&2
-      return 1
-      ;;
-  esac
-
-  # Detect architecture
-  case "$(uname -m)" in
-    x86_64|amd64)
-      arch="x64"
-      ;;
-    arm64|aarch64)
-      arch="arm64"
-      ;;
-    *)
-      echo "Error: Unsupported architecture: $(uname -m)" >&2
-      return 1
-      ;;
-  esac
-
-  echo "${os}-${arch}"
-}
+source "$(dirname "$0")/llvm-toolchain.sh"
 
 #######################################
 # Get the download URL for the pass
@@ -249,9 +139,10 @@ sha256_file() {
 verify_checksum() {
   local pass_path="$1"
   local manifest_path="$2"
+  local expected_filename="${3:-}"
   local filename expected actual
 
-  filename="$(basename "$pass_path")"
+  filename="${expected_filename:-$(basename "$pass_path")}"
   expected=$(awk -v name="$filename" '$2 == name { print $1; exit }' "$manifest_path")
   if [[ -z "$expected" ]]; then
     echo "Error: No checksum entry for $filename in $manifest_path" >&2
@@ -281,24 +172,31 @@ verify_checksum() {
 #######################################
 verify_downloaded_pass() {
   local pass_path="$1"
-  local manifest_path checksum_url
+  local expected_filename="${2:-}"
+  local manifest_path manifest_tmp checksum_url
 
   manifest_path=$(get_checksum_cache_path)
+  manifest_tmp="${manifest_path}.tmp.$$"
   checksum_url=$(get_checksum_url)
   mkdir -p "$(dirname "$manifest_path")"
 
-  if ! curl -fsSL "$checksum_url" -o "$manifest_path" 2>/dev/null; then
-    rm -f "$manifest_path"
+  if curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSL "$checksum_url" -o "$manifest_tmp" 2>/dev/null; then
+    mv "$manifest_tmp" "$manifest_path"
+  else
+    rm -f "$manifest_tmp"
+  fi
+
+  if [[ ! -s "$manifest_path" ]]; then
     if [[ "$REQUIRE_CHECKSUM" == "1" ]]; then
       echo "Error: Checksum manifest unavailable: $checksum_url" >&2
       return 1
     fi
     echo "Warning: Checksum manifest unavailable; downloaded pass was not verified." >&2
-    echo "         Set CACHE_EXPLORER_REQUIRE_CHECKSUM=1 to fail closed." >&2
+    echo "         HARDWARE_EXPLORER_REQUIRE_CHECKSUM=0 explicitly enabled this unsafe fallback." >&2
     return 0
   fi
 
-  verify_checksum "$pass_path" "$manifest_path"
+  verify_checksum "$pass_path" "$manifest_path" "$expected_filename"
 }
 
 #######################################
@@ -314,22 +212,25 @@ verify_downloaded_pass() {
 download_pass() {
   local url="$1"
   local dest="$2"
+  local temp_path
 
   # Create parent directory
   mkdir -p "$(dirname "$dest")"
+  temp_path=$(mktemp "${dest}.tmp.XXXXXX") || return 1
 
   # Download with curl
   # -f: Fail silently on HTTP errors
   # -s: Silent mode
   # -S: Show errors
   # -L: Follow redirects
-  if curl -fsSL "$url" -o "$dest" 2>/dev/null; then
-    # Make executable
-    chmod +x "$dest"
+  if curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 120 -fsSL "$url" -o "$temp_path" 2>/dev/null &&
+     verify_downloaded_pass "$temp_path" "$(basename "$dest")"; then
+    chmod +x "$temp_path"
+    mv "$temp_path" "$dest"
     return 0
   else
     # Clean up partial download
-    rm -f "$dest"
+    rm -f "$temp_path"
     return 1
   fi
 }
@@ -338,32 +239,24 @@ download_pass() {
 # Main function
 #######################################
 main() {
-  # Detect LLVM version
-  local llvm_version
-  if ! llvm_version=$(detect_llvm_version); then
-    echo "" >&2
-    echo "Tip: You can override the LLVM version with:" >&2
-    echo "  cache-explore-download-pass <VERSION>" >&2
-    echo "" >&2
-    echo "Or build the pass locally with:" >&2
-    echo "  cache-explore build-pass" >&2
-    exit 1
+  local llvm_version="$LLVM_VERSION_OVERRIDE" platform
+  if [[ -z "$llvm_version" ]]; then
+    select_toolchain
+    llvm_version="$LLVM_MAJOR"
   fi
-
-  # Detect platform
-  local platform
-  if ! platform=$(detect_platform); then
-    exit 1
-  fi
+  platform=$(detect_platform)
 
   # Get cache path
   local cache_path
   cache_path=$(get_cache_path "$llvm_version" "$platform")
 
-  # Check if already cached
+  # Revalidate cached binaries so a stale or modified cache is never trusted.
   if [[ -f "$cache_path" && -x "$cache_path" ]]; then
-    echo "$cache_path"
-    exit 0
+    if verify_downloaded_pass "$cache_path"; then
+      echo "$cache_path"
+      exit 0
+    fi
+    rm -f "$cache_path"
   fi
 
   # Get download URL
@@ -374,7 +267,7 @@ main() {
   echo "Downloading CacheProfiler for LLVM ${llvm_version} (${platform})..." >&2
   echo "URL: $url" >&2
 
-  if download_pass "$url" "$cache_path" && verify_downloaded_pass "$cache_path"; then
+  if download_pass "$url" "$cache_path"; then
     echo "" >&2
     echo "Downloaded successfully to: $cache_path" >&2
     echo "$cache_path"

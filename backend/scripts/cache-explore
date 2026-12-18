@@ -2,6 +2,15 @@
 set -e
 set +m  # Disable job control to suppress initialization warnings in sandboxed environments
 
+# Hardware Explorer is the product-facing name. Mirror its environment prefix
+# into the established Cache Explorer variables so existing internals and user
+# automation continue to work unchanged. The new name wins when both are set.
+while IFS= read -r hardware_var; do
+  legacy_var="CACHE_EXPLORER_${hardware_var#HARDWARE_EXPLORER_}"
+  printf -v "$legacy_var" '%s' "${!hardware_var}"
+  export "$legacy_var"
+done < <(compgen -A variable HARDWARE_EXPLORER_)
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$(dirname "$SCRIPT_DIR")"
 PROJECT_ROOT="$(dirname "$BACKEND_DIR")"
@@ -10,18 +19,8 @@ PROJECT_ROOT="$(dirname "$BACKEND_DIR")"
 # 1. Top-level build/ directory (cmake from project root)
 # 2. Per-component build/ directories (legacy)
 select_latest_existing() {
-  local selected=""
-
-  for candidate in "$@"; do
-    if [[ -f "$candidate" ]]; then
-      if [[ -z "$selected" || "$candidate" -nt "$selected" ]]; then
-        selected="$candidate"
-      fi
-    fi
-  done
-
-  if [[ -n "$selected" ]]; then
-    echo "$selected"
+  if [[ -f "$2" && ( ! -f "$1" || "$2" -nt "$1" ) ]]; then
+    echo "$2"
   else
     echo "$1"
   fi
@@ -48,213 +47,16 @@ export CACHE_EXPLORER_SIM="$CACHE_SIM"
 # Pass cache directory
 PASS_CACHE_DIR="${CACHE_EXPLORER_CACHE_DIR:-$HOME/.cache/cache-explorer/passes}"
 
-#######################################
-# Detect platform (OS and architecture)
-# Arguments:
-#   None
-# Outputs:
-#   Platform string (e.g., darwin-arm64, linux-x64)
-#######################################
-detect_platform() {
-  local os arch
+source "$SCRIPT_DIR/llvm-toolchain.sh"
 
-  # Detect OS
-  case "$(uname -s)" in
-    Darwin)
-      os="darwin"
-      ;;
-    Linux)
-      os="linux"
-      ;;
-    *)
-      os="unknown"
-      ;;
-  esac
-
-  # Detect architecture
-  case "$(uname -m)" in
-    x86_64|amd64)
-      arch="x64"
-      ;;
-    arm64|aarch64)
-      arch="arm64"
-      ;;
-    *)
-      arch="unknown"
-      ;;
-  esac
-
-  echo "${os}-${arch}"
-}
-
-#######################################
-# Get LLVM major version from a clang command
-# Arguments:
-#   clang_cmd - Path or command name for clang
-# Outputs:
-#   LLVM major version number (e.g., 17, 18, 19)
-#   Returns 1 if version cannot be detected or is Apple clang
-#######################################
-get_llvm_version() {
-  local clang_cmd="$1"
-
-  # Parse version from clang --version output
-  local version_output
-  version_output=$("$clang_cmd" --version 2>/dev/null | head -1) || return 1
-
-  # Apple clang uses different versioning - not compatible
-  if echo "$version_output" | grep -qi "apple"; then
-    return 1
-  fi
-
-  # Extract version number (major.minor.patch or major.minor)
-  local version
-  version=$(echo "$version_output" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
-
-  if [[ -z "$version" ]]; then
-    return 1
-  fi
-
-  # Extract major version
-  echo "$version" | cut -d. -f1
-}
-
-command_exists() {
-  local candidate="$1"
-  if [[ "$candidate" == */* ]]; then
-    [[ -x "$candidate" ]]
-  else
-    command -v "$candidate" >/dev/null 2>&1
-  fi
-}
-
-is_upstream_clang() {
-  local candidate="$1"
-  command_exists "$candidate" || return 1
-  ! "$candidate" --version 2>/dev/null | head -1 | grep -qi "apple"
-}
-
-find_upstream_clang() {
-  local candidate=""
-
-  if [[ -n "${COMPILER_PATH:-}" ]]; then
-    candidate="$COMPILER_PATH/clang"
-    is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
-  fi
-
-  if [[ -n "${CACHE_EXPLORER_CC:-}" ]]; then
-    candidate="$CACHE_EXPLORER_CC"
-    is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
-  fi
-
-  if is_upstream_clang clang; then
-    command -v clang
-    return 0
-  fi
-
-  for version in 21 20 19 18 17; do
-    candidate="clang-$version"
-    if is_upstream_clang "$candidate"; then
-      command -v "$candidate"
-      return 0
-    fi
-  done
-
-  if command -v llvm-config >/dev/null 2>&1; then
-    candidate="$(llvm-config --bindir 2>/dev/null)/clang"
-    is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
-  fi
-
-  if command -v brew >/dev/null 2>&1; then
-    local formula prefix
-    for formula in llvm llvm@21 llvm@20 llvm@19 llvm@18 llvm@17; do
-      prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
-      candidate="$prefix/bin/clang"
-      is_upstream_clang "$candidate" && { echo "$candidate"; return 0; }
-    done
-  fi
-
-  return 1
-}
-
-find_upstream_clangxx() {
-  if [[ -n "${CACHE_EXPLORER_CXX:-}" ]] && command_exists "$CACHE_EXPLORER_CXX"; then
-    echo "$CACHE_EXPLORER_CXX"
-    return 0
-  fi
-
-  local clang_cmd clang_path clang_dir clang_name candidate
-  clang_cmd="$(find_upstream_clang)" || return 1
-  clang_path="$(command -v "$clang_cmd" 2>/dev/null || echo "$clang_cmd")"
-  clang_dir="$(dirname "$clang_path")"
-  clang_name="$(basename "$clang_path")"
-
-  if [[ "$clang_name" == clang-* ]]; then
-    candidate="$clang_dir/clang++-${clang_name#clang-}"
-    if ! command_exists "$candidate"; then
-      candidate="$clang_dir/clang++"
-    fi
-  else
-    candidate="$clang_dir/clang++"
-  fi
-
-  command_exists "$candidate" || return 1
-  echo "$candidate"
-}
-
-# Make the selected upstream toolchain available to every subcommand. Several
-# subcommands dispatch before the single-file compiler's argument parsing.
-if SELECTED_CC="$(find_upstream_clang 2>/dev/null)"; then
-  export CACHE_EXPLORER_CC="$SELECTED_CC"
-fi
-if SELECTED_CXX="$(find_upstream_clangxx 2>/dev/null)"; then
-  export CACHE_EXPLORER_CXX="$SELECTED_CXX"
-fi
-
-#######################################
-# Resolve the LLVM pass to use
-# Checks: local build -> cached pass -> download
-# Globals:
-#   PASS, COMPILER_PATH, PASS_CACHE_DIR, SCRIPT_DIR
-# Arguments:
-#   None
-# Outputs:
-#   Sets RESOLVED_PASS to the path of the pass to use
-#   Returns 1 on failure
-#######################################
+# Prefer a matching local build, then a cached or verified downloaded plugin.
 resolve_pass() {
-  # 1. Check if local development build exists
-  if [[ -f "$PASS" ]]; then
+  select_toolchain || return 1
+  local llvm_version="$LLVM_MAJOR"
+  # Older local plugins have no version sidecar.
+  if [[ -f "$PASS" && ( ! -f "$PASS.llvm-major" || "$(<"$PASS.llvm-major")" == "$llvm_version" ) ]]; then
     RESOLVED_PASS="$PASS"
     return 0
-  fi
-
-  # 2. Need to detect LLVM version and platform for cached/downloaded passes
-  local clang_cmd=""
-  if ! clang_cmd="$(find_upstream_clang)"; then
-    echo "Error: upstream LLVM clang not found. Please install LLVM/clang." >&2
-    return 1
-  fi
-
-  # Get LLVM version
-  local llvm_version
-  if ! llvm_version=$(get_llvm_version "$clang_cmd"); then
-    # Check if it's Apple clang
-    local version_output
-    version_output=$("$clang_cmd" --version 2>/dev/null | head -1)
-    if echo "$version_output" | grep -qi "apple"; then
-      echo "Error: Apple clang detected. Cache Explorer requires upstream LLVM." >&2
-      echo "" >&2
-      echo "To fix this, install LLVM via Homebrew:" >&2
-      echo "  brew install llvm" >&2
-      echo "" >&2
-      echo "Then either:" >&2
-      echo "  1. Use --compiler flag: cache-explore --compiler /opt/homebrew/opt/llvm/bin myfile.c" >&2
-      echo "  2. Set environment: export CACHE_EXPLORER_CC=/opt/homebrew/opt/llvm/bin/clang" >&2
-      return 1
-    fi
-    echo "Error: Could not detect LLVM version from: $clang_cmd" >&2
-    return 1
   fi
 
   # Detect platform
@@ -273,13 +75,19 @@ resolve_pass() {
 
   # Also check in latest/ subdirectory (where download-pass puts it)
   local cached_pass_latest="$PASS_CACHE_DIR/latest/$pass_filename"
+  local download_script="$SCRIPT_DIR/cache-explore-download-pass"
   if [[ -f "$cached_pass_latest" && -x "$cached_pass_latest" ]]; then
-    RESOLVED_PASS="$cached_pass_latest"
-    return 0
+    local verified_cached_pass
+    if [[ -x "$download_script" ]] &&
+       verified_cached_pass=$("$download_script" "$llvm_version" 2>&1 | tail -1) &&
+       [[ -f "$verified_cached_pass" ]]; then
+      RESOLVED_PASS="$verified_cached_pass"
+      return 0
+    fi
+    echo "Cached downloaded pass failed verification: $cached_pass_latest" >&2
   fi
 
   # 4. Try to download the pass
-  local download_script="$SCRIPT_DIR/cache-explore-download-pass"
   if [[ -x "$download_script" ]]; then
     echo "No local pass found. Attempting to download pre-built pass..." >&2
     local downloaded_pass
@@ -310,7 +118,7 @@ resolve_pass() {
 }
 
 main_usage() {
-  echo "Cache Explorer - Visualize CPU cache behavior"
+  echo "Hardware Explorer Preview - CPU performance modeling for source code"
   echo ""
   echo "Usage: cache-explore <command> [options]"
   echo ""
@@ -324,6 +132,7 @@ main_usage() {
   echo "  profiles          List modeled hardware profiles"
   echo "  workloads         List benchmark workload snapshots"
   echo "  calibration       Validate calibration evidence packets"
+  echo "  latency           Compare paired latency captures and enforce tail budgets"
   echo "  report            Generate HTML report from analysis"
   echo "  cc/c++            Compiler wrapper for build system integration"
   echo "  build-pass        Build the LLVM pass locally for your clang version"
@@ -351,66 +160,34 @@ if [[ $# -eq 0 ]]; then
   exit 0
 fi
 
+COMPILER_PATH=""
+# Compiler wrappers and comparisons dispatch before single-file parsing.
 case "$1" in
-  run)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-run" "$@"
+  doctor) select_toolchain || unset CACHE_EXPLORER_CC ;;
+  compare|experiment|cc|c++|make|cmake)
+    if [[ "$1" == compare || "$1" == experiment ]]; then
+      previous=""
+      for arg in "$@"; do
+        if [[ "$arg" == --help || "$arg" == -h ]]; then exec "$SCRIPT_DIR/cache-explore-$1" --help; fi
+        if [[ "$previous" == --compiler ]]; then COMPILER_PATH="$arg"; fi
+        previous="$arg"
+      done
+    fi
+    resolve_pass
+    export CACHE_EXPLORER_PASS="$RESOLVED_PASS"
     ;;
-  cmake)
+esac
+
+case "$1" in
+  run|cmake|make|compare|experiment|profiles|workloads|calibration|report|cc|c++|build-pass|cache|doctor|pin)
+    command_name="$1"
+    if [[ "$command_name" == c++ ]]; then command_name=cxx; fi
     shift
-    exec "$SCRIPT_DIR/cache-explore-cmake" "$@"
+    exec "$SCRIPT_DIR/cache-explore-$command_name" "$@"
     ;;
-  make)
+  latency)
     shift
-    exec "$SCRIPT_DIR/cache-explore-make" "$@"
-    ;;
-  compare)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-compare" "$@"
-    ;;
-  experiment)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-experiment" "$@"
-    ;;
-  profiles)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-profiles" "$@"
-    ;;
-  workloads)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-workloads" "$@"
-    ;;
-  calibration)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-calibration" "$@"
-    ;;
-  report)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-report" "$@"
-    ;;
-  cc)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-cc" "$@"
-    ;;
-  c++)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-cxx" "$@"
-    ;;
-  build-pass)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-build-pass" "$@"
-    ;;
-  cache)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-cache" "$@"
-    ;;
-  doctor)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-doctor" "$@"
-    ;;
-  pin)
-    shift
-    exec "$SCRIPT_DIR/cache-explore-pin" "$@"
+    exec node "$SCRIPT_DIR/latency.mjs" "$@"
     ;;
   --help|-h)
     main_usage
@@ -427,16 +204,16 @@ STREAM_OUTPUT=""
 INPUT_FILE=""
 DEFINES=()  # Array of -D flags
 INCLUDES=() # Array of -I flags
-SAMPLE_RATE=""
+SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
 EVENT_LIMIT=""
 PREFETCH=""
 PREFETCH_DEGREE=""
-COMPILER_PATH=""  # Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)
 MULTI_FILE=""  # Flag to enable multi-file compilation
 FAST_MODE=""  # Flag to disable 3C miss classification for speed
 CACHE_SEGMENTS=""  # Flag to enable segment caching for repeated loops
 INSTRUMENT_ONLY=()  # Array of patterns to whitelist
 EXCLUDE_PATTERNS=()  # Array of patterns to blacklist
+LAB_ARGS=()  # Keep validated scenario fields as separate argv entries, never shell text.
 
 usage() {
   echo "Usage: cache-explore [options] <source.c|.cpp|.rs>"
@@ -448,6 +225,7 @@ usage() {
   echo "  --config <name>   Cache config: intel|intel14|xeon|amd|zen3|epyc|"
   echo "                    apple|m2|m3|graviton|rpi4|embedded|educational"
   echo "  --hardware <name> Alias for --config"
+  echo "  --lab <field=value>  Hardware Lab what-if override (repeatable; detailed C/C++ only)"
   echo "  --verbose         Show each cache event"
   echo "  --keep            Keep the instrumented binary"
   echo "  --json            Output JSON format"
@@ -456,7 +234,7 @@ usage() {
   echo "  --sample <N>      Sample 1 in N events (e.g., 100 = 1% sampling)"
   echo "  --limit <N>       Stop after N events (e.g., 1000000 = 1M events max)"
   echo "  --prefetch <type> Enable prefetching: none|next|stream|stride|adaptive|intel"
-  echo "  --prefetch-degree <N>  How many lines to prefetch ahead (default: 4)"
+  echo "  --prefetch-degree <N>  How many lines to prefetch ahead (default: 2)"
   echo "  --compiler <path> Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)"
   echo "  --fast            Fast mode: ~3x speedup, skips 3C miss classification"
   echo "  --cache-segments  Cache repeated loop segments for speedup (experimental)"
@@ -488,6 +266,12 @@ CUSTOM_CONFIG_ARGS=""  # Custom cache config args to pass to cache-sim
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config|--hardware) CONFIG="$2"; shift 2 ;;
+    --lab)
+      if [[ $# -lt 2 || "$2" == --* ]]; then echo "Error: --lab expects field=value" >&2; exit 1; fi
+      if [[ "$2" == 'branch.predictor=btfnt' ]]; then
+        echo "Error: BTFNT requires a machine-target-direction trace; LLVM source capture cannot supply it" >&2; exit 1
+      fi
+      LAB_ARGS+=(--lab "$2"); shift 2 ;;
     --verbose) VERBOSE="--verbose"; shift ;;
     --keep) KEEP_BINARY="1"; shift ;;
     --json) JSON_OUTPUT="--json"; shift ;;
@@ -520,6 +304,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+source "$SCRIPT_DIR/trace-runtime.sh"
+
 # For backwards compatibility, set INPUT_FILE to first file
 INPUT_FILE="${INPUT_FILES[0]:-}"
 
@@ -533,6 +319,21 @@ if [[ ! -f "$INPUT_FILE" ]]; then
   echo "Error: File not found: $INPUT_FILE"
   exit 1
 fi
+
+# Reject invalid or unsupported scenarios before building or running user code.
+if [[ ${#LAB_ARGS[@]} -gt 0 ]]; then
+  case "$INPUT_FILE" in
+    *.c|*.cpp|*.cc|*.cxx|*.C) ;;
+    *) echo "Error: Hardware Lab capture supports C/C++ source only" >&2; exit 1 ;;
+  esac
+  if [[ -n "$STREAM_OUTPUT" ]]; then
+    echo "Error: Hardware Lab requires batch JSON, not streaming" >&2; exit 1
+  fi
+fi
+PREFETCH_ARGS=()
+if [[ -n "$PREFETCH" ]]; then PREFETCH_ARGS+=(--prefetch "$PREFETCH"); fi
+if [[ -n "$PREFETCH_DEGREE" ]]; then PREFETCH_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE"); fi
+"$CACHE_SIM" --config "$CONFIG" $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" "${PREFETCH_ARGS[@]}" --check-config
 
 # Check dependencies - resolve pass (supports local build, cached, or download)
 if ! resolve_pass; then
@@ -551,65 +352,20 @@ if [[ ! -f "$CACHE_SIM" ]]; then
   exit 1
 fi
 
-# Find clang - prefer --compiler flag, then env, then versioned (CI), then unversioned (local)
-find_clang() {
-  find_upstream_clang
-}
-
-find_clangxx() {
-  find_upstream_clangxx
-}
-
-# Find LLVM bin directory (for opt, llc, etc.)
-find_llvm_bin() {
-  # Check --compiler flag (path to LLVM bin directory)
-  if [[ -n "$COMPILER_PATH" && -d "$COMPILER_PATH" ]]; then
-    echo "$COMPILER_PATH"
-    return
-  fi
-  # Try to find from the selected upstream clang location.
-  local clang_path
-  clang_path="$(find_upstream_clang 2>/dev/null || true)"
-  clang_path="$(command -v "$clang_path" 2>/dev/null || echo "$clang_path")"
-  if [[ -n "$clang_path" ]]; then
-    dirname "$clang_path"
-    return
-  fi
-  # Check common homebrew locations
-  for dir in /opt/homebrew/opt/llvm/bin /opt/homebrew/opt/llvm@20/bin /usr/local/opt/llvm/bin; do
-    if [[ -d "$dir" && -x "$dir/opt" ]]; then
-      echo "$dir"
-      return
-    fi
-  done
-  # Check versioned paths (Ubuntu)
-  for ver in 21 20 19 18 17 16 15; do
-    if [[ -d "/usr/lib/llvm-$ver/bin" ]]; then
-      echo "/usr/lib/llvm-$ver/bin"
-      return
-    fi
-  done
-  # Fallback - assume tools are in PATH
-  echo ""
-}
-
 # Detect language from file extension
 EXT="${INPUT_FILE##*.}"
 case "$EXT" in
   c)
     LANG="c"
-    COMPILER="$(find_clang)"
-    BASENAME=$(basename "$INPUT_FILE" .c)
+    COMPILER="$CACHE_EXPLORER_CC"
     ;;
   cpp|cc|cxx|C)
     LANG="c++"
-    COMPILER="$(find_clangxx)"
-    BASENAME=$(basename "$INPUT_FILE" ."$EXT")
+    COMPILER="$CACHE_EXPLORER_CXX"
     ;;
   rs)
     LANG="rust"
     COMPILER="rustc"
-    BASENAME=$(basename "$INPUT_FILE" .rs)
     ;;
   zig)
     # Delegate to cache-explore-zig wrapper with reconstructed args
@@ -628,7 +384,19 @@ case "$EXT" in
     ;;
 esac
 
-BINARY="/tmp/cache-explore-$$-$BASENAME"
+umask 077
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cache-explore.XXXXXX")
+BINARY="$RUN_DIR/program"
+cleanup_run() {
+  rm -f "$RUN_DIR"/cache-explore-* "$RUN_DIR/diagnostics"
+  if [[ -n "$KEEP_BINARY" && -x "$BINARY" ]]; then
+    echo "Instrumented binary: $BINARY" >&2
+  else
+    rm -f "$BINARY"
+    rmdir "$RUN_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup_run EXIT
 
 enrich_json_output() {
   local defines_list=""
@@ -665,7 +433,7 @@ enrich_json_output() {
 }
 
 if [[ -z "$JSON_OUTPUT" ]]; then
-  echo "=== Cache Explorer ===" >&2
+  echo "=== Hardware Explorer Preview ===" >&2
   echo "Input: $INPUT_FILE" >&2
   echo "Language: $LANG" >&2
   echo "Config: $CONFIG" >&2
@@ -732,16 +500,10 @@ if [[ "$LANG" == "rust" ]]; then
   fi
 
   # Find LLVM tools directory
-  LLVM_BIN="$(find_llvm_bin)"
-  if [[ -z "$LLVM_BIN" ]]; then
-    OPT_CMD="opt"
-    LLC_CMD="llc"
-    CLANG_CMD="clang"
-  else
-    OPT_CMD="$LLVM_BIN/opt"
-    LLC_CMD="$LLVM_BIN/llc"
-    CLANG_CMD="$LLVM_BIN/clang"
-  fi
+  LLVM_BIN="${CACHE_EXPLORER_CC%/*}"
+  OPT_CMD="$LLVM_BIN/opt"
+  LLC_CMD="$LLVM_BIN/llc"
+  CLANG_CMD="$CACHE_EXPLORER_CC"
 
   # Verify LLVM tools exist
   if ! command -v "$OPT_CMD" &>/dev/null && [[ ! -x "$OPT_CMD" ]]; then
@@ -759,37 +521,37 @@ if [[ "$LANG" == "rust" ]]; then
     # We apply our pass with system opt (not rustc's bundled LLVM — avoids ABI mismatch).
     # @main is renamed to @__ce_user_main to avoid symbol conflict with the stub.
     # rustc compiles the stub + links our .o, handling all sysroot/std paths automatically.
-    RUST_IR="/tmp/cache-explore-rust-$$.ll"
-    RUST_INSTRUMENTED="/tmp/cache-explore-rust-instrumented-$$.ll"
-    RUST_RENAMED="/tmp/cache-explore-rust-renamed-$$.ll"
-    RUST_OBJ="/tmp/cache-explore-rust-$$.o"
-    RUST_STUB="/tmp/cache-explore-rust-stub-$$.rs"
+    RUST_IR="$RUN_DIR/cache-explore-rust-$$.ll"
+    RUST_INSTRUMENTED="$RUN_DIR/cache-explore-rust-instrumented-$$.ll"
+    RUST_RENAMED="$RUN_DIR/cache-explore-rust-renamed-$$.ll"
+    RUST_OBJ="$RUN_DIR/cache-explore-rust-$$.o"
+    RUST_STUB="$RUN_DIR/cache-explore-rust-stub-$$.rs"
 
     # Step 1: Compile Rust to LLVM IR
     if ! rustc --edition 2021 -C opt-level=0 -C panic=abort -g --emit=llvm-ir \
-      -o "$RUST_IR" "$INPUT_FILE" 2>/tmp/cache-explore-compile-err-$$; then
+      -o "$RUST_IR" "$INPUT_FILE" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"Rust compilation failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "Rust compilation to IR failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR"
       exit 1
     fi
 
     # Step 2: Run LLVM pass on the IR (with environment variables)
     if ! env $PASS_ENV "$OPT_CMD" -load-pass-plugin="$PASS" -passes="cache-explorer-module" \
-      -S "$RUST_IR" -o "$RUST_INSTRUMENTED" 2>/tmp/cache-explore-compile-err-$$; then
+      -S "$RUST_IR" -o "$RUST_INSTRUMENTED" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"LLVM pass failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "LLVM instrumentation pass failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR" "$RUST_INSTRUMENTED"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED"
       exit 1
     fi
 
@@ -797,15 +559,15 @@ if [[ "$LANG" == "rust" ]]; then
     sed 's/@main(/@__ce_user_main(/g' "$RUST_INSTRUMENTED" > "$RUST_RENAMED"
 
     # Step 4: Compile instrumented IR to object file
-    if ! "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_RENAMED" 2>/tmp/cache-explore-compile-err-$$; then
+    if ! "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_RENAMED" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"LLVM compilation failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "LLVM IR to object compilation failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ"
       exit 1
     fi
 
@@ -822,158 +584,128 @@ STUB_EOF
     if ! rustc --edition 2021 -C panic=abort "$RUST_STUB" \
       -C link-arg="$RUST_OBJ" \
       -C link-arg="$RUNTIME" \
-      -o "$BINARY" 2>/tmp/cache-explore-compile-err-$$; then
+      -o "$BINARY" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"Linking failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "Linking failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ" "$RUST_STUB"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ" "$RUST_STUB"
       exit 1
     fi
 
     # Cleanup intermediate files
-    rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ" "$RUST_STUB" /tmp/cache-explore-compile-err-$$
+    rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ" "$RUST_STUB" "$RUN_DIR/diagnostics"
 
   else
     # === NO_STD RUST: Direct compilation pipeline ===
-    RUST_IR="/tmp/cache-explore-rust-$$.ll"
-    RUST_INSTRUMENTED="/tmp/cache-explore-rust-instrumented-$$.ll"
-    RUST_OBJ="/tmp/cache-explore-rust-$$.o"
+    RUST_IR="$RUN_DIR/cache-explore-rust-$$.ll"
+    RUST_INSTRUMENTED="$RUN_DIR/cache-explore-rust-instrumented-$$.ll"
+    RUST_OBJ="$RUN_DIR/cache-explore-rust-$$.o"
 
     # Step 1: Compile Rust to LLVM IR
     if ! rustc --edition 2021 -C opt-level=1 -C panic=abort \
       -C debug-assertions=no -C overflow-checks=no -g --emit=llvm-ir \
-      -o "$RUST_IR" "$INPUT_FILE" 2>/tmp/cache-explore-compile-err-$$; then
+      -o "$RUST_IR" "$INPUT_FILE" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"Rust compilation failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "Rust compilation to IR failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR"
       exit 1
     fi
 
     # Step 2: Run LLVM pass on the IR (with environment variables)
     if ! env $PASS_ENV "$OPT_CMD" -load-pass-plugin="$PASS" -passes="cache-explorer-module" \
-      -S "$RUST_IR" -o "$RUST_INSTRUMENTED" 2>/tmp/cache-explore-compile-err-$$; then
+      -S "$RUST_IR" -o "$RUST_INSTRUMENTED" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"LLVM pass failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "LLVM instrumentation pass failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR" "$RUST_INSTRUMENTED"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED"
       exit 1
     fi
 
     # Step 3: Compile instrumented IR to object file
-    if ! "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_INSTRUMENTED" 2>/tmp/cache-explore-compile-err-$$; then
+    if ! "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_INSTRUMENTED" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"LLVM compilation failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "LLVM IR to object compilation failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ"
       exit 1
     fi
 
     # Step 4: Link with runtime library
     if ! "$CLANG_CMD" "$RUST_OBJ" "$RUNTIME" -lpthread -ldl -lm \
-      -o "$BINARY" 2>/tmp/cache-explore-compile-err-$$; then
+      -o "$BINARY" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
         echo "{\"error\": \"Linking failed\", \"details\": \"$ESCAPED\"}"
       else
         echo "Linking failed:" >&2
-        cat /tmp/cache-explore-compile-err-$$ >&2
+        cat "$RUN_DIR/diagnostics" >&2
       fi
-      rm -f /tmp/cache-explore-compile-err-$$ "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ"
+      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ"
       exit 1
     fi
 
     # Cleanup intermediate files
-    rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ" /tmp/cache-explore-compile-err-$$
+    rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ" "$RUN_DIR/diagnostics"
   fi  # End of std/no_std conditional
 
-elif ! env $PASS_ENV $COMPILER $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
+elif ! env $PASS_ENV "$COMPILER" $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
   -I"$RUNTIME_INC" \
   "${INCLUDES[@]}" \
   "${DEFINES[@]}" \
   "${SOURCE_FILES[@]}" \
   "$RUNTIME" \
-  -o "$BINARY" 2>/tmp/cache-explore-compile-err-$$; then
+  -o "$BINARY" 2>"$RUN_DIR/diagnostics"; then
   if [[ -n "$JSON_OUTPUT" ]]; then
     # Properly escape JSON: preserve newlines as \n, escape quotes
-    ESCAPED=$(cat /tmp/cache-explore-compile-err-$$ | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
+    ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
     echo "{\"error\": \"Compilation failed\", \"details\": \"$ESCAPED\"}"
   else
     echo "Compilation failed:" >&2
-    cat /tmp/cache-explore-compile-err-$$ >&2
+    cat "$RUN_DIR/diagnostics" >&2
   fi
-  rm -f /tmp/cache-explore-compile-err-$$
+  rm -f "$RUN_DIR/diagnostics"
   exit 1
 fi
-rm -f /tmp/cache-explore-compile-err-$$
+rm -f "$RUN_DIR/diagnostics"
 
 # Always emit stage markers to stderr (server parses these for progress)
 echo "[2/2] Simulating cache behavior..." >&2
 
-# Build environment for runtime options
-RUN_ENV=""
-if [[ -n "$SAMPLE_RATE" ]]; then
-  RUN_ENV="CACHE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE $RUN_ENV"
-fi
-if [[ -n "$EVENT_LIMIT" ]]; then
-  RUN_ENV="CACHE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT $RUN_ENV"
-fi
-
-# Build prefetch flags for cache-sim
-PREFETCH_ARG=""
-if [[ -n "$PREFETCH" ]]; then
-  PREFETCH_ARG="--prefetch $PREFETCH"
-  # Default to aggressive prefetching (4 lines) to match Intel hardware
-  if [[ -n "$PREFETCH_DEGREE" ]]; then
-    PREFETCH_ARG="$PREFETCH_ARG --prefetch-degree $PREFETCH_DEGREE"
-  else
-    PREFETCH_ARG="$PREFETCH_ARG --prefetch-degree 4"
-  fi
-fi
-
-# Streaming mode: pipe directly for real-time output
+TRACE_END_ARG="--expect-trace-end"
+set +e
 if [[ -n "$STREAM_OUTPUT" ]]; then
-  if [[ -n "$RUN_ENV" ]]; then
-    env $RUN_ENV "$BINARY" 2>&1 | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT $PREFETCH_ARG $FAST_MODE $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
-  else
-    "$BINARY" 2>&1 | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT $PREFETCH_ARG $FAST_MODE $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
-  fi
-  EXIT_CODE=${PIPESTATUS[0]}
+  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
+  PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  if [[ -n "$RUN_ENV" ]]; then
-    env $RUN_ENV "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT $PREFETCH_ARG $FAST_MODE $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS | enrich_json_output
-  else
-    "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT $PREFETCH_ARG $FAST_MODE $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS | enrich_json_output
-  fi
-  EXIT_CODE=${PIPESTATUS[0]}
+  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
+  PIPE_CODES=("${PIPESTATUS[@]}")
 else
-  # Pipe binary stdout directly to cache-sim (avoids storing trace in memory)
-  # Binary stderr passes through to our stderr (server reads progress from it)
-  if [[ -n "$RUN_ENV" ]]; then
-    env $RUN_ENV "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT $PREFETCH_ARG $FAST_MODE $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
-  else
-    "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT $PREFETCH_ARG $FAST_MODE $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
-  fi
-  EXIT_CODE=${PIPESTATUS[0]}
+  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
+  PIPE_CODES=("${PIPESTATUS[@]}")
 fi
+set -e
+# PIPE_CODES[0] is the analyzed program's own exit status (e.g. `return sum;`),
+# which is not an analysis failure. Only simulator/enrichment failures are.
+EXIT_CODE=0
+for pipeline_code in "${PIPE_CODES[@]:1}"; do
+  if [[ "$pipeline_code" -ne 0 ]]; then EXIT_CODE="$pipeline_code"; fi
+done
 
-# Cleanup
-if [[ -z "$KEEP_BINARY" ]]; then
-  rm -f "$BINARY"
-fi
+exit "$EXIT_CODE"

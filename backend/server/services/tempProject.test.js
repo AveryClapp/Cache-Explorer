@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm } from 'fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, stat, utimes } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, join, sep } from 'path';
 
@@ -26,6 +26,10 @@ test('createTempProject writes sanitized multi-file projects under the temp root
     ], 'c', { tempRoot });
 
     assert.ok(project.tempDir.startsWith(`${tempRoot}${sep}`));
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(project.tempDir)).mode & 0o077, 0);
+      assert.equal((await stat(project.mainFile)).mode & 0o077, 0);
+    }
     assert.equal(basename(project.mainFile), 'main.c');
     assert.equal(await readFile(join(project.tempDir, 'helper.h'), 'utf8'), '#define VALUE 42\n');
 
@@ -43,8 +47,11 @@ test('cleanupOrphanedTempDirs removes only old cache explorer directories', asyn
     const freshProject = await createTempProject('int main(){return 0;}', 'c', { tempRoot });
     const unrelatedDir = join(tempRoot, 'not-cache-explorer');
     await mkdir(unrelatedDir);
+    const oldTimestamp = new Date(0);
+    await utimes(oldProject.tempDir, oldTimestamp, oldTimestamp);
+    await utimes(freshProject.tempDir, oldTimestamp, oldTimestamp);
 
-    const removed = await cleanupOrphanedTempDirs({ tempRoot, maxAgeMs: -1 });
+    const removed = await cleanupOrphanedTempDirs({ tempRoot, maxAgeMs: 1 });
     assert.equal(removed, 2);
     await assert.rejects(access(oldProject.tempDir));
     await assert.rejects(access(freshProject.tempDir));

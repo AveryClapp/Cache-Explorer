@@ -1,3 +1,7 @@
+import { useEffect, useRef } from 'react'
+import { ComparisonProfiles } from './ComparisonProfiles'
+import { ExportMenu } from './ExportMenu'
+import { coverageIssue } from '../utils/resultQuality'
 import { formatPercent } from '../utils/formatting'
 import { formatTrustLabel, provenanceClass } from '../utils/provenance'
 import type { CacheResult } from '../types'
@@ -8,13 +12,17 @@ interface BatchResult {
 }
 
 interface BatchResultsModalProps {
+  source: string
+  settings: string
+  onEditSource: () => void
   results: BatchResult[]
   error?: string | null
   running: boolean
-  total: number
+  profiles: string[]
+  onToggleProfile: (id: string) => void
+  onRun: () => void
   onExportCSV?: () => void
   onExportJSON?: () => void
-  onClose: () => void
 }
 
 function formatHardwareName(config: string, result: CacheResult) {
@@ -26,7 +34,7 @@ function formatBottleneck(result: CacheResult) {
 }
 
 function formatCycles(result: CacheResult) {
-  const cycles = result.summary?.estimatedCycles ?? result.timing?.totalCycles
+  const cycles = result.summary?.estimatedCycles
   return cycles ? cycles.toLocaleString() : '-'
 }
 
@@ -42,50 +50,50 @@ function bottleneckClass(result: CacheResult) {
   return `bottleneck-chip ${bottleneck}`
 }
 
-export function BatchResultsModal({ results, error, running, total, onExportCSV, onExportJSON, onClose }: BatchResultsModalProps) {
-  const showEmptyState = !running && results.length === 0
+export function BatchResultsModal({ source, settings, onEditSource, results, error, running, profiles, onToggleProfile, onRun, onExportCSV, onExportJSON }: BatchResultsModalProps) {
+  const total = profiles.length
+  const heading = useRef<HTMLHeadingElement>(null)
+  const wasRunning = useRef(running)
+  useEffect(() => {
+    if (wasRunning.current && !running) heading.current?.focus()
+    wasRunning.current = running
+  }, [running])
 
   return (
-    <div className="batch-modal-overlay" onClick={() => !running && onClose()}>
+    <section className="batch-modal-overlay product-surface-overlay" aria-labelledby="hardware-comparison-title">
       <div
-        className="batch-modal"
-        onClick={e => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
+        className="batch-modal product-surface-panel"
+        role="region"
         aria-labelledby="hardware-comparison-title"
       >
         <div className="batch-modal-header">
-          <span className="batch-modal-title" id="hardware-comparison-title">Hardware Comparison</span>
+          <div className="product-surface-title">
+            <h1 className="batch-modal-title" id="hardware-comparison-title">Compare across CPUs</h1>
+            <p className="comparison-source"><code>{source}</code> · {settings}{' '}
+              <button className="source-jump" onClick={onEditSource}>Edit in Analyze</button>
+            </p>
+          </div>
           <div className="batch-modal-header-actions">
-            {onExportCSV && (
-              <button className="btn" onClick={onExportCSV} disabled={results.length === 0}>
-                Export CSV
-              </button>
-            )}
-            {onExportJSON && (
-              <button className="btn" onClick={onExportJSON} disabled={results.length === 0}>
-                Export JSON
-              </button>
-            )}
-            <button className="batch-modal-close" onClick={onClose} aria-label="Close hardware comparison">×</button>
+            <button className="btn-primary" onClick={onRun} disabled={running}>
+              {running ? 'Comparing...' : results.length > 0 ? 'Run again' : 'Run comparison'}
+            </button>
+            {results.length > 0 && !running && <ExportMenu onExportCSV={onExportCSV} onExportJSON={onExportJSON} />}
           </div>
         </div>
         <div className="batch-modal-content">
+          <ComparisonProfiles key={String(running)} selected={profiles} onToggle={onToggleProfile} running={running} />
           {running && results.length < total && (
-            <div className="batch-loading">
+            <div className="batch-loading" role="status">
               <span className="loading-spinner" />
               Analyzing... ({results.length}/{total} complete)
             </div>
           )}
-          {showEmptyState && (
-            <div className={`batch-empty-state${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>
-              <div className="batch-empty-title">No hardware results</div>
-              <div className="batch-empty-desc">
-                {error || 'No comparison results were produced for this run set.'}
-              </div>
-              <div className="batch-empty-meta">{total} profiles requested</div>
-            </div>
+          {!running && (error || results.length > 0) && (
+            <h2 ref={heading} tabIndex={-1} className="comparison-heading">
+              {results.length ? 'Comparison results' : 'No hardware results'}
+            </h2>
           )}
+          {error && <p role="alert">{error}</p>}
           {results.length > 0 && (
             <table className="batch-results-table">
               <thead>
@@ -93,30 +101,31 @@ export function BatchResultsModal({ results, error, running, total, onExportCSV,
                   <th>Hardware</th>
                   <th>Trust</th>
                   <th>Bottleneck</th>
-                  <th>Cycles</th>
-                  <th>L1D Hit</th>
-                  <th>Top Source</th>
+                  <th>Estimated cycles</th>
+                  <th>L1D hit</th>
+                  <th>Top source</th>
                   <th>Events</th>
                 </tr>
               </thead>
               <tbody>
                 {results.map(({ config, result: r }) => {
+                  const issue = coverageIssue(r)
                   const l1 = r.levels.l1d || r.levels.l1
                   return (
                     <tr key={config}>
-                      <td className="config-name">{formatHardwareName(config, r)}</td>
-                      <td>
-                        <span className={`provenance-inline ${provenanceClass(r.provenance)}`}>
-                          {formatTrustLabel(r.provenance)}
+                      <td data-label="Hardware" className="config-name">{formatHardwareName(config, r)}</td>
+                      <td data-label="Trust">
+                        <span className={`provenance-inline ${issue ? 'directional' : provenanceClass(r.provenance)}`}>
+                          {issue || formatTrustLabel(r.provenance)}
                         </span>
                       </td>
-                      <td><span className={bottleneckClass(r)}>{formatBottleneck(r)}</span></td>
-                      <td>{formatCycles(r)}</td>
-                      <td className={l1 && l1.hitRate > 0.9 ? 'good' : 'warning'}>{l1 ? formatPercent(l1.hitRate) : '-'}</td>
-                      <td className="source-cell" title={r.summary?.topSource ? `${r.summary.topSource.file}:${r.summary.topSource.line}` : undefined}>
+                      <td data-label="Bottleneck"><span className={bottleneckClass(r)}>{formatBottleneck(r)}</span></td>
+                      <td data-label="Estimated cycles">{formatCycles(r)}</td>
+                      <td data-label="L1D hit" className={l1 && l1.hitRate > 0.9 ? 'good' : 'warning'}>{l1 ? formatPercent(l1.hitRate) : '-'}</td>
+                      <td data-label="Top source" className="source-cell" title={r.summary?.topSource ? `${r.summary.topSource.file}:${r.summary.topSource.line}` : undefined}>
                         {formatTopSource(r)}
                       </td>
-                      <td>{r.events.toLocaleString()}</td>
+                      <td data-label="Events">{r.events.toLocaleString()}</td>
                     </tr>
                   )
                 })}
@@ -125,6 +134,6 @@ export function BatchResultsModal({ results, error, running, total, onExportCSV,
           )}
         </div>
       </div>
-    </div>
+    </section>
   )
 }

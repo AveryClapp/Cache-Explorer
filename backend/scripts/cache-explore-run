@@ -9,7 +9,7 @@ usage() {
   echo "Usage: cache-explore run [options] <binary> [args...]"
   echo ""
   echo "Run an instrumented binary and analyze its cache behavior."
-  echo "The binary must be compiled with Cache Explorer instrumentation."
+  echo "The binary must be compiled with Hardware Explorer instrumentation."
   echo ""
   echo "Options:"
   echo "  --config <name>   Cache config (default: intel)"
@@ -29,8 +29,8 @@ usage() {
 CONFIG="intel"
 VERBOSE=""
 JSON_OUTPUT=""
-SAMPLE_RATE=""
-EVENT_LIMIT=""
+SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
+EVENT_LIMIT="${HARDWARE_EXPLORER_MAX_EVENTS:-${CACHE_EXPLORER_MAX_EVENTS:-}}"
 PREFETCH=""
 BINARY=""
 BINARY_ARGS=()
@@ -76,38 +76,18 @@ if [[ ! -x "$BINARY" ]]; then
   exit 1
 fi
 
-# Build environment for runtime options
-RUN_ENV=""
-if [[ -n "$SAMPLE_RATE" ]]; then
-  RUN_ENV="CACHE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE"
-fi
-if [[ -n "$EVENT_LIMIT" ]]; then
-  RUN_ENV="$RUN_ENV CACHE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT"
-fi
-
-# Build cache-sim args
-SIM_ARGS="--config $CONFIG"
-if [[ -n "$VERBOSE" ]]; then
-  SIM_ARGS="$SIM_ARGS --verbose"
-fi
-if [[ -n "$JSON_OUTPUT" ]]; then
-  SIM_ARGS="$SIM_ARGS --json"
-fi
-if [[ -n "$PREFETCH" ]]; then
-  SIM_ARGS="$SIM_ARGS --prefetch $PREFETCH"
-fi
+source "$(dirname "$0")/trace-runtime.sh"
+SIM_ARGS=(--config "$CONFIG" --expect-trace-end)
+[[ -n "$VERBOSE" ]] && SIM_ARGS+=(--verbose)
+[[ -n "$JSON_OUTPUT" ]] && SIM_ARGS+=(--json)
+[[ -n "$PREFETCH" ]] && SIM_ARGS+=(--prefetch "$PREFETCH")
 
 if [[ -z "$JSON_OUTPUT" ]]; then
-  echo "=== Cache Explorer ===" >&2
+  echo "=== Hardware Explorer Preview ===" >&2
   echo "Binary: $BINARY" >&2
   echo "Config: $CONFIG" >&2
   echo "" >&2
   echo "Running and analyzing..." >&2
 fi
 
-# Run binary and pipe to cache-sim
-if [[ -n "$RUN_ENV" ]]; then
-  env $RUN_ENV "$BINARY" "${BINARY_ARGS[@]}" 2>&1 | "$CACHE_SIM" $SIM_ARGS
-else
-  "$BINARY" "${BINARY_ARGS[@]}" 2>&1 | "$CACHE_SIM" $SIM_ARGS
-fi
+run_trace "$BINARY" "${BINARY_ARGS[@]}" | "$CACHE_SIM" "${SIM_ARGS[@]}"

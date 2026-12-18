@@ -1,11 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <vector>
+#include <list>
 #include <unordered_map>
 #include <optional>
 #include <cstdint>
 #include "TraceEvent.hpp"
-#include "CacheStats.hpp"
 
 namespace cache_explorer {
 
@@ -62,22 +63,8 @@ namespace std {
 
 namespace cache_explorer {
 
-/**
- * Cache for storing simulation results of repetitive code segments
- *
- * This dramatically speeds up simulation of loops and repetitive code by:
- * 1. Detecting when the same access pattern repeats
- * 2. Checking if cache state is similar
- * 3. Replaying cached simulation results instead of re-simulating
- *
- * Example:
- *   for (int i = 0; i < 1000000; i++) {
- *       arr[i] = i;  // Same pattern 1M times
- *   }
- *
- * Simulate iteration 1-3, cache result, replay for iterations 4-1M
- * → 333,333x speedup!
- */
+// Approximate replay for repeated access patterns. Prior segments are a
+// proxy for cache state, so this mode cannot support timing comparisons.
 class SegmentCache {
 public:
     /**
@@ -87,42 +74,73 @@ public:
      */
     explicit SegmentCache(size_t segment_size = 20, size_t max_cache_entries = 10000);
 
-    /**
-     * Try to find a cached result for this segment
-     * @param events Trace events starting at current position
-     * @param start_index Where in events to start
-     * @param cache_state_hash Hash of current cache state
-     * @return Cached result if found, nullopt otherwise
-     */
-    std::optional<CachedSegmentResult> lookup(
-        const std::vector<TraceEvent>& events,
-        size_t start_index,
-        uint64_t cache_state_hash) const;
+    // Accept both raw events and compact replay records without expanding a batch.
+    template<class Events>
+    std::optional<CachedSegmentResult> lookup(const Events &events, size_t start, uint64_t state) const {
+        if (start > events.size() || segment_size_ > events.size() - start) return std::nullopt;
+        return lookup({hash_pattern(events, start, segment_size_), state});
+    }
 
-    /**
-     * Store a simulation result for future reuse
-     * @param events The segment that was simulated
-     * @param start_index Start position in events
-     * @param cache_state_hash Cache state before simulation
-     * @param result Simulation results to cache
-     */
-    void store(
-        const std::vector<TraceEvent>& events,
-        size_t start_index,
-        uint64_t cache_state_hash,
-        const CachedSegmentResult& result);
+    template<class Events>
+    void store(const Events &events, size_t start, uint64_t state, const CachedSegmentResult &result) {
+        if (max_cache_entries_ && start <= events.size() && segment_size_ <= events.size() - start)
+            store({hash_pattern(events, start, segment_size_), state}, result);
+    }
 
-    /**
-     * Compute hash of an access pattern (addresses + operation types)
-     * @param events Trace events
-     * @param start Start index
-     * @param length How many events to hash
-     * @return Hash value
-     */
+    template<class Events>
     static uint64_t hash_pattern(
-        const std::vector<TraceEvent>& events,
+        const Events& events,
         size_t start,
-        size_t length);
+        size_t length) {
+
+        // FNV-1a hash algorithm (fast, good distribution)
+        const uint64_t FNV_OFFSET_BASIS = 14695981039346656037ULL;
+        const uint64_t FNV_PRIME = 1099511628211ULL;
+
+        uint64_t hash = FNV_OFFSET_BASIS;
+
+        if (start >= events.size()) return hash;
+        size_t end = start + std::min(length, events.size() - start);
+        for (size_t i = start; i < end; i++) {
+            const auto& event = events[i];
+
+            // Hash event type flags
+            uint64_t type_bits = 0;
+            if (event.is_write) type_bits |= 1;
+            if (event.is_icache) type_bits |= 2;
+            if (event.is_vector) type_bits |= 4;
+            if (event.is_atomic) type_bits |= 8;
+            if (event.is_prefetch) type_bits |= 16;
+            if (event.is_branch) type_bits |= 32;
+            if (event.is_memcpy) type_bits |= 64;
+            if (event.is_memmove) type_bits |= 128;
+            if (event.is_memset) type_bits |= 256;
+            if (event.is_rmw) type_bits |= 512;
+            if (event.is_cmpxchg) type_bits |= 1024;
+            if (event.is_prefetch) type_bits |= uint64_t(event.prefetch_hint) << 11;
+            if (event.is_memcpy || event.is_memmove) {
+                hash ^= event.src_address;
+                hash *= FNV_PRIME;
+            }
+            hash ^= type_bits;
+            hash *= FNV_PRIME;
+
+            // Hash address (most important for pattern matching)
+            hash ^= event.address;
+            hash *= FNV_PRIME;
+
+            // Hash size
+            hash ^= event.size;
+            hash *= FNV_PRIME;
+
+            // Hash thread ID (multi-threading affects pattern)
+            hash ^= event.thread_id;
+            hash *= FNV_PRIME;
+
+            // Source labels are independent of the simulated memory access.
+        }
+        return hash;
+    }
 
     // Statistics
     uint64_t get_hits() const { return cache_hits_; }
@@ -133,26 +151,36 @@ public:
     }
     size_t get_cache_size() const { return cache_.size(); }
 
-    void clear() { cache_.clear(); cache_hits_ = 0; cache_misses_ = 0; }
+    void clear() {
+        cache_.clear();
+        recency_.clear();
+        cache_hits_ = cache_misses_ = 0;
+    }
+
+    SegmentCache(const SegmentCache &other);
+    SegmentCache(SegmentCache &&) = default;
+    SegmentCache &operator=(SegmentCache &&) = default;
+    SegmentCache &operator=(const SegmentCache &other) {
+        return *this = SegmentCache(other);
+    }
 
 private:
+    std::optional<CachedSegmentResult> lookup(SegmentCacheKey key) const;
+    void store(SegmentCacheKey key, const CachedSegmentResult &result);
     size_t segment_size_;           // Number of events per segment
     size_t max_cache_entries_;      // Max cached segments
 
     mutable uint64_t cache_hits_ = 0;
     mutable uint64_t cache_misses_ = 0;
 
-    std::unordered_map<SegmentCacheKey, CachedSegmentResult> cache_;
-
-    // LRU tracking
-    struct CacheEntry {
-        SegmentCacheKey key;
-        uint64_t last_used_time;
+    // The list owns the keys in most-recent-first order. A hit moves the
+    // existing node without allocating or invalidating its iterator.
+    struct Entry {
+        CachedSegmentResult result;
+        std::list<SegmentCacheKey>::iterator position;
     };
-    std::vector<CacheEntry> lru_list_;
-    uint64_t current_time_ = 0;
-
-    void evict_lru_if_needed();
+    mutable std::list<SegmentCacheKey> recency_;
+    mutable std::unordered_map<SegmentCacheKey, Entry> cache_;
 };
 
 } // namespace cache_explorer

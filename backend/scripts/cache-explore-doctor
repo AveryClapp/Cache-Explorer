@@ -5,33 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$(dirname "$SCRIPT_DIR")"
 PROJECT_ROOT="$(dirname "$BACKEND_DIR")"
 
-select_latest_existing() {
-  local selected=""
-
-  for candidate in "$@"; do
-    if [[ -f "$candidate" ]]; then
-      if [[ -z "$selected" || "$candidate" -nt "$selected" ]]; then
-        selected="$candidate"
-      fi
-    fi
-  done
-
-  if [[ -n "$selected" ]]; then
-    echo "$selected"
-  else
-    echo "$1"
-  fi
-}
-
-PASS=$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/llvm-pass/CacheProfiler.so" \
-  "$BACKEND_DIR/llvm-pass/build/CacheProfiler.so")
-RUNTIME=$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/runtime/libcache-explorer-rt.a" \
-  "$BACKEND_DIR/runtime/build/libcache-explorer-rt.a")
-CACHE_SIM=$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/cache-simulator/cache-sim" \
-  "$BACKEND_DIR/cache-simulator/build/cache-sim")
+# Direct invocations use the same build layout and compiler as analysis.
+if [[ -z "$CACHE_EXPLORER_PASS" || -z "$CACHE_EXPLORER_RUNTIME" || -z "$CACHE_EXPLORER_SIM" ]]; then
+  exec "$SCRIPT_DIR/cache-explore" doctor "$@"
+fi
+PASS="$CACHE_EXPLORER_PASS"
+RUNTIME="$CACHE_EXPLORER_RUNTIME"
+CACHE_SIM="$CACHE_EXPLORER_SIM"
 
 FAILURES=0
 WARNINGS=0
@@ -64,50 +44,11 @@ check_file() {
   fi
 }
 
-compiler_cmd() {
-  if [[ -n "${CACHE_EXPLORER_CC:-}" ]]; then
-    printf '%s\n' "$CACHE_EXPLORER_CC"
-    return
-  fi
-
-  if has_cmd clang && ! clang --version 2>/dev/null | head -1 | grep -qi apple; then
-    command -v clang
-    return
-  fi
-
-  for version in 21 20 19 18 17; do
-    if has_cmd "clang-$version"; then
-      command -v "clang-$version"
-      return
-    fi
-  done
-
-  if has_cmd llvm-config; then
-    local llvm_clang
-    llvm_clang="$(llvm-config --bindir 2>/dev/null)/clang"
-    if [[ -x "$llvm_clang" ]]; then
-      printf '%s\n' "$llvm_clang"
-      return
-    fi
-  fi
-
-  if has_cmd brew; then
-    local formula prefix
-    for formula in llvm llvm@21 llvm@20 llvm@19 llvm@18 llvm@17; do
-      prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
-      if [[ -x "$prefix/bin/clang" ]]; then
-        printf '%s\n' "$prefix/bin/clang"
-        return
-      fi
-    done
-  fi
-}
-
-echo "Cache Explorer Doctor"
-echo "====================="
+echo "Hardware Explorer Preview Doctor"
+echo "================================"
 echo ""
 
-CLANG_CMD="$(compiler_cmd)"
+CLANG_CMD="$CACHE_EXPLORER_CC"
 if [[ -z "$CLANG_CMD" ]]; then
   fail "LLVM clang not found"
 else
@@ -133,7 +74,11 @@ if [[ -n "$CLANG_CMD" && -f "$PASS" ]]; then
 fi
 
 if has_cmd node; then
-  ok "node: $(node --version)"
+  if node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit((major === 20 && minor >= 19) || major > 22 || (major === 22 && minor >= 12) ? 0 : 1)'; then
+    ok "node: $(node --version)"
+  else
+    fail "Unsupported Node.js $(node --version). Install Node.js 22.12 or newer."
+  fi
 else
   fail "node not found"
 fi

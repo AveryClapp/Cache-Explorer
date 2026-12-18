@@ -1,59 +1,41 @@
-import type { BottleneckSummary } from '../types'
-import { formatPercent } from '../utils/formatting'
+import { matchesEditorFile, sourceLineKey } from '../utils/sourcePath'
+import type { FileTab, BottleneckSummary } from '../types'
 
 interface BottleneckSummaryPanelProps {
+  files: FileTab[]
+  onJump: (id: string, line: number) => void
+  coverage: string | null
   summary: BottleneckSummary
 }
 
 function formatSubsystem(name: string) {
-  return name.replace(/-/g, ' ')
+  const text = name.replace(/-/g, ' ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-function formatLocation(file: string, line: number) {
-  const name = file.split('/').pop() || file
-  return `${name}:${line}`
-}
-
-export function BottleneckSummaryPanel({ summary }: BottleneckSummaryPanelProps) {
-  const bottleneck = formatSubsystem(summary.primaryBottleneck)
+/** The one-sentence answer: what dominates the estimated cycles, and where. */
+export function BottleneckSummaryPanel({ summary, coverage, files, onJump }: BottleneckSummaryPanelProps) {
   const topSource = summary.topSource
+  const file = topSource && files.find(f => matchesEditorFile(topSource.file, f.name, files.length))
+  const dominated = summary.primaryBottleneck !== 'balanced'
 
   return (
-    <div className={`panel bottleneck-panel ${summary.primaryBottleneck}`}>
-      <div className="panel-header">
-        <span className="panel-title">Primary Bottleneck</span>
-        <span className={`bottleneck-confidence ${summary.confidence}`}>{summary.confidence}</span>
-      </div>
-      <div className="panel-content">
-        <div className="bottleneck-summary">
-          <div>
-            <div className="bottleneck-name">{bottleneck}</div>
-            <div className="bottleneck-reason">{summary.reason}</div>
-          </div>
-          <div className="bottleneck-cycle-block">
-            <span>{summary.estimatedCycles.toLocaleString()}</span>
-            <span>cycles</span>
-          </div>
-        </div>
-        <div className="bottleneck-detail-grid">
-          <div className="bottleneck-detail-row">
-            <span>Share</span>
-            <span>{formatPercent(summary.bottleneckShare)}</span>
-          </div>
-          {topSource && (
-            <div className="bottleneck-detail-row">
-              <span>Top Source</span>
-              <span>{formatLocation(topSource.file, topSource.line)}</span>
-            </div>
-          )}
-          {topSource && (
-            <div className="bottleneck-detail-row">
-              <span>Source Cycles</span>
-              <span>{topSource.cycles.toLocaleString()}</span>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <section className={`result-lead ${summary.primaryBottleneck}`} aria-label="Primary bottleneck">
+      <p className="result-lead-text">
+        {summary.reason?.split(/(\d+(?:\.\d+)?%)/).map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part)}
+        {dominated && topSource && (
+          <> Most {summary.primaryBottleneck} stall cycles came from {file
+            ? <button className="source-jump" onClick={() => onJump(file.id, topSource.line)}>{file.name}:{topSource.line}</button>
+            : <code>{sourceLineKey(topSource.file, topSource.line)}</code>}.</>
+        )}
+      </p>
+      <p className="result-lead-meta">
+        <strong>{summary.estimatedCycles.toLocaleString()} estimated cycles</strong>
+        <span aria-hidden="true"> · </span>
+        {formatSubsystem(summary.primaryBottleneck)}
+        <span aria-hidden="true"> · </span>
+        {coverage ? `${coverage} trace` : `${summary.confidence} confidence`}
+      </p>
+    </section>
   )
 }

@@ -133,7 +133,6 @@ export function FileManager({
           <div
             key={file.id}
             className={`editor-tab ${file.id === activeFileId ? 'active' : ''} ${file.isMain ? 'main-file' : ''}`}
-            onClick={() => onFileSelect(file.id)}
             onContextMenu={(e) => handleContextMenu(e, file.id)}
             onDoubleClick={(e) => handleTabDoubleClick(e, file)}
           >
@@ -149,7 +148,8 @@ export function FileManager({
                 className="tab-rename-input"
               />
             ) : (
-              <>
+              <button type="button" className="tab-select" aria-pressed={file.id === activeFileId}
+                aria-label={`Select file ${file.name}`} onClick={() => onFileSelect(file.id)}>
                 <span
                   className="tab-icon"
                   style={{ backgroundColor: LANGUAGE_COLORS[file.language] }}
@@ -157,8 +157,8 @@ export function FileManager({
                   {file.language === 'c' ? 'C' : file.language === 'cpp' ? '++' : file.language === 'zig' ? 'Z' : file.language === 'rust' ? 'Rs' : '?'}
                 </span>
                 <span className="tab-name">{file.name}</span>
-                {file.isMain && <span className="tab-main-indicator" title="Entry point">*</span>}
-              </>
+                {files.length > 1 && file.isMain && <span className="tab-main-indicator" title="Entry point">main</span>}
+              </button>
             )}
             {files.length > 1 && (
               <button

@@ -10,23 +10,11 @@ PASS="${CACHE_EXPLORER_PASS:-$BACKEND_DIR/llvm-pass/build/CacheProfiler.so}"
 RUNTIME="${CACHE_EXPLORER_RUNTIME:-$BACKEND_DIR/runtime/build/libcache-explorer-rt.a}"
 RUNTIME_INC="$BACKEND_DIR/runtime"
 
-# Check if we're just compiling (-c) or linking
-LINKING=1
+compiler="${CACHE_EXPLORER_CC:-clang}"
+flags=("-fpass-plugin=$PASS" "-I$RUNTIME_INC" -g -Xclang -disable-O0-optnone)
 for arg in "$@"; do
-  if [[ "$arg" == "-c" ]]; then
-    LINKING=0
-    break
-  fi
+  case "$arg" in
+    -c|-S|-E|-fsyntax-only|-M|-MM) exec "$compiler" "${flags[@]}" "$@" ;;
+  esac
 done
-
-# Common flags: pass plugin + debug info + disable-O0-optnone for instrumentation at -O0
-COMMON_FLAGS="-fpass-plugin=$PASS -I$RUNTIME_INC -g -Xclang -disable-O0-optnone"
-
-# Build command
-if [[ $LINKING -eq 1 ]]; then
-  # Linking: add runtime library
-  exec clang $COMMON_FLAGS "$@" "$RUNTIME"
-else
-  # Compiling only: just add pass
-  exec clang $COMMON_FLAGS "$@"
-fi
+exec "$compiler" "${flags[@]}" "$@" "$RUNTIME"

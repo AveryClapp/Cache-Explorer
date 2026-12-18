@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { Fragment, useId, useState, useEffect } from 'react'
 import type { SelectOption } from '../types'
 
 interface StyledSelectProps {
@@ -6,6 +6,8 @@ interface StyledSelectProps {
   options: SelectOption[]
   onChange: (value: string) => void
   placeholder?: string
+  /** Accessible name; the visible toolbar labels are not linked to this widget. */
+  label?: string
 }
 
 export function StyledSelect({
@@ -13,35 +15,24 @@ export function StyledSelect({
   options,
   onChange,
   placeholder = 'Select...',
+  label,
 }: StyledSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
-  const containerRef = useRef<HTMLDivElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
+  const listId = useId()
+  const selected = options.findIndex(option => option.value === value)
+  const active = isOpen && options[highlightedIndex] ? `${listId}-${highlightedIndex}` : undefined
 
-  const selectedOption = options.find(o => o.value === value)
-  const groups = [...new Set(options.map(o => o.group).filter(Boolean))]
-  const hasGroups = groups.length > 0
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
-      const idx = options.findIndex(o => o.value === value)
-      if (idx >= 0) setHighlightedIndex(idx)
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [isOpen, value, options])
+  const open = () => {
+    setHighlightedIndex(Math.max(selected, 0))
+    setIsOpen(true)
+  }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!isOpen) {
       if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
         e.preventDefault()
-        setIsOpen(true)
+        open()
       }
       return
     }
@@ -69,78 +60,49 @@ export function StyledSelect({
   }
 
   useEffect(() => {
-    if (isOpen && listRef.current && highlightedIndex >= 0) {
-      const items = listRef.current.querySelectorAll('.styled-select-option')
-      items[highlightedIndex]?.scrollIntoView({ block: 'nearest' })
-    }
-  }, [highlightedIndex, isOpen])
-
-  const renderOptions = () => {
-    if (hasGroups) {
-      return groups.map(group => (
-        <div key={group} className="styled-select-group">
-          <div className="styled-select-group-label">{group}</div>
-          {options
-            .filter(o => o.group === group)
-            .map(option => {
-              const idx = options.indexOf(option)
-              return (
-                <div
-                  key={option.value}
-                  className={`styled-select-option ${option.value === value ? 'selected' : ''} ${idx === highlightedIndex ? 'highlighted' : ''}`}
-                  onClick={() => { onChange(option.value); setIsOpen(false) }}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
-                  role="option"
-                  aria-selected={option.value === value}
-                >
-                  {option.value === value && <span className="check-mark">✓</span>}
-                  <span className="option-content">
-                    <span className="option-label">{option.label}</span>
-                    {option.desc && <span className="option-desc">{option.desc}</span>}
-                  </span>
-                </div>
-              )
-            })}
-        </div>
-      ))
-    }
-
-    return options.map((option, idx) => (
-      <div
-        key={option.value}
-        className={`styled-select-option ${option.value === value ? 'selected' : ''} ${idx === highlightedIndex ? 'highlighted' : ''}`}
-        onClick={() => { onChange(option.value); setIsOpen(false) }}
-        onMouseEnter={() => setHighlightedIndex(idx)}
-        role="option"
-        aria-selected={option.value === value}
-      >
-        {option.value === value && <span className="check-mark">✓</span>}
-        <span className="option-content">
-          <span className="option-label">{option.label}</span>
-          {option.desc && <span className="option-desc">{option.desc}</span>}
-        </span>
-      </div>
-    ))
-  }
+    if (active) document.getElementById(active)?.scrollIntoView({ block: 'nearest' })
+  }, [active])
 
   return (
     <div
-      ref={containerRef}
+      onBlur={() => setIsOpen(false)}
+      aria-controls={isOpen ? listId : undefined}
+      aria-activedescendant={active}
       className={`styled-select ${isOpen ? 'open' : ''}`}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="combobox"
       aria-expanded={isOpen}
       aria-haspopup="listbox"
-      aria-label={placeholder}
+      aria-label={label ?? placeholder}
     >
-      <div className="styled-select-trigger" onClick={() => setIsOpen(!isOpen)}>
-        <span className="styled-select-value">{selectedOption?.label || placeholder}</span>
-        <span className="styled-select-arrow">{isOpen ? '▲' : '▼'}</span>
+      <div className="styled-select-trigger" onClick={() => isOpen ? setIsOpen(false) : open()}>
+        <span className="styled-select-value">{options[selected]?.label || placeholder}</span>
+        <span className="styled-select-arrow" aria-hidden="true">▼</span>
       </div>
       {isOpen && (
-        <div ref={listRef} className="styled-select-dropdown" role="listbox">
-          {renderOptions()}
+        <div id={listId} className="styled-select-dropdown" role="listbox" aria-label={label ?? placeholder}
+          onMouseDown={event => event.preventDefault()}>
+          {options.map((option, idx) => (
+            <Fragment key={option.value}>
+              {option.group && option.group !== options[idx - 1]?.group &&
+                <div className="styled-select-group-label" role="presentation">{option.group}</div>}
+              <div
+                id={`${listId}-${idx}`}
+                className={`styled-select-option ${idx === selected ? 'selected' : ''} ${idx === highlightedIndex ? 'highlighted' : ''}`}
+                onClick={() => { onChange(option.value); setIsOpen(false) }}
+                onMouseEnter={() => setHighlightedIndex(idx)}
+                role="option"
+                aria-selected={idx === selected}
+              >
+                {idx === selected && <span className="check-mark" aria-hidden="true">✓</span>}
+                <span className="option-content">
+                  <span className="option-label">{option.label}</span>
+                  {option.desc && <span className="option-desc">{option.desc}</span>}
+                </span>
+              </div>
+            </Fragment>
+          ))}
         </div>
       )}
     </div>

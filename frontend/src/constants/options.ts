@@ -1,4 +1,4 @@
-import type { SelectOption } from '../types'
+import type { Language, SelectOption } from '../types'
 
 export const HARDWARE_OPTIONS: SelectOption[] = [
   { value: 'educational', label: 'Educational', group: 'Learning', desc: '1KB L1, 4KB L2, 16KB L3' },
@@ -28,7 +28,7 @@ export const OPT_LEVEL_OPTIONS: SelectOption[] = [
 
 export const PREFETCH_OPTIONS: SelectOption[] = [
   { value: 'none', label: 'None', desc: 'No hardware prefetching' },
-  { value: 'next', label: 'Next Line', desc: 'Prefetch adjacent cache line on miss' },
+  { value: 'next', label: 'Next line', desc: 'Prefetch adjacent cache line on miss' },
   { value: 'stream', label: 'Stream', desc: 'Detect sequential access patterns' },
   { value: 'stride', label: 'Stride', desc: 'Detect strided access patterns' },
   { value: 'adaptive', label: 'Adaptive', desc: 'Combines stream + stride detection' },
@@ -41,9 +41,8 @@ export const LIMIT_OPTIONS: SelectOption[] = [
   { value: '100000', label: '100K' },
   { value: '500000', label: '500K' },
   { value: '1000000', label: '1M' },
-  { value: '5000000', label: '5M' },
+  { value: '2000000', label: '2M (max)' },
   { value: 'custom', label: 'Custom' },
-  { value: '0', label: 'None' },
 ]
 
 export const SAMPLE_OPTIONS: SelectOption[] = [
@@ -58,3 +57,5 @@ export const FAST_MODE_OPTIONS: SelectOption[] = [
   { value: 'false', label: 'Full (3C)', desc: 'Tracks compulsory, capacity, conflict misses' },
   { value: 'true', label: 'Fast', desc: '~3x faster, skips miss classification' },
 ]
+
+export const LANGUAGE_LABELS: Record<Language, string> = { c: 'C', cpp: 'C++', rust: 'Rust', zig: 'Zig' }

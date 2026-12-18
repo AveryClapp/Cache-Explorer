@@ -3,37 +3,15 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BACKEND_DIR="$(dirname "$SCRIPT_DIR")"
-PROJECT_ROOT="$(dirname "$BACKEND_DIR")"
-
-select_latest_existing() {
-  local selected=""
-
-  for candidate in "$@"; do
-    if [[ -f "$candidate" ]]; then
-      if [[ -z "$selected" || "$candidate" -nt "$selected" ]]; then
-        selected="$candidate"
-      fi
-    fi
-  done
-
-  if [[ -n "$selected" ]]; then
-    echo "$selected"
-  else
-    echo "$1"
-  fi
-}
-
-PASS="${CACHE_EXPLORER_PASS:-$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/llvm-pass/CacheProfiler.so" \
-  "$BACKEND_DIR/llvm-pass/build/CacheProfiler.so")}"
-RUNTIME="${CACHE_EXPLORER_RUNTIME:-$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/runtime/libcache-explorer-rt.a" \
-  "$BACKEND_DIR/runtime/build/libcache-explorer-rt.a")}"
-RUNTIME_INC="$BACKEND_DIR/runtime"
-CACHE_SIM="${CACHE_EXPLORER_SIM:-$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/cache-simulator/cache-sim" \
-  "$BACKEND_DIR/cache-simulator/build/cache-sim")}"
+# Direct invocations use the same toolchain and cached pass resolution as the launcher.
+if [[ -z "$CACHE_EXPLORER_PASS" || -z "$CACHE_EXPLORER_RUNTIME" || -z "$CACHE_EXPLORER_SIM" ]]; then
+  exec "$SCRIPT_DIR/cache-explore" compare "$@"
+fi
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PASS="$CACHE_EXPLORER_PASS"
+RUNTIME="$CACHE_EXPLORER_RUNTIME"
+RUNTIME_INC="$SCRIPT_DIR/../runtime"
+CACHE_SIM="$CACHE_EXPLORER_SIM"
 
 usage() {
   echo "Usage: cache-explore compare [options] <source.c|.cpp>"
@@ -75,7 +53,7 @@ JSON_OUTPUT=""
 OPT_LEVEL="-O0"
 DEFINES=()
 INCLUDES=()
-SAMPLE_RATE=""
+SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
 EVENT_LIMIT=""
 PREFETCH=""
 PREFETCH_DEGREE=""
@@ -106,16 +84,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$INPUT_FILE" ]]; then
-  echo "Error: No input file specified"
-  usage
-  exit 1
-fi
-
-if [[ ! -f "$INPUT_FILE" ]]; then
-  echo "Error: File not found: $INPUT_FILE"
-  exit 1
-fi
+source "$SCRIPT_DIR/trace-runtime.sh"
 
 # Detect compiler
 EXT="${INPUT_FILE##*.}"
@@ -136,8 +105,24 @@ if [[ -n "$COMPILER_PATH" ]]; then
   fi
 fi
 
-BINARY="/tmp/cache-explore-compare-$$-$BASENAME"
-RESULT_DIR=""
+# Check the whole profile set before executing any user code.
+IFS=',' read -ra CONFIG_ARRAY <<< "$CONFIGS"
+if [[ -z "$CONFIGS" || "$CONFIGS" == *, || "$CONFIGS" == *$'\n'* ]]; then
+  echo "Invalid CPU list" >&2
+  exit 2
+fi
+PREFETCH_ARGS=()
+if [[ -n "$PREFETCH" ]]; then PREFETCH_ARGS+=(--prefetch "$PREFETCH"); fi
+if [[ -n "$PREFETCH_DEGREE" ]]; then PREFETCH_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE"); fi
+seen=","
+for cfg in "${CONFIG_ARRAY[@]}"; do
+  if [[ "$seen" == *",$cfg,"* ]]; then echo "Duplicate CPU preset: $cfg" >&2; exit 2; fi
+  seen="$seen$cfg,"
+  "$CACHE_SIM" --config "$cfg" "${PREFETCH_ARGS[@]}" --check-config
+done
+umask 077
+RESULT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cache-explore-compare.XXXXXX")
+BINARY="$RESULT_DIR/program"
 
 enrich_json_output() {
   local defines_list=""
@@ -175,7 +160,7 @@ enrich_json_output() {
 
 cleanup() {
   rm -f "$BINARY"
-  rm -f /tmp/cache-explore-compare-err-$$
+  rm -f "$RESULT_DIR/diagnostics"
   if [[ -n "$RESULT_DIR" ]]; then
     rm -rf "$RESULT_DIR"
   fi
@@ -189,7 +174,7 @@ if [[ "$OPT_LEVEL" == "-O0" ]]; then
 fi
 
 if [[ -z "$JSON_OUTPUT" ]]; then
-  echo "=== Cache Explorer Compare ===" >&2
+  echo "=== Hardware Explorer Preview Comparison ===" >&2
   echo "Source: $INPUT_FILE" >&2
   echo "Configs: $CONFIGS" >&2
   echo "" >&2
@@ -202,19 +187,10 @@ if ! $COMPILER $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
   "${DEFINES[@]}" \
   "$INPUT_FILE" \
   "$RUNTIME" \
-  -o "$BINARY" 2>/tmp/cache-explore-compare-err-$$; then
+  -o "$BINARY" 2>"$RESULT_DIR/diagnostics"; then
   echo "Compilation failed:" >&2
-  cat /tmp/cache-explore-compare-err-$$ >&2
+  cat "$RESULT_DIR/diagnostics" >&2
   exit 1
-fi
-
-# Build runtime env
-RUN_ENV=""
-if [[ -n "$SAMPLE_RATE" ]]; then
-  RUN_ENV="CACHE_EXPLORER_SAMPLE_RATE=$SAMPLE_RATE"
-fi
-if [[ -n "$EVENT_LIMIT" ]]; then
-  RUN_ENV="$RUN_ENV CACHE_EXPLORER_MAX_EVENTS=$EVENT_LIMIT"
 fi
 
 # Run once to capture trace
@@ -222,25 +198,20 @@ if [[ -z "$JSON_OUTPUT" ]]; then
   echo "Running instrumented binary..." >&2
 fi
 
-if [[ -n "$RUN_ENV" ]]; then
-  TRACE=$(env $RUN_ENV "$BINARY" 2>&1) || true
-else
-  TRACE=$("$BINARY" 2>&1) || true
+# Replay the exact same trace for every CPU. Keep it in the private run
+# directory instead of materializing millions of events in a shell variable.
+TRACE_FILE="$RESULT_DIR/events.trace"
+run_trace "$BINARY" >"$TRACE_FILE" 2>/dev/null || true
+if [[ ! -s "$TRACE_FILE" ]]; then
+  echo "No runtime trace was captured" >&2
+  exit 2
 fi
 
-# Split configs
-IFS=',' read -ra CONFIG_ARRAY <<< "$CONFIGS"
-
-RESULT_DIR=$(mktemp -d /tmp/cache-explore-compare-results.XXXXXX)
+SIM_STATUS=0
 RESULT_ARGS=()
-SIM_COMMON_ARGS=(--json)
+# The LLVM runtime trace ends with a completeness trailer; report it.
+SIM_COMMON_ARGS=(--json --expect-trace-end "${PREFETCH_ARGS[@]}")
 
-if [[ -n "$PREFETCH" ]]; then
-  SIM_COMMON_ARGS+=(--prefetch "$PREFETCH")
-fi
-if [[ -n "$PREFETCH_DEGREE" ]]; then
-  SIM_COMMON_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE")
-fi
 if [[ -n "$FAST_MODE" ]]; then
   SIM_COMMON_ARGS+=(--fast)
 fi
@@ -252,201 +223,19 @@ for i in "${!CONFIG_ARRAY[@]}"; do
   cfg="${CONFIG_ARRAY[$i]}"
   result_path="$RESULT_DIR/result-$i.json"
 
-  if ! echo "$TRACE" | "$CACHE_SIM" --config "$cfg" "${SIM_COMMON_ARGS[@]}" > "$result_path" 2>/dev/null; then
+  if ! "$CACHE_SIM" --config "$cfg" "${SIM_COMMON_ARGS[@]}" < "$TRACE_FILE" > "$result_path"; then
+    SIM_STATUS=2
     printf '{"error":"failed to simulate config"}\n' > "$result_path"
   fi
 
   RESULT_ARGS+=("$cfg" "$result_path")
 done
 
+report=(python3 "$SCRIPT_DIR/comparison.py" compare "$INPUT_FILE" "$JSON_OUTPUT" "${RESULT_ARGS[@]}")
 if [[ -n "$JSON_OUTPUT" ]]; then
-  python3 - "$INPUT_FILE" "${RESULT_ARGS[@]}" <<'PY' | enrich_json_output
-import json
-import sys
-
-
-def load_result(path):
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except Exception as exc:
-        return {"error": f"failed to parse simulator output: {exc}"}
-
-
-def hit_rate(data, key):
-    levels = data.get("levels", {})
-    if key == "l1d":
-        level = levels.get("l1d") or levels.get("l1") or {}
-    else:
-        level = levels.get(key) or {}
-    value = level.get("hitRate")
-    return value if isinstance(value, (int, float)) else None
-
-
-def estimated_cycles(data, summary):
-    value = summary.get("estimatedCycles")
-    if isinstance(value, (int, float)) and value > 0:
-        return value
-    timing = data.get("timing") or {}
-    value = timing.get("totalCycles")
-    return value if isinstance(value, (int, float)) else 0
-
-
-def summarize(config, data):
-    profile = data.get("profile") or {}
-    bottleneck = data.get("summary") or {}
-    top_source = bottleneck.get("topSource")
-
-    return {
-        "config": config,
-        "profile": {
-            "id": profile.get("id", config),
-            "displayName": profile.get("displayName", config),
-            "vendor": profile.get("vendor"),
-            "architecture": profile.get("architecture"),
-            "class": profile.get("class"),
-            "modelConfidence": profile.get("modelConfidence"),
-        },
-        "primaryBottleneck": bottleneck.get("primaryBottleneck", "unknown"),
-        "estimatedCycles": estimated_cycles(data, bottleneck),
-        "confidence": bottleneck.get("confidence", "unknown"),
-        "bottleneckShare": bottleneck.get("bottleneckShare"),
-        "topSource": top_source if isinstance(top_source, dict) else None,
-        "hitRates": {
-            "l1d": hit_rate(data, "l1d"),
-            "l2": hit_rate(data, "l2"),
-            "l3": hit_rate(data, "l3"),
-        },
-        "events": data.get("events", 0),
-    }
-
-
-source = sys.argv[1]
-pairs = sys.argv[2:]
-configs = {}
-summary = []
-
-for index in range(0, len(pairs), 2):
-    config = pairs[index]
-    path = pairs[index + 1]
-    result = load_result(path)
-    configs[config] = result
-    summary.append(summarize(config, result))
-
-print(json.dumps({"source": source, "summary": summary, "configs": configs}, indent=2))
-PY
+  set -o pipefail
+  "${report[@]}" | enrich_json_output
 else
-  # Human-readable output
-  python3 - "${RESULT_ARGS[@]}" <<'PY'
-import json
-import sys
-
-
-def load_result(path):
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except Exception as exc:
-        return {"error": str(exc)}
-
-
-def hit_rate(data, key):
-    levels = data.get("levels", {})
-    if key == "l1d":
-        level = levels.get("l1d") or levels.get("l1") or {}
-    else:
-        level = levels.get(key) or {}
-    value = level.get("hitRate")
-    return value if isinstance(value, (int, float)) else None
-
-
-def percent(value):
-    return "N/A" if value is None else f"{value * 100:.1f}%"
-
-
-def integer(value):
-    return "N/A" if not isinstance(value, int) else f"{value}"
-
-
-def shorten(value, width):
-    text = str(value) if value else "-"
-    return text if len(text) <= width else text[: width - 3] + "..."
-
-
-def top_source_text(summary):
-    top_source = summary.get("topSource")
-    if not isinstance(top_source, dict):
-        return "-"
-    file_name = top_source.get("file")
-    line = top_source.get("line")
-    if not file_name or not line:
-        return "-"
-    return f"{file_name}:{line}"
-
-
-def estimated_cycles(data, summary):
-    value = summary.get("estimatedCycles")
-    if isinstance(value, (int, float)) and value > 0:
-        return value
-    timing = data.get("timing") or {}
-    value = timing.get("totalCycles")
-    return value if isinstance(value, (int, float)) else None
-
-
-pairs = sys.argv[1:]
-rows = []
-
-for index in range(0, len(pairs), 2):
-    config = pairs[index]
-    data = load_result(pairs[index + 1])
-    profile = data.get("profile") or {}
-    summary = data.get("summary") or {}
-
-    rows.append(
-        {
-            "config": config,
-            "profile": profile.get("displayName", config),
-            "bottleneck": summary.get("primaryBottleneck", "unknown"),
-            "cycles": estimated_cycles(data, summary),
-            "confidence": summary.get("confidence", "unknown"),
-            "topSource": top_source_text(summary),
-            "l1d": hit_rate(data, "l1d"),
-            "l2": hit_rate(data, "l2"),
-            "l3": hit_rate(data, "l3"),
-            "events": data.get("events"),
-        }
-    )
-
-print()
-print("=== Hardware Summary ===")
-print()
-print(f"{'Config':<13} {'Profile':<24} {'Bottleneck':<11} {'Cycles':>12} {'Conf':<7}  Top Source")
-print(f"{'-' * 13:<13} {'-' * 24:<24} {'-' * 11:<11} {'-' * 12:>12} {'-' * 7:<7}  {'-' * 40}")
-for row in rows:
-    print(
-        f"{row['config']:<13} "
-        f"{shorten(row['profile'], 24):<24} "
-        f"{row['bottleneck']:<11} "
-        f"{integer(row['cycles']):>12} "
-        f"{row['confidence']:<7}  "
-        f"{shorten(row['topSource'], 52)}"
-    )
-
-print()
-print("=== Cache Hit Rates ===")
-print()
-print(f"{'Config':<13} {'L1D Hit':>9} {'L2 Hit':>9} {'L3 Hit':>9} {'Events':>10}")
-print(f"{'-' * 13:<13} {'-' * 9:>9} {'-' * 9:>9} {'-' * 9:>9} {'-' * 10:>10}")
-for row in rows:
-    print(
-        f"{row['config']:<13} "
-        f"{percent(row['l1d']):>9} "
-        f"{percent(row['l2']):>9} "
-        f"{percent(row['l3']):>9} "
-        f"{integer(row['events']):>10}"
-    )
-PY
-
-  echo ""
-  echo "Tip: Use --json for detailed results"
+  "${report[@]}"
 fi
+exit "$SIM_STATUS"

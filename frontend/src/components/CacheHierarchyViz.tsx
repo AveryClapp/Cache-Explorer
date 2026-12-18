@@ -1,7 +1,27 @@
-import { CacheHierarchyLevel } from './CacheHierarchyDisplay'
 import { TimingDisplay } from './TimingDisplay'
-import { formatNumericDelta } from '../utils/formatting'
+import { formatPercent, formatNumericDelta } from '../utils/formatting'
 import type { CacheResult } from '../types'
+
+interface CacheHierarchyLevelProps {
+  name: string
+  hitRate: number
+}
+
+/** Single cache level bar visualization */
+function CacheHierarchyLevel({ name, hitRate }: CacheHierarchyLevelProps) {
+  const getClass = (rate: number) => rate >= 0.95 ? 'excellent' : rate >= 0.8 ? 'good' : rate >= 0.5 ? 'warning' : 'poor'
+  const levelClass = getClass(hitRate)
+
+  return (
+    <div className={`cache-level ${levelClass}`}>
+      <span className="cache-level-name">{name}</span>
+      <div className="cache-level-bar">
+        <div className="cache-level-fill" style={{ width: `${hitRate * 100}%` }} />
+      </div>
+      <span className="cache-level-value">{formatPercent(hitRate)}</span>
+    </div>
+  )
+}
 
 interface CacheHierarchyVizProps {
   result: CacheResult
@@ -21,7 +41,7 @@ export function CacheHierarchyViz({ result, baselineResult, diffMode }: CacheHie
 
   return (
     <div className="cache-hierarchy">
-      <div className="cache-hierarchy-title">Cache Hierarchy</div>
+      <div className="cache-hierarchy-title">Cache hierarchy</div>
       <div className="cache-levels">
         <CacheHierarchyLevel
           name="L1"
@@ -54,7 +74,7 @@ export function CacheHierarchyViz({ result, baselineResult, diffMode }: CacheHie
           </span>
         </div>
       </div>
-      {result.timing && (
+      {result.timing && !result.provenance?.fidelity.cacheSegments && (
         <TimingDisplay
           timing={result.timing}
           baselineTiming={baselineResult?.timing}

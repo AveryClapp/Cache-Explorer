@@ -1,0 +1,53 @@
+// Requires the production sandbox image built by docker/build-image.sh.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { runSandboxPlan } from '../../backend/server/services/sandboxPlan.js'
+import { runInSandbox } from '../../backend/server/sandbox.js'
+
+const code = `
+#include <stdio.h>
+#ifndef COUNT
+#error Missing COUNT
+#endif
+int main(void) {
+  puts("ordinary stdout");
+  puts("L 0x1000 8 noise.c:1 T1");
+  volatile int sum = 0;
+  for (int i = 0; i < COUNT; ++i) sum += i;
+  return 200;
+}`
+const decorate = (data, options) => { data.sandbox = options.sandbox }
+
+test('real containers honor variant defines and provide complete traces', async () => {
+  const report = await runSandboxPlan({ code }, ['educational', 'intel'],
+    ['small:COUNT=8', 'large:COUNT=128'], null, decorate)
+  assert.deepEqual(report.failures, [])
+  assert.equal(report.summary.length, 4)
+  for (const config of ['educational', 'intel']) {
+    const small = report.variants.small.configs[config]
+    const large = report.variants.large.configs[config]
+    assert.equal(small.traceCompleteness.endMarker, true)
+    assert.ok(!small.traceCompleteness.countMismatch)
+    assert.ok(small.events > 0 && small.events < large.events)
+    assert.ok(large.sandbox)
+  }
+})
+
+test('output budget terminates a real sandbox and skips pending profiles', async () => {
+  const report = await runSandboxPlan({ code }, ['educational', 'intel'], ['one:COUNT=8'],
+    null, decorate, options => runInSandbox({ ...options, maxOutputBytes: 128 }))
+  assert.deepEqual(report.failures.map(f => f.type), ['resource_limit', 'resource_limit'])
+  assert.deepEqual(report.summary, [])
+})
+
+test('timeouts and user cancellation terminate a running container', async () => {
+  const options = { code: 'int main(void) { for (;;) {} }', eventLimit: 50 }
+  await assert.rejects(runInSandbox({ ...options, timeout: 1500 }), err => err.timeout === true)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 1500)
+  try {
+    await assert.rejects(runInSandbox({ ...options, signal: controller.signal }), err => err.cancelled === true)
+  } finally {
+    clearTimeout(timer)
+  }
+})

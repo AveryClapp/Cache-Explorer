@@ -1,6 +1,6 @@
 # Governance
 
-Cache Explorer currently uses a maintainer-led governance model.
+Hardware Explorer (Cache Explorer) uses a maintainer-led governance model.
 
 ## Maintainers
 

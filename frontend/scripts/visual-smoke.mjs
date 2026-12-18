@@ -212,6 +212,13 @@ function mockProfile(id, displayName, modelConfidence = 'modeled') {
 function mockResult() {
   return {
     config: 'intel14',
+    falseSharing: [
+      { addr: '0x1000', accesses: 42 },
+      { cacheLineAddr: '0x1100', accessCount: 250, accesses: [
+        { threadId: 1, file: 'main.c', line: 6, count: 20, offset: 0, isWrite: true },
+        { threadId: 2, file: 'main.c', line: 9, count: 21, offset: 56, isWrite: false },
+      ] },
+    ],
     events: 100000,
     cacheConfig: {
       l1d: { sizeKB: 48, assoc: 12, lineSize: 64, sets: 64 },
@@ -224,7 +231,11 @@ function mockResult() {
       l2: mockCacheLevel(5200, 800),
       l3: mockCacheLevel(700, 100),
     },
-    hotLines: [],
+    hotLines: [
+      { file: '/tmp/cache-explorer-visual/main.c', line: 6, hits: 9000, misses: 4000, missRate: 0.308, memoryMisses: 40, stallCycles: 2000, branchMispredictions: 0 },
+      { file: '/tmp/cache-explorer-visual/main.c', line: 9, hits: 12000, misses: 900, missRate: 0.07, memoryMisses: 700, stallCycles: 30000, branchMispredictions: 12 },
+      { file: '/tmp/cache-explorer-visual/main.c', line: 12, hits: 500, misses: 0, missRate: 0, memoryMisses: 0, stallCycles: 9000, branchMispredictions: 600 },
+    ],
     summary: {
       primaryBottleneck: 'memory',
       estimatedCycles: 120000,
@@ -518,12 +529,35 @@ async function capture(outputDir, label) {
 }
 
 async function closeModal() {
-  await page.getByRole('button', { name: /^Close/ }).click()
+  await page.getByRole('navigation', { name: 'Product' }).getByRole('link', { name: 'Analyze', exact: true }).click()
 }
 
-async function openHeaderTool(name) {
-  await page.getByRole('button', { name: 'Tools', exact: true }).click()
-  await page.getByRole('menuitem', { name, exact: true }).click()
+async function openProductArea(name) {
+  const nav = page.getByRole('navigation', { name: 'Product' })
+  if (name === 'Workloads') {
+    await nav.locator('.header-more > summary').click()
+    await nav.getByRole('link', { name: 'Workloads', exact: true }).click()
+    return
+  }
+  await nav.getByRole('link', { name: name === 'Explore' ? 'CPU profiles' : 'Compare', exact: true }).click()
+  if (name === 'Experiments') {
+    await page.getByRole('navigation', { name: 'Compare' }).getByRole('link', { name: 'Code variants', exact: true }).click()
+  }
+}
+
+async function verifyLineMetricSelector() {
+  const panel = page.locator('.hotlines-panel')
+  const select = panel.getByLabel('Rank hot lines by')
+  const firstLocation = () => panel.locator('.hotspot-location').first().innerText()
+  if (await select.inputValue() !== 'stallCycles') throw new Error('Expected stall cycles at launch')
+  await select.selectOption('l1Misses')
+  if ((await firstLocation()).trim() !== 'main.c:6') throw new Error('L1 misses should rank main.c:6 first')
+  await select.selectOption('stallCycles')
+  if ((await firstLocation()).trim() !== 'main.c:9') throw new Error('Stall cycles should rank main.c:9 first')
+  await select.selectOption('branchMispredictions')
+  if ((await firstLocation()).trim() !== 'main.c:12') throw new Error('Branch mispredicts should rank main.c:12 first')
+  if (await panel.locator('.hotspot').count() !== 2) throw new Error('Lines without mispredicts should be hidden')
+  await select.selectOption('l1Misses')
 }
 
 async function runVisualFlow(url, outputDir) {
@@ -532,17 +566,20 @@ async function runVisualFlow(url, outputDir) {
   await assertVisible('.empty-state', 'launch surface')
   await capture(outputDir, 'desktop-launch')
 
-  await page.getByRole('button', { name: 'Execute', exact: true }).click()
-  await page.getByText('Evidence & Fidelity', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
+  await page.getByText('Run details', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
   await capture(outputDir, 'desktop-result')
+  await page.getByText('42 accesses', { exact: true }).waitFor({ state: 'visible' })
+  await page.getByText('Read +56', { exact: true }).waitFor({ state: 'visible' })
+  await verifyLineMetricSelector()
 
-  await openHeaderTool('Explore')
-  await page.getByText('Hardware Explorer', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+  await openProductArea('Explore')
+  await page.getByRole('heading', { name: 'CPU profiles', exact: true }).waitFor({ state: 'visible', timeout: 8000 })
   await capture(outputDir, 'hardware-explorer')
   await closeModal()
 
-  await openHeaderTool('Workloads')
-  await page.getByText('Verified Workloads', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+  await openProductArea('Workloads')
+  await page.getByText('Verified workloads', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
   await page.locator('.workload-name').filter({ hasText: 'conv2d-intel14' }).waitFor({ state: 'visible', timeout: 8000 })
   await capture(outputDir, 'workload-catalog')
   await closeModal()

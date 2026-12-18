@@ -16,5 +16,10 @@
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true
+  },
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

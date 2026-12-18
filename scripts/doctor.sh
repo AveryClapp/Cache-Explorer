@@ -10,7 +10,7 @@ usage() {
   cat <<'USAGE'
 Usage: ./scripts/doctor.sh [--strict]
 
-Checks the local Cache Explorer toolchain, build artifacts, npm dependencies,
+Checks the local Hardware Explorer toolchain, build artifacts, npm dependencies,
 and product-facing CLI entrypoints.
 
 Options:
@@ -174,7 +174,7 @@ check_npm_deps() {
   if [[ -d "$ROOT_DIR/$dir/node_modules" ]]; then
     ok "$label npm dependencies installed"
   else
-    warn "$label npm dependencies missing. ./scripts/dev.sh will install them, or run npm install in $dir"
+    warn "$label npm dependencies missing. ./scripts/dev.sh will install them, or run npm ci in $dir"
   fi
 }
 
@@ -188,14 +188,14 @@ check_cli() {
   fi
 }
 
-echo "=== Cache Explorer Doctor ==="
+echo "=== Hardware Explorer Preview Doctor ==="
 echo "Root: $ROOT_DIR"
 echo ""
 
 echo "Toolchain"
 require_command cmake "Install CMake 3.20+."
 require_command ninja "Install Ninja, or adjust scripts/build.sh to use another generator."
-require_command node "Install Node.js 18+."
+require_command node "Install Node.js 22.12 or newer."
 require_command npm "Install npm."
 optional_command curl "Used for faster dev-server health checks."
 optional_command lsof "Used to find occupied dev ports."
@@ -208,7 +208,7 @@ if LLVM_CLANG="$(find_upstream_clang)"; then
     export CACHE_EXPLORER_CXX="$LLVM_CLANG_DIR/clang++"
   fi
 else
-  fail "upstream LLVM clang missing. Apple Clang cannot load Cache Explorer LLVM passes; install LLVM 17-21."
+  fail "upstream LLVM clang missing. Apple Clang cannot load Hardware Explorer LLVM passes; install LLVM 17-21."
 fi
 
 if LLVM_CMAKE_DIR="$(find_llvm_cmake_dir)"; then

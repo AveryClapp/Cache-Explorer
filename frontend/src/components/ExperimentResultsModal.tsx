@@ -1,5 +1,8 @@
-import { formatPercent } from '../utils/formatting'
+import { ExportMenu } from './ExportMenu'
+import { assessExperiment, coverageIssue } from '../utils/resultQuality'
+import { formatPercent, formatRelativeChange } from '../utils/formatting'
 import { formatTrustLabel, provenanceClass } from '../utils/provenance'
+import { ComparisonProfiles } from './ComparisonProfiles'
 import type { ExperimentTemplate } from '../constants'
 import type { CacheResult, HardwareExperimentResult } from '../types'
 
@@ -10,15 +13,16 @@ interface ExperimentResultsModalProps {
   variantsText: string
   variantSourceLabel?: string | null
   hardwareConfigIds: string[]
+  onToggleProfile: (id: string) => void
   templates: ExperimentTemplate[]
   selectedTemplateId: string
+  templatePending: boolean
   onVariantsTextChange: (value: string) => void
   onTemplateChange: (value: string) => void
   onApplyTemplate: () => void
   onRun: () => void
   onExportCSV?: () => void
   onExportJSON?: () => void
-  onClose: () => void
 }
 
 function formatCycles(value: number | null | undefined) {
@@ -28,7 +32,7 @@ function formatCycles(value: number | null | undefined) {
 function formatDelta(value: number | null | undefined, percent: number | null | undefined) {
   if (typeof value !== 'number') return '-'
   if (value === 0) return '0'
-  const pct = typeof percent === 'number' ? ` (${(percent * 100).toFixed(1)}%)` : ''
+  const pct = typeof percent === 'number' ? ` (${formatRelativeChange(percent)})` : ''
   return `${value > 0 ? '+' : ''}${value.toLocaleString()}${pct}`
 }
 
@@ -52,30 +56,6 @@ function resultForSummaryRow(result: HardwareExperimentResult, row: HardwareExpe
   return result.variants[row.variant]?.configs[row.config]
 }
 
-function winnerRows(result: HardwareExperimentResult | null) {
-  if (!result) return []
-  const winners = new Map<string, HardwareExperimentResult['summary'][number]>()
-  for (const row of result.summary) {
-    const current = winners.get(row.config)
-    if (!current || row.estimatedCycles < current.estimatedCycles) {
-      winners.set(row.config, row)
-    }
-  }
-  return Array.from(winners.values())
-}
-
-function overallWinner(result: HardwareExperimentResult | null) {
-  if (!result) return null
-  const totals = new Map<string, { variant: string; cycles: number; rows: number }>()
-  for (const row of result.summary) {
-    const current = totals.get(row.variant) || { variant: row.variant, cycles: 0, rows: 0 }
-    current.cycles += row.estimatedCycles
-    current.rows += 1
-    totals.set(row.variant, current)
-  }
-  return Array.from(totals.values()).sort((a, b) => a.cycles - b.cycles)[0] || null
-}
-
 export function ExperimentResultsModal({
   result,
   running,
@@ -83,74 +63,72 @@ export function ExperimentResultsModal({
   variantsText,
   variantSourceLabel,
   hardwareConfigIds,
+  onToggleProfile,
   templates,
   selectedTemplateId,
+  templatePending,
   onVariantsTextChange,
   onTemplateChange,
   onApplyTemplate,
   onRun,
   onExportCSV,
   onExportJSON,
-  onClose,
 }: ExperimentResultsModalProps) {
-  const winners = winnerRows(result)
-  const overall = overallWinner(result)
+  const assessment = result && assessExperiment(result, hardwareConfigIds)
+  const winners = assessment?.winners ?? []
+  const overall = assessment?.overall
   const selectedTemplate = templates.find(template => template.id === selectedTemplateId)
 
   return (
-    <div className="batch-modal-overlay" onClick={() => !running && onClose()}>
+    <section className="batch-modal-overlay product-surface-overlay" aria-labelledby="hardware-experiment-title">
       <div
-        className="batch-modal experiment-modal"
-        onClick={event => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
+        className="batch-modal experiment-modal product-surface-panel"
+        role="region"
         aria-labelledby="hardware-experiment-title"
       >
         <div className="batch-modal-header">
-          <span className="batch-modal-title" id="hardware-experiment-title">Hardware Experiment</span>
+          <div className="product-surface-title">
+            <h1 className="batch-modal-title" id="hardware-experiment-title">Compare code variants</h1>
+            <p>Compare source variants across the CPU profiles in your run set.</p>
+          </div>
           <div className="batch-modal-header-actions">
-            {onExportCSV && (
-              <button className="btn" onClick={onExportCSV} disabled={!result}>
-                Export CSV
-              </button>
-            )}
-            {onExportJSON && (
-              <button className="btn" onClick={onExportJSON} disabled={!result}>
-                Export JSON
-              </button>
-            )}
-            <button className="batch-modal-close" onClick={onClose} aria-label="Close hardware experiment">×</button>
+            {result && !running && <ExportMenu onExportCSV={onExportCSV} onExportJSON={onExportJSON} />}
           </div>
         </div>
         <div className="batch-modal-content">
           {templates.length > 0 && (
-            <div className="experiment-template-bar">
-              <label className="experiment-field experiment-template-field">
-                <span>Template</span>
-                <select
-                  value={selectedTemplateId}
-                  onChange={event => onTemplateChange(event.target.value)}
-                  aria-label="Experiment template"
-                >
-                  {templates.map(template => (
-                    <option value={template.id} key={template.id}>{template.name}</option>
-                  ))}
-                </select>
-              </label>
-              <div className="experiment-template-desc">
-                {selectedTemplate?.description || ''}
-                {selectedTemplate?.verifiedWorkloadId && (
-                  <span className="experiment-template-verified">
-                    Verified {selectedTemplate.verifiedWorkloadId}
-                  </span>
-                )}
+            <details className="template-picker" key={String(templatePending)} open={templatePending}>
+              <summary>{templatePending ? 'Choose a template' : 'Change template'}</summary>
+              <div className="experiment-template-bar">
+                <label className="experiment-field experiment-template-field">
+                  <span>Template</span>
+                  <select
+                    disabled={running}
+                    value={selectedTemplateId}
+                    onChange={event => onTemplateChange(event.target.value)}
+                    aria-label="Variant template"
+                  >
+                    {templates.map(template => (
+                      <option value={template.id} key={template.id}>{template.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <div className="experiment-template-desc">
+                  {selectedTemplate?.description || ''}
+                  {selectedTemplate?.verifiedWorkloadId && (
+                    <span className="experiment-template-verified">
+                      Workload fixture {selectedTemplate.verifiedWorkloadId}
+                    </span>
+                  )}
+                </div>
+                <button className="btn experiment-template-apply" onClick={onApplyTemplate} disabled={running || !selectedTemplate}>
+                  Apply
+                </button>
               </div>
-              <button className="btn experiment-template-apply" onClick={onApplyTemplate} disabled={running || !selectedTemplate}>
-                Apply
-              </button>
-            </div>
+            </details>
           )}
 
+          <ComparisonProfiles selected={hardwareConfigIds} onToggle={onToggleProfile} running={running} />
           <div className="experiment-controls">
             <label className="experiment-field">
               <span className="experiment-field-heading">
@@ -158,35 +136,40 @@ export function ExperimentResultsModal({
                 {variantSourceLabel && <span className="experiment-source-chip">{variantSourceLabel}</span>}
               </span>
               <textarea
+                readOnly={Boolean(variantSourceLabel)}
                 value={variantsText}
                 onChange={event => onVariantsTextChange(event.target.value)}
                 spellCheck={false}
                 rows={3}
-                aria-label="Experiment variants"
+                aria-label="Code variants"
               />
             </label>
-            <div className="experiment-field experiment-hardware-field">
-              <span>Hardware</span>
-              <div className="experiment-config-chips">
-                {hardwareConfigIds.map(configId => (
-                  <span className="experiment-config-chip" key={configId}>{configId}</span>
-                ))}
-              </div>
-            </div>
-            <button className="btn-primary experiment-run" onClick={onRun} disabled={running}>
+            <button className="btn-primary experiment-run" onClick={onRun} disabled={running || templatePending}>
               {running ? 'Running...' : 'Run'}
             </button>
           </div>
+
+          {templatePending && (
+            <div className="experiment-setup-notice" role="status">
+              Apply this template to load its matching source and run settings before comparing variants.
+            </div>
+          )}
 
           {error && <div className="experiment-error" role="alert">{error}</div>}
 
           {running && (
             <div className="batch-loading">
               <span className="loading-spinner" />
-              Running experiment...
+              Comparing variants…
             </div>
           )}
 
+          {assessment && !overall && (
+            <p className="experiment-setup-notice" role="status">
+              {assessment.complete ? 'The lowest estimated totals are tied.' : 'No overall ranking. Every variant needs a complete, unsampled estimate on each selected CPU.'}
+              {result?.failures?.map(f => ` ${f.variant} on ${f.config}: ${f.type}.`)}
+            </p>
+          )}
           {overall && (
             <div className="experiment-overall-winner">
               <span className="experiment-overall-label">Overall</span>
@@ -217,31 +200,37 @@ export function ExperimentResultsModal({
                   <th>Hardware</th>
                   <th>Trust</th>
                   <th>Bottleneck</th>
-                  <th>Cycles</th>
-                  <th>Delta</th>
-                  <th>L1D Hit</th>
-                  <th>Top Source</th>
+                  <th>Estimated cycles</th>
+                  <th>Change vs {result.baselineVariant}</th>
+                  <th>L1D hit</th>
+                  <th>Top source</th>
                 </tr>
               </thead>
               <tbody>
                 {result.summary.map(row => {
                   const rowResult = resultForSummaryRow(result, row)
+                  const issue = coverageIssue(rowResult)
+                  const showDelta = assessment?.comparable.has(row.config)
                   return (
                     <tr key={`${row.variant}-${row.config}`}>
-                      <td className="config-name">{row.variant}</td>
-                      <td>{row.profile?.displayName || row.config}</td>
-                      <td>
-                        <span className={`provenance-inline ${provenanceClass(rowResult?.provenance)}`}>
-                          {formatTrustLabel(rowResult?.provenance)}
+                      <td data-label="Variant" className="config-name">{row.variant}</td>
+                      <td data-label="Hardware">{row.profile?.displayName || row.config}</td>
+                      <td data-label="Trust">
+                        <span className={`provenance-inline ${issue ? 'directional' : provenanceClass(rowResult?.provenance)}`}>
+                          {issue || formatTrustLabel(rowResult?.provenance)}
                         </span>
                       </td>
-                      <td><span className={bottleneckClass(row.primaryBottleneck)}>{row.primaryBottleneck}</span></td>
-                      <td>{formatCycles(row.estimatedCycles)}</td>
-                      <td className={deltaClass(row.cycleDelta)}>
-                        {formatDelta(row.cycleDelta, row.cycleDeltaPercent)}
+                      <td data-label="Bottleneck">
+                        {row.primaryBottleneck && row.primaryBottleneck !== 'unknown'
+                          ? <span className={bottleneckClass(row.primaryBottleneck)}>{row.primaryBottleneck}</span>
+                          : <span title="The execution model is off for this run (loop caching skips events), so there is no bottleneck estimate.">Not estimated</span>}
                       </td>
-                      <td>{typeof row.hitRates?.l1d === 'number' ? formatPercent(row.hitRates.l1d) : '-'}</td>
-                      <td className="source-cell" title={row.topSource ? `${row.topSource.file}:${row.topSource.line}` : undefined}>
+                      <td data-label="Estimated cycles">{row.estimatedCycles ? formatCycles(row.estimatedCycles) : '—'}</td>
+                      <td data-label="Change vs baseline" className={deltaClass(showDelta ? row.cycleDelta : null)}>
+                        {showDelta ? formatDelta(row.cycleDelta, row.cycleDeltaPercent) : '—'}
+                      </td>
+                      <td data-label="L1D hit">{typeof row.hitRates?.l1d === 'number' ? formatPercent(row.hitRates.l1d) : '-'}</td>
+                      <td data-label="Top source" className="source-cell" title={row.topSource ? `${row.topSource.file}:${row.topSource.line}` : undefined}>
                         {formatTopSource(row)}
                       </td>
                     </tr>
@@ -252,6 +241,6 @@ export function ExperimentResultsModal({
           )}
         </div>
       </div>
-    </div>
+    </section>
   )
 }

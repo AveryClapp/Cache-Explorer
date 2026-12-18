@@ -1,9 +1,20 @@
-import Editor, { DiffEditor } from '@monaco-editor/react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import Editor, { DiffEditor, loader } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker'
+import 'monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution.js'
+import 'monaco-editor/esm/vs/basic-languages/rust/rust.contribution.js'
 import { FileManager } from './FileManager'
 import type { ProjectFile } from './FileManager'
 import type { Language, Stage } from '../types'
+import { LANGUAGE_LABELS, STAGE_TEXT } from '../constants'
+
+self.MonacoEnvironment = {
+  getWorker: () => new EditorWorker(),
+}
+loader.config({ monaco })
 
 interface EditorPanelProps {
   // Editor state
@@ -34,23 +45,18 @@ interface EditorPanelProps {
   isLoading: boolean
   stage: Stage
   progress: { eventsProcessed: number; eventsTotal: number } | null
-  config: string
+  /** Right side of the status bar: backend health and compiler. */
+  environment?: React.ReactNode
   vimMode: boolean
   vimStatusRef: React.RefObject<HTMLDivElement | null>
+
+  // Examples drawer
+  examplesOpen?: boolean
+  onToggleExamples?: () => void
 
   // Mobile
   isMobile: boolean
   mobilePane: 'editor' | 'results'
-}
-
-const stageText: Record<Stage, string> = {
-  idle: '',
-  connecting: 'Connecting...',
-  preparing: 'Preparing...',
-  compiling: 'Compiling...',
-  running: 'Running...',
-  processing: 'Simulating...',
-  done: ''
 }
 
 function formatCount(n: number): string {
@@ -84,12 +90,62 @@ export function EditorPanel({
   isLoading,
   stage,
   progress,
-  config,
+  environment,
   vimMode,
   vimStatusRef,
+  examplesOpen = false,
+  onToggleExamples,
   isMobile,
   mobilePane,
 }: EditorPanelProps) {
+  // Each open tab owns one undo stack. Dispose closed files after Monaco
+  // switches models, and release the rest when leaving the workspace.
+  const modelPath = `inmemory://workspace/${activeFileId}`
+  const models = useRef(new Map<string, editor.ITextModel>())
+  const views = useRef(new WeakMap<editor.ITextModel, editor.ICodeEditorViewState>())
+  function bindEditor(instance: editor.IStandaloneCodeEditor, api: Monaco) {
+    const remember = () => {
+      const model = instance.getModel()
+      if (!model) return
+      models.current.set(model.uri.path.slice(1), model)
+      const state = views.current.get(model)
+      if (state) instance.restoreViewState(state)
+    }
+    remember()
+    instance.onWillChangeModel(() => {
+      const model = instance.getModel()
+      const state = instance.saveViewState()
+      if (model && state) views.current.set(model, state)
+    })
+    instance.onDidChangeModel(remember)
+    onEditorMount(instance, api)
+  }
+  useEffect(() => {
+    const open = models.current
+    return () => {
+      for (const model of open.values()) model.dispose()
+      open.clear()
+    }
+  }, [])
+  useEffect(() => {
+    for (const [id, model] of models.current) {
+      if (!files.some(file => file.id === id)) {
+        model.dispose()
+        models.current.delete(id)
+      }
+    }
+  }, [files])
+  const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null)
+  const showingDiff = Boolean(diffMode && baselineCode)
+  useLayoutEffect(() => () => {
+    // Only the baseline belongs to the diff. The edited model stays with its tab.
+    const diff = diffRef.current
+    if (!diff) return
+    const models = diff.getModel()
+    diff.setModel(null)
+    models?.original.dispose()
+    diffRef.current = null
+  }, [showingDiff, activeFileId])
   const monacoLanguage = language === 'cpp' ? 'cpp' : language === 'rust' ? 'rust' : language === 'zig' ? 'rust' : 'c'
   const processedEvents = Math.max(0, progress?.eventsProcessed ?? 0)
   const totalEvents = Math.max(0, progress?.eventsTotal ?? 0)
@@ -103,10 +159,10 @@ export function EditorPanel({
   const progressPct = hasTotal ? clampPercent((displayProcessedEvents / totalEvents) * 100) : 0
   const statusLabel = isLoading
     ? hasTotal
-      ? `${stageText[stage] || 'Processing...'} ${formatCount(displayProcessedEvents)} / ${formatCount(totalEvents)} events (${Math.round(progressPct)}%)`
+      ? `${STAGE_TEXT[stage] || 'Simulating...'} ${formatCount(displayProcessedEvents)} / ${formatCount(totalEvents)} events (${Math.round(progressPct)}%)`
       : hasProgress
-        ? `${stageText[stage] || 'Processing...'} ${formatCount(displayProcessedEvents)} events`
-        : stageText[stage]
+        ? `${STAGE_TEXT[stage] || 'Simulating...'} ${formatCount(displayProcessedEvents)} events`
+        : STAGE_TEXT[stage]
     : 'Ready'
 
   return (
@@ -123,6 +179,17 @@ export function EditorPanel({
             onFileRename={onFileRename}
             onSetMainFile={onSetMainFile}
           />
+          {onToggleExamples && (
+            <button
+              type="button"
+              className={`tab-bar-action${examplesOpen ? ' active' : ''}`}
+              onClick={onToggleExamples}
+              aria-expanded={examplesOpen}
+              aria-controls="examples-sidebar"
+            >
+              Examples
+            </button>
+          )}
         </div>
       )}
 
@@ -134,29 +201,38 @@ export function EditorPanel({
               <span className="diff-label current">Current</span>
             </div>
             <DiffEditor
+              key={activeFileId}
               height="calc(100% - 28px)"
               language={monacoLanguage}
               theme={theme === 'dark' ? 'vs-dark' : 'light'}
+              keepCurrentOriginalModel
+              keepCurrentModifiedModel
               original={baselineCode}
+              modifiedModelPath={modelPath}
               modified={code}
-              onMount={(editor) => {
+              onMount={(editor, monaco) => {
+                diffRef.current = editor
                 const modifiedEditor = editor.getModifiedEditor()
+                bindEditor(modifiedEditor, monaco)
                 modifiedEditor.onDidChangeModelContent(() => {
                   const newValue = modifiedEditor.getValue()
                   onCodeChange(newValue)
                 })
               }}
-              options={{ minimap: { enabled: false }, fontSize: 13, readOnly: false, originalEditable: false, renderSideBySide: true }}
+              options={{ minimap: { enabled: false }, fontSize: 13, readOnly: isReadOnly, originalEditable: false, renderSideBySide: true }}
             />
           </>
         ) : (
           <Editor
+            path={modelPath}
+            keepCurrentModel
+            saveViewState={false}
             height="100%"
             language={monacoLanguage}
             theme={theme === 'dark' ? 'vs-dark' : 'light'}
             value={code}
             onChange={(value) => !isReadOnly && onCodeChange(value || '')}
-            onMount={onEditorMount}
+            onMount={bindEditor}
             options={{ minimap: { enabled: false }, fontSize: 13, lineNumbers: 'on', scrollBeyondLastLine: false, glyphMargin: true, readOnly: isReadOnly }}
           />
         )}
@@ -191,11 +267,11 @@ export function EditorPanel({
                 </span>
               )}
             </span>
-            <span className="status-item">{language.toUpperCase()}</span>
+            <span className="status-item">{LANGUAGE_LABELS[language]}</span>
           </div>
           <div className="status-bar-right">
             {vimMode && <span className="status-item">VIM</span>}
-            <span className="status-item">{config}</span>
+            {environment}
           </div>
         </div>
       )}

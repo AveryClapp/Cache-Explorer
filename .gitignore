@@ -60,15 +60,20 @@ dist/
 
 # Environment & Secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
+
+# Local latency captures may include private run metadata
+*.latency.csv
 
 # Database files
 *.db
-*.db-shm
-*.db-wal
+*.db-*
 *.sqlite
+*.sqlite-*
 *.sqlite3
+*.sqlite3-*
 
 # IDEs
 .vscode/
@@ -91,3 +96,10 @@ docs/plans/
 .worktrees/
 .cache/
 CLAUDE.md
+
+# Rebuilt by the extension prepublish script
+/vscode-extension/out/
+
+# Local design snapshots and smoke-test artifacts
+/.superdesign/init/
+/frontend/ui-smoke-failure.png

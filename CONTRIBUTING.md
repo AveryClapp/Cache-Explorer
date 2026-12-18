@@ -1,32 +1,19 @@
-# Contributing to Cache Explorer
+# Contributing to Hardware Explorer
 
-Thanks for helping make Cache Explorer better. This project sits at the
-intersection of compilers, hardware modeling, and product UI, so good
-contributions are clear about both behavior and trust boundaries.
+Follow the [quick start](docs/QUICK_START.md) to install dependencies and run
+your checkout. The GitHub repository and legacy command names still use Cache
+Explorer. Use synthetic inputs in public reports. For sensitive issues follow
+the [security policy](SECURITY.md) or [code of conduct](CODE_OF_CONDUCT.md).
 
-## Start Here
+## Repository map
 
-```bash
-git clone https://github.com/AveryClapp/cache-explorer.git
-cd cache-explorer
-
-./scripts/doctor.sh
-./scripts/dev.sh
-```
-
-Open the frontend URL printed by `./scripts/dev.sh`.
-
-The doctor script checks the local toolchain and product entrypoints. The dev
-script builds missing native artifacts, installs Node dependencies if needed,
-and starts the backend and frontend on available local ports.
-
-## Prerequisites
-
-- LLVM/Clang 17-21, with LLVM 18 recommended for broadest CI parity.
-- CMake 3.20+.
-- Ninja.
-- Node.js 18+.
-- npm.
+| Area | Implementation | Checks |
+| --- | --- | --- |
+| Source instrumentation | `backend/llvm-pass`, `backend/runtime` | CTest and CLI integration |
+| CPU models | `backend/cache-simulator` | CTest, profiles and workloads |
+| CLI and orchestration | `backend/scripts`, `backend/server` | Integration and Node tests |
+| UI and latency analysis | `frontend/src` | TypeScript, lint, browser smoke |
+| Editor integration | `vscode-extension/src` | Extension compile and lint |
 
 ## Development Workflow
 
@@ -56,13 +43,21 @@ stress unless the PR explicitly needs it.
 
 ```bash
 git diff --check
+python3 scripts/check-repository.py
 ruby -e 'require "yaml"; Dir[".github/**/*.yml"].each { |f| YAML.load_file(f) }; puts "yaml ok"'
 ```
 
 ### Frontend
 
+Follow the [interface guidelines](docs/DESIGN.md). Check both themes and a narrow
+viewport. Build before browser checks because the smoke tests use the built app.
+
 ```bash
 cd frontend
+npm ci
+npm run lint
+npm run paths:check
+node scripts/check-result-quality.mjs
 npm run build
 npm run bundle:check
 npm run tokens:check
@@ -75,6 +70,7 @@ npm run visual:check
 
 ```bash
 cd backend/server
+npm ci
 npm test
 ```
 
@@ -89,14 +85,8 @@ npm test
 
 ```bash
 ./scripts/build.sh
-cd backend/cache-simulator/build
-./CacheLevelTest
-./CacheSystemTest
-./MESICoherenceTest
-./MultiCorePrefetchTest
-./MultiCoreTLBTest
-./MultiCoreTraceProcessorTest
-./AdvancedInstrumentationTest
+ctest --test-dir build --output-on-failure --no-tests=error
+bash tests/integration/test-compiler-wrappers.sh
 ```
 
 CI runs broader native, integration, workload, frontend, Docker, release, and

@@ -144,8 +144,33 @@ function workloadName(id) {
 }
 
 async function openHeaderTool(name) {
-  await page.getByRole('button', { name: 'Tools', exact: true }).click()
-  await page.getByRole('menuitem', { name, exact: true }).click()
+  const routes = {
+    Hardware: { view: 'comparisons', primary: 'Compare', tab: 'Across CPUs' },
+    Experiment: { view: 'experiments', primary: 'Compare', tab: 'Code variants' },
+    Explore: { view: 'profiles', primary: 'CPU profiles' },
+    Workloads: { view: 'workloads', more: 'Workloads' },
+  }
+  const route = routes[name]
+  assert(route, `unknown header tool ${name}`)
+  const nav = page.getByRole('navigation', { name: 'Product' })
+  if (route.more) {
+    await nav.locator('.header-more > summary').click()
+    await nav.getByRole('link', { name: route.more, exact: true }).click()
+  } else {
+    await nav.getByRole('link', { name: route.primary, exact: true }).click()
+  }
+  if (route.tab) {
+    await page.getByRole('navigation', { name: 'Compare' }).getByRole('link', { name: route.tab, exact: true }).click()
+  }
+  assert(new URL(page.url()).searchParams.get('view') === route.view, `${name} navigation did not update the URL`)
+}
+
+// The header run setup button shows CPU profile and opt level; the rest is in its tooltip.
+async function assertRunSetupDetails(expected, label) {
+  const button = page.getByRole('button', { name: /^Run setup/ })
+  await assertVisible(button, `${label} run setup`)
+  const title = await button.getAttribute('title')
+  for (const value of expected) assert(title?.includes(value), `${label} run setup should include "${value}", saw ${JSON.stringify(title)}`)
 }
 
 async function openAdvancedSettings() {
@@ -159,45 +184,63 @@ async function openAdvancedSettings() {
 async function layoutMetrics() {
   return page.evaluate(() => {
     const empty = document.querySelector('.empty-state')
-    const paths = Array.from(document.querySelectorAll('.empty-state-path')).map(element => ({
+    const links = Array.from(document.querySelectorAll('.empty-state-link')).map(element => ({
       text: element.textContent?.replace(/\s+/g, ' ').trim(),
       overflow: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
       width: Math.round(element.getBoundingClientRect().width),
       height: Math.round(element.getBoundingClientRect().height),
     }))
-    const trustItems = Array.from(document.querySelectorAll('.empty-state-trust-item')).map(element => ({
-      text: element.textContent?.replace(/\s+/g, ' ').trim(),
-      overflow: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
-      width: Math.round(element.getBoundingClientRect().width),
-      height: Math.round(element.getBoundingClientRect().height),
-    }))
-    const evidenceItems = Array.from(document.querySelectorAll('.empty-state-evidence span')).map(element => ({
-      text: element.textContent?.replace(/\s+/g, ' ').trim(),
-      overflow: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
-      width: Math.round(element.getBoundingClientRect().width),
-      height: Math.round(element.getBoundingClientRect().height),
-    }))
-
+    const run = document.querySelector('.empty-state-run')
     return {
       target: document.querySelector('.empty-state-target')?.textContent?.trim(),
-      pathCount: paths.length,
-      pathOverflow: paths.some(path => path.overflow),
-      trustCount: trustItems.length,
-      trustOverflow: trustItems.some(item => item.overflow),
-      evidenceCount: evidenceItems.length,
-      evidenceOverflow: evidenceItems.some(item => item.overflow),
+      linkCount: links.length,
+      linkOverflow: links.some(link => link.overflow),
+      runOverflow: run ? run.scrollWidth > run.clientWidth : true,
       emptyScrollDelta: empty ? empty.scrollHeight - empty.clientHeight : null,
-      paths,
-      trustItems,
-      evidenceItems,
+      links,
     }
   })
 }
 
 async function closeModal() {
-  const closeButton = page.locator('.batch-modal-close')
-  await assertVisible(closeButton, 'modal close button')
-  await closeButton.click()
+  const analyzeLink = page.getByRole('navigation', { name: 'Product' }).getByRole('link', { name: 'Analyze', exact: true })
+  await assertVisible(analyzeLink, 'Analyze navigation link')
+  await analyzeLink.click()
+  assert(new URL(page.url()).searchParams.get('view') === null, 'Analyze navigation did not clear the workspace URL')
+}
+
+async function verifyProductDeepLinks(url) {
+  const scriptRequests = []
+  const requestListener = request => {
+    if (request.resourceType() === 'script') scriptRequests.push(request.url())
+  }
+  page.on('request', requestListener)
+
+  const startedAt = Date.now()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto(`${url}?view=workloads`, { waitUntil: 'domcontentloaded' })
+  await assertVisible(page.getByText('Verified workloads', { exact: true }), 'direct workload workspace')
+  const visibleMs = Date.now() - startedAt
+  assert(visibleMs < 5000, `workload workspace took ${visibleMs}ms to become visible`)
+  assert(await page.locator('.editor-area').count() === 0, 'direct workload navigation should not mount the code editor')
+  assert(
+    !scriptRequests.some(requestUrl => /EditorPanel|editor\.api|monaco-vim/.test(requestUrl)),
+    `direct workload navigation loaded editor code: ${JSON.stringify(scriptRequests)}`,
+  )
+
+  await page.getByRole('navigation', { name: 'Product' }).getByRole('link', { name: 'CPU profiles', exact: true }).click()
+  await assertVisible(page.getByRole('heading', { name: 'CPU profiles', exact: true }), 'profile workspace navigation')
+  assert(new URL(page.url()).searchParams.get('view') === 'profiles', 'profile workspace URL mismatch')
+
+  await page.goBack({ waitUntil: 'domcontentloaded' })
+  await assertVisible(page.getByText('Verified workloads', { exact: true }), 'browser back workload workspace')
+  assert(new URL(page.url()).searchParams.get('view') === 'workloads', 'browser back did not restore workload workspace')
+
+  await page.goForward({ waitUntil: 'domcontentloaded' })
+  await assertVisible(page.getByRole('heading', { name: 'CPU profiles', exact: true }), 'browser forward profile workspace')
+  assert(new URL(page.url()).searchParams.get('view') === 'profiles', 'browser forward did not restore profile workspace')
+
+  page.off('request', requestListener)
 }
 
 async function verifyLaunchSurface(url) {
@@ -255,9 +298,11 @@ async function verifyLaunchSurface(url) {
 
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
-  const environmentStatus = page.locator('.environment-status')
-  await assertVisible(environmentStatus.getByText('Healthy', { exact: true }), 'environment health status')
-  await assertVisible(environmentStatus.getByText('Direct', { exact: true }), 'environment sandbox status')
+  const environmentStatus = page.locator('.status-bar-right .environment-status.healthy')
+  await assertVisible(environmentStatus, 'environment health status')
+  assert(await environmentStatus.getByText('Healthy', { exact: true }).count() === 0, 'healthy status should not add a label')
+  assert((await environmentStatus.getAttribute('title')).includes('Execution: Unsandboxed (local)'), 'sandbox mode should be in the status tooltip')
+  assert((await environmentStatus.getAttribute('aria-label')) === 'Environment Healthy', 'health should stay in the accessible name')
   const environmentLayout = await environmentStatus.evaluate(element => {
     const rect = element.getBoundingClientRect()
     return {
@@ -266,24 +311,16 @@ async function verifyLaunchSurface(url) {
     }
   })
   assert(!environmentLayout.overflow, `environment status overflows: ${JSON.stringify(environmentLayout)}`)
-  await assertVisible(page.getByText('Choose a run path', { exact: true }), 'launch heading')
-  await assertVisible(page.getByText('Current target', { exact: true }), 'target label')
-  await assertVisible(page.getByText('Trust packet', { exact: true }), 'launch trust packet label')
-  await assertVisible(page.getByText('Compiler / profile / fidelity', { exact: true }), 'launch trust packet value')
-  await assertVisible(page.getByText('Model contract', { exact: true }), 'launch model-contract evidence')
-  await assertVisible(page.getByText('Repro command', { exact: true }), 'launch repro evidence')
+  await assertVisible(page.getByText('No results yet', { exact: true }), 'launch heading')
   await assertVisible(page.getByRole('button', { name: 'Share', exact: true }), 'launch share action')
-  await assertVisible(page.getByRole('button', { name: /Run buffer/ }), 'run buffer path')
+  await assertVisible(page.getByRole('button', { name: /Run analysis ./ }), 'empty-state run action')
 
   const desktopLayout = await layoutMetrics()
-  assert(desktopLayout.pathCount === 4, `expected 4 launch paths, saw ${desktopLayout.pathCount}`)
-  assert(desktopLayout.trustCount === 3, `expected 3 launch trust items, saw ${desktopLayout.trustCount}`)
-  assert(desktopLayout.evidenceCount === 3, `expected 3 launch evidence items, saw ${desktopLayout.evidenceCount}`)
+  assert(desktopLayout.linkCount === 3, `expected 3 launch links, saw ${desktopLayout.linkCount}`)
   assert(desktopLayout.target?.includes('Educational'), `unexpected target summary: ${desktopLayout.target}`)
   assert(desktopLayout.target?.includes('1M events'), `target summary should use compact limit: ${desktopLayout.target}`)
-  assert(!desktopLayout.pathOverflow, `desktop launch paths overflow: ${JSON.stringify(desktopLayout.paths)}`)
-  assert(!desktopLayout.trustOverflow, `desktop launch trust strip overflows: ${JSON.stringify(desktopLayout.trustItems)}`)
-  assert(!desktopLayout.evidenceOverflow, `desktop launch evidence overflows: ${JSON.stringify(desktopLayout.evidenceItems)}`)
+  assert(!desktopLayout.linkOverflow, `desktop launch links overflow: ${JSON.stringify(desktopLayout.links)}`)
+  assert(!desktopLayout.runOverflow, 'desktop launch run action overflows')
   assert((desktopLayout.emptyScrollDelta ?? 0) <= maxLayoutScrollDelta, `desktop launch surface scrolls by ${desktopLayout.emptyScrollDelta}px`)
 
   await page.getByRole('button', { name: /Run setup|Advanced/ }).click()
@@ -291,36 +328,99 @@ async function verifyLaunchSurface(url) {
   assert(await page.getByText('Defines:', { exact: true }).count() === 0, 'advanced settings should not expose compiler defines')
   await page.getByRole('button', { name: /Run setup/ }).click()
 
-  await page.getByRole('button', { name: /Hardware map/ }).click()
+  await page.getByRole('button', { name: /^CPU profiles/ }).click()
   const hardwareModal = page.locator('.hardware-explorer-modal')
-  await assertVisible(hardwareModal.getByText('Hardware Explorer', { exact: true }), 'hardware modal')
-  await assertVisible(hardwareModal.getByText('Trust Snapshot', { exact: true }), 'hardware trust snapshot')
+  await assertVisible(hardwareModal.getByRole('heading', { name: 'CPU profiles', exact: true }), 'profile workspace')
+  await assertVisible(hardwareModal.getByText('Trust snapshot', { exact: true }), 'hardware trust snapshot')
   await assertVisible(hardwareModal.getByText('2/3', { exact: true }), 'hardware driven field count')
   await assertVisible(hardwareModal.getByText('Local perf smoke', { exact: true }), 'hardware validation source')
   await assertVisible(hardwareModal.getByText('teaching-l1', { exact: true }), 'hardware aliases')
   await assertVisible(hardwareModal.getByText('L1 validated on local perf counters', { exact: true }), 'hardware validation caveat')
   await closeModal()
 
-  await page.getByRole('button', { name: /Experiment matrix/ }).click()
-  await assertVisible(page.getByText('Hardware Experiment', { exact: true }), 'experiment modal')
+  await page.getByRole('button', { name: /^Code variants/ }).click()
+  await assertVisible(page.getByText('Compare code variants', { exact: true }), 'experiment modal')
   await closeModal()
 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   assert(!(await page.locator('.environment-status').isVisible()), 'environment status should collapse on mobile')
   await page.getByRole('button', { name: 'Results' }).click()
-  await assertVisible(page.getByText('Choose a run path', { exact: true }), 'mobile launch heading')
+  await assertVisible(page.getByText('No results yet', { exact: true }), 'mobile launch heading')
 
   const mobileLayout = await layoutMetrics()
-  assert(mobileLayout.pathCount === 4, `expected 4 mobile launch paths, saw ${mobileLayout.pathCount}`)
-  assert(mobileLayout.trustCount === 3, `expected 3 mobile launch trust items, saw ${mobileLayout.trustCount}`)
-  assert(mobileLayout.evidenceCount === 3, `expected 3 mobile launch evidence items, saw ${mobileLayout.evidenceCount}`)
-  assert(!mobileLayout.pathOverflow, `mobile launch paths overflow: ${JSON.stringify(mobileLayout.paths)}`)
-  assert(!mobileLayout.trustOverflow, `mobile launch trust strip overflows: ${JSON.stringify(mobileLayout.trustItems)}`)
-  assert(!mobileLayout.evidenceOverflow, `mobile launch evidence overflows: ${JSON.stringify(mobileLayout.evidenceItems)}`)
+  assert(mobileLayout.linkCount === 3, `expected 3 mobile launch links, saw ${mobileLayout.linkCount}`)
+  assert(!mobileLayout.linkOverflow, `mobile launch links overflow: ${JSON.stringify(mobileLayout.links)}`)
+  assert(!mobileLayout.runOverflow, 'mobile launch run action overflows')
   assert((mobileLayout.emptyScrollDelta ?? 0) <= maxLayoutScrollDelta, `mobile launch surface scrolls by ${mobileLayout.emptyScrollDelta}px`)
 
   await page.unroute('**/profiles')
+}
+
+async function verifyLatency(url) {
+  await page.goto(`${url}?view=latency`, { waitUntil: 'domcontentloaded' })
+  await assertVisible(page.getByRole('heading', { name: 'Latency comparison' }), 'latency deep link')
+  const sent = []
+  const record = request => { if (request.method() === 'POST') sent.push(request.url()) }
+  page.on('request', record)
+  try {
+    await page.getByRole('button', { name: 'Try example' }).click()
+    await assertVisible(page.getByText(/Synthetic example/), 'demo label')
+    await page.getByLabel('Budget (ns)').fill('500')
+    await page.getByRole('link', { name: 'Across CPUs' }).click()
+    await page.getByRole('link', { name: 'Latency', exact: true }).click()
+    assert(await page.getByLabel('Budget (ns)').inputValue() === '500', 'latency budget should persist across views')
+    await assertVisible(page.getByText(/limit exceeded in 1 of 4 runs/), 'single repeat regression')
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      assert(await page.locator('.latency, .compare-tabs').evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth + 1)),
+        `latency overflow at ${width}px`)
+    }
+    const file = page.getByLabel('Open latency CSV')
+    const csv = 'run,event_id,baseline_ns,candidate_ns\n1,1,205,123\n'
+    const load = text => file.setInputFiles({ name: 'events.csv', mimeType: 'text/csv', buffer: Buffer.from(text) })
+    await load(csv)
+    await assertVisible(page.getByText(/No capture metadata/), 'unverified capture')
+    await page.getByLabel('Budget (ns)').fill('1000')
+    await assertVisible(page.getByText(/Add capture metadata/), 'unavailable budget')
+    await load(csv + '1,1,9,3')
+    await assertVisible(page.getByRole('alert').filter({ hasText: /duplicate/ }), 'duplicate event rejection')
+    assert(await page.locator('.latency table').count() === 0, 'invalid capture left stale results')
+    assert(sent.length === 0, 'capture must never be posted')
+  } finally {
+    page.off('request', record)
+  }
+}
+
+async function verifyShareFailurePrivacy(url) {
+  let requests = 0
+  await page.route('**/shorten', async route => {
+    requests++
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Share service unavailable' }),
+    })
+  })
+
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await delay(700)
+  assert(new URL(page.url()).hash === '', 'source state should not be written to the URL fragment')
+  await page.evaluate(() => { window.__copiedText = '' })
+  page.once('dialog', dialog => dialog.dismiss())
+  await page.getByRole('button', { name: 'Share', exact: true }).click()
+  assert(requests === 0, 'cancelled share must not transmit files')
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Share', exact: true }).click()
+  await assertVisible(
+    page.getByText('Share service unavailable. Source was not placed in the URL.', { exact: true }),
+    'share privacy failure notice',
+  )
+  assert(await page.evaluate(() => window.__copiedText) === '', 'failed share should not copy source-bearing URL state')
+  assert(new URL(page.url()).hash === '', 'failed share should not put source into the URL fragment')
+
+  await page.unroute('**/shorten')
 }
 
 async function verifyWorkloadCatalogControls(url) {
@@ -344,6 +444,7 @@ async function verifyWorkloadCatalogControls(url) {
       id: 'prefetch-stream-intel',
       description: 'Sequential scan with stream prefetching enabled.',
       example: 'examples/prefetch_friendly.c',
+      sources: { 'examples/prefetch_friendly.c': '// Prefetch-Friendly Access Pattern from the manifest' },
       optLevel: '-O2',
       config: 'intel14',
       limit: 100000,
@@ -572,8 +673,8 @@ async function verifyWorkloadCatalogControls(url) {
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   await openHeaderTool('Workloads')
-  await assertVisible(page.getByText('Verified Workloads', { exact: true }), 'workload catalog modal')
-  await assertVisible(page.getByText('Published History', { exact: true }), 'published workload history')
+  await assertVisible(page.getByText('Verified workloads', { exact: true }), 'workload catalog modal')
+  await assertVisible(page.getByText('Published history', { exact: true }), 'published workload history')
   await assertVisible(page.getByText('passing', { exact: true }), 'history passing status')
   await assertVisible(page.getByText('2 runs', { exact: true }), 'history run count')
   await assertVisible(page.getByText('Largest duration changes', { exact: true }), 'history duration delta label')
@@ -598,13 +699,13 @@ async function verifyWorkloadCatalogControls(url) {
   assert(await page.getByText('1 / 3', { exact: true }).isVisible(), 'search should narrow workload count')
   assert(await workloadName('conv2d-intel14').count() === 0, 'search should hide unmatched workloads')
 
-  await page.getByLabel('Filter workloads by hardware target').selectOption('zen4')
+  await page.getByLabel('Filter workloads by CPU profile').selectOption('zen4')
   await assertVisible(page.getByText('No matching workloads', { exact: true }), 'filtered empty state')
 
   await page.getByRole('button', { name: 'Clear filters' }).click()
   await assertVisible(page.getByText('3 / 3', { exact: true }), 'cleared workload result count')
 
-  await page.getByLabel('Filter workloads by hardware target').selectOption('zen4')
+  await page.getByLabel('Filter workloads by CPU profile').selectOption('zen4')
   await assertVisible(workloadName('hash-probe-zen4'), 'target-filtered workload row')
   assert(await page.getByText('1 / 3', { exact: true }).isVisible(), 'target filter should narrow workload count')
 
@@ -629,16 +730,18 @@ async function verifyWorkloadCatalogControls(url) {
   await page.getByLabel('Search workloads').fill('prefetch')
   const prefetchRow = page.locator('.workload-row').filter({ hasText: 'prefetch-stream-intel' })
   await assertVisible(prefetchRow, 'prefetch workload row before experiment load')
-  await prefetchRow.getByRole('button', { name: 'Experiment' }).click()
+  await prefetchRow.getByRole('button', { name: 'Code variants' }).click()
 
   const experimentModal = page.locator('.experiment-modal')
-  await assertVisible(experimentModal.getByText('Hardware Experiment', { exact: true }), 'workload experiment modal')
+  await assertVisible(experimentModal.getByText('Compare code variants', { exact: true }), 'workload experiment modal')
   await assertVisible(experimentModal.getByText('Variant set prefetch-stream-intel', { exact: true }), 'workload variant source label')
+  assert(!await experimentModal.getByLabel('Variant template').isVisible(), 'unrelated template should be collapsed')
+  assert(await experimentModal.getByText('Applied', { exact: true }).count() === 0, 'workload cannot claim an applied template')
   assert(await experimentModal.locator('textarea').inputValue() === 'prefetch-off\nprefetch-stream', 'workload variants should populate experiment textarea')
-  await assertVisible(experimentModal.getByText('intel14', { exact: true }), 'workload hardware chip')
+  await assertVisible(experimentModal.locator('.comparison-profiles summary').getByText('Intel 14th Gen', { exact: true }), 'workload hardware chip')
 
   await experimentModal.getByRole('button', { name: 'Run', exact: true }).click()
-  await assertVisible(experimentModal.getByText('Overall', { exact: true }), 'workload experiment result')
+  await assertVisible(experimentModal.getByText(/No overall ranking/), 'mismatched profile coverage must prevent ranking')
   assert(Array.isArray(workloadExperimentRequest?.variants), 'workload experiment should submit structured variants')
   assert(workloadExperimentRequest.variants[0]?.id === 'prefetch-off', `unexpected first workload variant: ${JSON.stringify(workloadExperimentRequest?.variants?.[0])}`)
   assert(workloadExperimentRequest.variants[0]?.prefetch === 'none', 'prefetch-off variant should disable prefetch')
@@ -896,10 +999,12 @@ async function verifyResultTrustPanel(url) {
 
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: 'Execute' }).click()
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
 
   const panel = page.locator('.result-provenance-panel')
-  await assertVisible(panel.getByText('Evidence & Fidelity', { exact: true }), 'evidence and fidelity panel')
+  await assertVisible(panel.getByText('Run details', { exact: true }), 'evidence and fidelity panel')
+  assert(!await panel.locator('.panel-content').isVisible(), 'run details should start collapsed')
+  await panel.locator('summary').click()
   await assertVisible(panel.getByText('Modeled', { exact: true }), 'modeled contract bucket')
   await assertVisible(panel.getByText('1 drive simulation', { exact: true }), 'modeled contract count')
   await assertVisible(panel.getByText('Estimated', { exact: true }), 'estimated contract bucket')
@@ -908,7 +1013,76 @@ async function verifyResultTrustPanel(url) {
   await assertVisible(panel.getByText('1 display only', { exact: true }), 'metadata contract count')
   await assertVisible(panel.getByText('Unsupported', { exact: true }), 'unsupported contract bucket')
   await assertVisible(panel.getByText('1 not modeled', { exact: true }), 'unsupported contract count')
-  await assertVisible(panel.getByText('Local Repro Command', { exact: true }), 'local repro command')
+  await assertVisible(panel.getByText('Reproduce locally', { exact: true }), 'local repro command')
+
+  // Baseline actions live behind the caret beside Run analysis.
+  const runMenu = page.locator('.run-menu')
+  await runMenu.locator('summary').click()
+  await runMenu.getByRole('menuitem', { name: 'Set this result as baseline' }).click()
+  assert(await runMenu.locator('.run-menu-dot').count() === 1, 'baseline indicator should show once a baseline is set')
+  await runMenu.locator('summary').click()
+  await runMenu.getByRole('menuitem', { name: 'Compare to baseline' }).click()
+  const chip = page.getByRole('button', { name: /Comparing to baseline/ })
+  await assertVisible(chip, 'comparing-to-baseline chip')
+  const modified = page.locator('.monaco-diff-editor .modified .monaco-editor').first()
+  await modified.click({ timeout: 5000 })
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.insertText('//KEEP_EDIT')
+  await chip.click()
+  await page.locator('.editor-container .monaco-editor').first().click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.locator('.view-lines').getByText('KEEP_EDIT', { exact: false }).first().waitFor({ timeout: 5000 })
+  assert(await chip.count() === 0, 'chip should clear when comparison stops')
+  await runMenu.locator('summary').click()
+  await runMenu.getByRole('menuitem', { name: 'Clear baseline' }).click()
+  assert(await runMenu.locator('.run-menu-dot').count() === 0, 'baseline indicator should clear')
+
+  // Examples open from the tab bar and close again.
+  assert(await page.locator('#examples-sidebar').count() === 0, 'examples should start closed')
+  await page.getByRole('button', { name: 'Examples', exact: true }).click()
+  await assertVisible(page.locator('#examples-sidebar'), 'examples sidebar')
+  await page.getByRole('button', { name: 'Close examples' }).click()
+  assert(await page.locator('#examples-sidebar').count() === 0, 'examples should close')
+  const first = page.locator('.tab-select').first()
+  await page.getByRole('button', { name: 'Add new file' }).click()
+  await page.locator('.tab-new-input').fill('second.c')
+  await page.locator('.tab-new-input').press('Enter')
+  const source = page.locator('.editor-container .monaco-editor')
+  await source.click()
+  await page.keyboard.insertText('second')
+  await source.getByText('second', { exact: false }).first().waitFor()
+  await first.press('Enter')
+  assert(await first.getAttribute('aria-pressed') === 'true', 'keyboard file selection')
+  await page.keyboard.press('Tab')
+  assert(await page.locator('.tab-close:focus').evaluate(el => Number(getComputedStyle(el).opacity) > 0),
+    'focused file close button should be visible')
+  await page.getByRole('button', { name: 'Select file second.c' }).press('Space')
+  assert(await page.locator('.tab-select[aria-pressed=true]').innerText().then(text => text.includes('second.c')),
+    'Space switches active file')
+  await source.click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await page.waitForFunction(() => !document.querySelector('.editor-container .view-lines')?.textContent.trim(), null, { timeout: 4000 })
+  await page.keyboard.press('ControlOrMeta+z')
+  assert(!(await source.locator('.view-lines').innerText()).trim(), 'undo must never restore another tab')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await page.locator('.run-setup-button').click()
+  const selector = page.getByRole('combobox', { name: 'CPU profile' })
+  await selector.press('Enter')
+  await selector.press('ArrowDown')
+  assert(await selector.evaluate(el => {
+    const active = document.getElementById(el.getAttribute('aria-activedescendant'))
+    return active?.classList.contains('highlighted') && active.closest('[role=listbox]').id === el.getAttribute('aria-controls')
+  }), 'CPU profile keyboard selection should be exposed')
+  await selector.press('Tab')
+  assert(await selector.getAttribute('aria-expanded') === 'false', 'Tab should dismiss CPU profile list')
+  const labels = page.locator('.run-setup-panel .toolbar-group label')
+  assert(await labels.count() > 0, 'mobile setup should include field labels')
+  for (const label of await labels.all()) await assertVisible(label, 'mobile control label')
+  await page.locator('.run-split button').first().click()
+  await assertVisible(panel, 'mobile results after running with setup open')
+  assert(!await page.locator('.settings-toolbar').isVisible(), 'run setup should collapse on completion')
 
   await page.unroute('**/compile')
 }
@@ -924,14 +1098,15 @@ async function verifyLegacyResultTrustPanel(url) {
 
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: 'Execute' }).click()
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
 
   const panel = page.locator('.result-provenance-panel')
-  await assertVisible(panel.getByText('Evidence & Fidelity', { exact: true }), 'legacy evidence and fidelity panel')
+  await assertVisible(panel.getByText('Run details', { exact: true }), 'legacy evidence and fidelity panel')
+  await panel.locator('summary').click()
   await assertVisible(panel.getByText('Legacy', { exact: true }), 'legacy fidelity chip')
   await assertVisible(panel.getByText('Provenance metadata unavailable for this result.', { exact: true }), 'legacy provenance caveat')
   await assertVisible(panel.getByText('Modeled', { exact: true }), 'legacy modeled contract bucket')
-  assert(await panel.getByText('Local Repro Command', { exact: true }).count() === 0, 'legacy result should not show repro command')
+  assert(await panel.getByText('Reproduce locally', { exact: true }).count() === 0, 'legacy result should not show repro command')
 
   await page.unroute('**/compile')
 }
@@ -952,21 +1127,54 @@ async function verifyHardwareComparison(url) {
   })
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
+  // Resolve an old request even after cancellation to exercise the race.
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window)
+    let first = true
+    window.fetch = (input, options) => {
+      if (first && String(input).endsWith('/compare')) {
+        first = false
+        return new Promise(resolve => {
+          window.__staleComparison = () => {
+            window.__previousAborted = options.signal.aborted
+            resolve(Response.json({ message: 'Old comparison' }, { status: 422 }))
+          }
+        })
+      }
+      return fetch(input, options)
+    }
+  })
   await openHeaderTool('Hardware')
 
-  const modal = page.locator('.batch-modal').filter({ hasText: 'Hardware Comparison' })
-  await assertVisible(modal.getByText('Hardware Comparison', { exact: true }), 'hardware comparison modal')
-  await assertVisible(modal.getByText('Educational', { exact: true }), 'comparison educational row')
-  await assertVisible(modal.getByText('Intel 14th Gen', { exact: true }), 'comparison intel row')
-  await assertVisible(modal.getByText('AMD Zen 4', { exact: true }), 'comparison amd row')
-  await assertVisible(modal.getByText('Apple M3', { exact: true }), 'comparison apple row')
+  const modal = page.locator('.batch-modal').filter({ hasText: 'Compare across CPUs' })
+  await assertVisible(modal.getByText('Compare across CPUs', { exact: true }), 'hardware comparison modal')
+  await assertVisible(modal.getByRole('button', { name: 'Edit in Analyze' }), 'edit comparison input')
+  assert(/main\.c.*-O.*events.*sampling/.test(await modal.locator('.comparison-source').innerText()), 'comparison settings')
+  await modal.getByText('Edit CPUs', { exact: true }).click()
+  await modal.getByRole('button', { name: 'Run comparison', exact: true }).click()
+  await page.waitForFunction(() => window.__staleComparison !== undefined)
+  assert(await modal.locator('.comparison-profiles[open]').count() === 0, 'CPU picker should close during comparison')
+  await assertVisible(modal.getByRole('status'), 'comparison progress')
+  await page.getByRole('link', { name: 'Analyze', exact: true }).click()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  await page.getByRole('option', { name: /Run this code across CPUs/ }).click()
+  await assertVisible(modal.locator('tbody').getByText('Educational', { exact: true }), 'comparison educational row')
+  await page.evaluate(() => window.__staleComparison())
+  assert(await page.evaluate(() => window.__previousAborted), 'previous comparison was not cancelled')
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert(await modal.getByText('Old comparison').count() === 0, 'stale response replaced the newer comparison')
+  await assertVisible(modal.locator('tbody').getByText('Intel 14th Gen', { exact: true }), 'comparison intel row')
+  await assertVisible(modal.locator('tbody').getByText('AMD Zen 4', { exact: true }), 'comparison amd row')
+  await assertVisible(modal.locator('tbody').getByText('Apple M3', { exact: true }), 'comparison apple row')
   await assertVisible(modal.getByText('Full / Empirical', { exact: true }), 'comparison empirical trust')
   await assertVisible(modal.getByText('Full / Simulated', { exact: true }), 'comparison simulated trust')
   await assertVisible(modal.getByText('120,000', { exact: true }), 'comparison cycles')
   await assertVisible(modal.getByText('95.0%', { exact: true }), 'comparison hit rate')
   await assertVisible(modal.getByText('conv2d_kernel.c:42', { exact: true }), 'comparison source location')
-  assert(await modal.getByRole('button', { name: 'Export CSV' }).isEnabled(), 'comparison CSV export should enable')
-  assert(await modal.getByRole('button', { name: 'Export JSON' }).isEnabled(), 'comparison JSON export should enable')
+  await modal.locator('.export-menu > summary').click()
+  await assertVisible(modal.getByRole('menuitem', { name: 'Download CSV' }), 'CSV export')
+  await assertVisible(modal.getByRole('menuitem', { name: 'Download JSON' }), 'JSON export')
+  await page.keyboard.press('Escape')
 
   assert(compareRequest?.configs?.join(',') === 'educational,intel,amd,apple', `comparison configs mismatch: ${JSON.stringify(compareRequest?.configs)}`)
   assert(compareRequest?.limit === 1000000, `comparison request should preserve default event limit, got ${compareRequest?.limit}`)
@@ -1000,12 +1208,18 @@ async function verifyHardwareComparisonEmptyState(url) {
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   await openHeaderTool('Hardware')
 
-  const modal = page.locator('.batch-modal').filter({ hasText: 'Hardware Comparison' })
+  const modal = page.locator('.batch-modal').filter({ hasText: 'Compare across CPUs' })
+  await modal.getByRole('button', { name: 'Run comparison', exact: true }).click()
   await assertVisible(modal.getByText('No hardware results', { exact: true }), 'comparison empty-state title')
   await assertVisible(modal.getByText(failureMessage, { exact: true }), 'comparison empty-state message')
-  await assertVisible(modal.getByText('4 profiles requested', { exact: true }), 'comparison empty-state profile count')
-  assert(await modal.getByRole('button', { name: 'Export CSV' }).isDisabled(), 'comparison CSV export should stay disabled on empty state')
-  assert(await modal.getByRole('button', { name: 'Export JSON' }).isDisabled(), 'comparison JSON export should stay disabled on empty state')
+  assert(await modal.locator('input:checked').count() === 4, 'initial CPU selection')
+  await modal.getByText('Edit CPUs', { exact: true }).click()
+  const cpu = modal.getByLabel('Intel 14th Gen', { exact: true })
+  await cpu.check()
+  assert(await modal.locator('input:checked').count() === 5, 'updated comparison set')
+  assert(await modal.getByText(failureMessage, { exact: true }).count() === 0, 'old comparison errors must follow the submitted profile set')
+  await cpu.uncheck()
+  assert(await modal.locator('.export-menu').count() === 0, 'no exports before comparison results')
 
   await closeModal()
   await page.unroute('**/compile')
@@ -1067,16 +1281,32 @@ async function verifyEditRunCompareShareReopen(url) {
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   await replaceEditorText(editedCode)
-  await page.getByRole('button', { name: 'Execute' }).click()
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
 
-  await assertVisible(page.locator('.result-provenance-panel').getByText('Evidence & Fidelity', { exact: true }), 'edited run evidence and fidelity')
+  await assertVisible(page.locator('.result-provenance-panel').getByText('Run details', { exact: true }), 'edited run evidence and fidelity')
   assert(compilePayload?.code?.includes('EDIT_RUN_MARKER'), `edited compile payload missing marker: ${compilePayload?.code}`)
 
+  await replaceEditorText(editedCode + '\n// STALE_RESULT')
+  await assertVisible(page.getByText('Code or settings changed'), 'stale result notice')
+  assert(await page.locator('.result-provenance-panel').count() === 0, 'outdated results should be hidden')
+  await page.getByRole('button', { name: 'Examples', exact: true }).click()
+  let confirmed = false
+  page.once('dialog', async dialog => {
+    confirmed = dialog.type() === 'confirm'
+    await dialog.dismiss()
+  })
+  await page.locator('.example-item').first().click()
+  assert(confirmed, 'replacing edited files should require confirmation')
+  await page.getByRole('button', { name: 'Close examples' }).click()
+
   await openHeaderTool('Hardware')
-  await assertVisible(page.locator('.batch-modal').filter({ hasText: 'Hardware Comparison' }), 'edited comparison modal')
+  const editedComparison = page.locator('.batch-modal').filter({ hasText: 'Compare across CPUs' })
+  await assertVisible(editedComparison, 'edited comparison modal')
+  await editedComparison.getByRole('button', { name: 'Run comparison', exact: true }).click()
   assert(comparePayload?.code?.includes('EDIT_RUN_MARKER'), `edited compare payload missing marker: ${comparePayload?.code}`)
   await closeModal()
 
+  page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'edited run share toast')
   await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-edit-run'), null, { timeout: 5000 })
@@ -1097,21 +1327,11 @@ async function verifySocketCloseFallback(url) {
 
   await page.addInitScript(() => {
     window.__cacheExplorerSocketPayloads = []
-
+    window.__testSockets = []
     class DirtyCloseSocket {
-      constructor(socketUrl) {
-        this.url = socketUrl
-        this.readyState = 0
-
-        setTimeout(() => {
-          this.readyState = 1
-          this.onopen?.({ type: 'open' })
-
-          setTimeout(() => {
-            this.readyState = 3
-            this.onclose?.({ type: 'close', wasClean: false, code: 1006, reason: 'smoke dirty close' })
-          }, 0)
-        }, 0)
+      constructor() {
+        window.__testSockets.push(this)
+        setTimeout(() => this.onopen?.(), 0)
       }
 
       send(payload) {
@@ -1138,14 +1358,26 @@ async function verifySocketCloseFallback(url) {
 
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: 'Execute' }).click()
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
 
-  await assertVisible(page.locator('.result-provenance-panel').getByText('Evidence & Fidelity', { exact: true }), 'fallback evidence and fidelity panel')
+  await page.waitForFunction(() => window.__cacheExplorerSocketPayloads.length === 1)
+  await page.getByRole('button', { name: 'Cancel analysis' }).click()
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
+  await page.waitForFunction(() => window.__cacheExplorerSocketPayloads.length === 2)
+  await page.evaluate(() => {
+    window.__testSockets[0].onerror()
+    window.__testSockets[0].onclose({ wasClean: false })
+  })
+  await assertVisible(page.getByRole('button', { name: 'Cancel analysis' }), 'new run survives previous socket errors')
+  assert(compilePayload === null, 'a cancelled socket must not trigger fallback')
+  await page.evaluate(() => window.__testSockets[1].onclose({ wasClean: false }))
+
+  await assertVisible(page.locator('.result-provenance-panel').getByText('Run details', { exact: true }), 'fallback evidence and fidelity panel')
   assert(compilePayload?.config === 'educational', `fallback compile config mismatch: ${JSON.stringify(compilePayload)}`)
   assert(compilePayload?.limit === 1000000, `fallback compile limit mismatch: ${JSON.stringify(compilePayload)}`)
 
   const socketPayloads = await page.evaluate(() => window.__cacheExplorerSocketPayloads || [])
-  assert(socketPayloads.length === 1, `expected one socket payload before fallback, saw ${socketPayloads.length}`)
+  assert(socketPayloads.length === 2, `expected two socket payloads before fallback, saw ${socketPayloads.length}`)
 
   await page.unroute('**/compile')
 }
@@ -1243,7 +1475,7 @@ async function verifyShareRoundTrip(url) {
   await page.goto(`${url}?s=smoke-missing-environment`, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.getByText('Educational', { exact: true }), 'fallback hardware value')
   await assertVisible(
-    page.getByText('Shared hardware profile "future-socket" is not available here; using educational.', { exact: true }),
+    page.getByText('Shared CPU profile "future-socket" is not available here; using educational.', { exact: true }),
     'missing hardware notice',
   )
   await assertVisible(
@@ -1254,6 +1486,7 @@ async function verifyShareRoundTrip(url) {
     page.getByText('Shared hardware run set skipped unavailable profiles "future-gpu".', { exact: true }),
     'missing run-set notice',
   )
+  page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'empty-state share copied toast')
   await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-share'), null, { timeout: 5000 })
@@ -1262,17 +1495,16 @@ async function verifyShareRoundTrip(url) {
   assert(shortenedState?.runHardwareConfigIds?.join(',') === 'intel,amd', `empty-state share run set mismatch: ${JSON.stringify(shortenedState?.runHardwareConfigIds)}`)
 
   await openHeaderTool('Hardware')
-  await assertVisible(page.locator('.batch-modal').filter({ hasText: 'Hardware Comparison' }), 'restored hardware comparison modal')
+  const restoredComparison = page.locator('.batch-modal').filter({ hasText: 'Compare across CPUs' })
+  await assertVisible(restoredComparison, 'restored hardware comparison modal')
+  await restoredComparison.getByRole('button', { name: 'Run comparison', exact: true }).click()
   assert(restoredCompareRequest?.configs?.join(',') === 'intel,amd', `restored comparison configs mismatch: ${JSON.stringify(restoredCompareRequest?.configs)}`)
   await closeModal()
 
   await page.goto(`${url}?s=smoke-seed`, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.getByText('Intel 14th Gen', { exact: true }), 'shared hardware value')
   await assertVisible(page.getByText('-O3', { exact: true }), 'shared optimization value')
-  await assertVisible(page.getByText('Stream', { exact: true }), 'shared prefetch value')
-  await assertVisible(page.getByText('Fast', { exact: true }), 'shared fast-mode value')
-  await assertVisible(page.getByText('1:4', { exact: true }), 'shared sample value')
-  await assertVisible(page.getByText('100K', { exact: true }), 'shared limit value')
+  await assertRunSetupDetails(['Prefetch: Stream', 'Mode: Fast', 'Sample: 1:4', 'Limit: 100K'], 'shared')
   await openAdvancedSettings()
   assert(await page.locator('.toolbar-toggle').evaluate(element => element.classList.contains('active')), 'loop cache toggle should round-trip active')
 
@@ -1286,6 +1518,7 @@ async function verifyShareRoundTrip(url) {
   })
   await assertVisible(page.locator('.command-input'), 'command palette input')
   await page.locator('.command-input').fill('share')
+  page.once('dialog', dialog => dialog.accept())
   await page.keyboard.press('Enter')
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'share copied toast')
   await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-share'), null, { timeout: 5000 })
@@ -1299,9 +1532,7 @@ async function verifyShareRoundTrip(url) {
   await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.getByText('Intel 14th Gen', { exact: true }), 'short-link hardware value')
   await assertVisible(page.getByText('-O3', { exact: true }), 'short-link optimization value')
-  await assertVisible(page.getByText('Stream', { exact: true }), 'short-link prefetch value')
-  await assertVisible(page.getByText('Fast', { exact: true }), 'short-link fast-mode value')
-  await assertVisible(page.getByText('100K', { exact: true }), 'short-link limit value')
+  await assertRunSetupDetails(['Prefetch: Stream', 'Mode: Fast', 'Limit: 100K'], 'short-link')
 
   await page.unroute('**/shorten')
   await page.unroute('**/s/smoke-share')
@@ -1326,7 +1557,7 @@ function mockExperimentProvenance(profile) {
       sampleRate: 1,
       eventLimit: 100000,
       fastMode: false,
-      cacheSegments: true,
+      cacheSegments: false,
       prefetch: 'none',
     },
     source: {
@@ -1458,31 +1689,46 @@ async function verifyExperimentResults(url) {
   })
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await assertVisible(page.getByText('Hardware Explorer', { exact: true }).first(), 'Hardware Explorer product name')
+  await assertVisible(page.getByText('Preview', { exact: true }).first(), 'Preview badge')
+  for (const label of ['Analyze', 'Compare', 'CPU profiles']) {
+    await assertVisible(page.getByRole('navigation', { name: 'Product' }).getByRole('link', { name: label, exact: true }), `${label} primary navigation`)
+  }
+  await assertVisible(page.getByRole('navigation', { name: 'Product' }).locator('.header-more > summary'), 'More navigation menu')
   await openHeaderTool('Experiment')
 
   const modal = page.locator('.experiment-modal')
-  await assertVisible(modal.getByText('Hardware Experiment', { exact: true }), 'experiment modal')
-  await modal.getByRole('button', { name: 'Run', exact: true }).click()
+  await assertVisible(modal.getByText('Compare code variants', { exact: true }), 'experiment modal')
+  const runButton = modal.getByRole('button', { name: 'Run', exact: true })
+  assert(await runButton.isDisabled(), 'default experiment should require applying its matching template')
+  await assertVisible(modal.getByText(/Apply this template to load its matching source/), 'template apply guidance')
+  await modal.getByRole('button', { name: 'Apply', exact: true }).click()
+  assert(await runButton.isEnabled(), 'default experiment should enable after applying its template')
+  await runButton.click()
 
-  await assertVisible(modal.getByText('Overall', { exact: true }), 'experiment overall winner label')
+  await assertVisible(modal.getByText(/No overall ranking/), 'two missing profiles must prevent overall ranking')
   await assertVisible(modal.getByText('tiled', { exact: true }).first(), 'experiment tiled winner')
-  await assertVisible(modal.getByText('205,000 cycles', { exact: true }), 'experiment overall cycles')
-  await assertVisible(modal.getByText('Intel 14th Gen', { exact: true }).first(), 'experiment intel winner')
-  await assertVisible(modal.getByText('AMD Zen 4', { exact: true }).first(), 'experiment amd winner')
+  assert(await modal.locator('.experiment-overall-winner').count() === 0, 'incomplete set should have no winner')
+  await assertVisible(modal.locator("tbody").getByText('Intel 14th Gen', { exact: true }).first(), 'experiment intel winner')
+  await assertVisible(modal.locator("tbody").getByText('AMD Zen 4', { exact: true }).first(), 'experiment amd winner')
   await assertVisible(modal.getByText('-30,000 (-25.0%)', { exact: true }).first(), 'experiment improvement delta')
-  await assertVisible(modal.getByText('+5,000 (4.5%)', { exact: true }), 'experiment regression delta')
+  await assertVisible(modal.getByText('+5,000 (+4.5%)', { exact: true }), 'experiment regression delta')
   await assertVisible(modal.getByText('91.0%', { exact: true }), 'experiment hit-rate cell')
   await assertVisible(modal.getByText('conv2d_kernel.c:57', { exact: true }), 'experiment top-source cell')
   await assertVisible(modal.getByText('Full / Empirical', { exact: true }).first(), 'experiment empirical trust label')
   await assertVisible(modal.getByText('Full / Simulated', { exact: true }).first(), 'experiment simulated trust label')
-  assert(await modal.getByRole('button', { name: 'Export CSV' }).isEnabled(), 'experiment CSV export should enable after results')
-  assert(await modal.getByRole('button', { name: 'Export JSON' }).isEnabled(), 'experiment JSON export should enable after results')
+  await modal.locator('.export-menu > summary').click()
+  await assertVisible(modal.getByRole('menuitem', { name: 'Download CSV' }), 'CSV export')
+  await assertVisible(modal.getByRole('menuitem', { name: 'Download JSON' }), 'JSON export')
+  await page.keyboard.press('Escape')
 
   assert(experimentRequest?.variants?.includes('direct'), 'experiment request should include direct variant')
   assert(experimentRequest?.variants?.includes('tiled:RUN_TILED=1'), 'experiment request should include tiled variant')
-  assert(experimentRequest?.configs?.includes('intel'), 'experiment request should include Intel config')
-  assert(experimentRequest?.configs?.includes('amd'), 'experiment request should include AMD config')
-  assert(experimentRequest?.limit === 1000000, `experiment request should preserve default event limit, got ${experimentRequest?.limit}`)
+  assert(experimentRequest?.configs?.join(',') === 'educational,intel,amd,apple', `default experiment configs mismatch: ${JSON.stringify(experimentRequest?.configs)}`)
+  assert(experimentRequest?.code?.includes('Direct vs tiled 3x3 convolution kernel'), 'default experiment should load the Conv2D source before running')
+  assert(experimentRequest?.optLevel === '-O2', `default experiment should use -O2, got ${experimentRequest?.optLevel}`)
+  assert(experimentRequest?.prefetch === 'adaptive', `default experiment should use adaptive prefetch, got ${experimentRequest?.prefetch}`)
+  assert(experimentRequest?.limit === 100000, `default experiment should use the bounded 100K event limit, got ${experimentRequest?.limit}`)
 
   await closeModal()
   await page.unroute('**/experiment')
@@ -1550,10 +1796,10 @@ async function verifyExperimentShareReopen(url) {
   await openHeaderTool('Experiment')
 
   let modal = page.locator('.experiment-modal')
-  await assertVisible(modal.getByText('Hardware Experiment', { exact: true }), 'shared experiment modal')
+  await assertVisible(modal.getByText('Compare code variants', { exact: true }), 'shared experiment modal')
   assert(await modal.locator('textarea').inputValue() === experimentVariants, 'shared experiment variants should restore before run')
-  await assertVisible(modal.getByText('intel', { exact: true }), 'shared experiment intel chip')
-  await assertVisible(modal.getByText('amd', { exact: true }), 'shared experiment amd chip')
+  await assertVisible(modal.locator('.comparison-profiles summary').getByText('Intel 12th Gen', { exact: true }), 'shared experiment intel chip')
+  await assertVisible(modal.locator('.comparison-profiles summary').getByText('AMD Zen 4', { exact: true }), 'shared experiment amd chip')
 
   await modal.getByRole('button', { name: 'Run', exact: true }).click()
   await assertVisible(modal.getByText('Overall', { exact: true }), 'shared experiment result')
@@ -1563,6 +1809,7 @@ async function verifyExperimentShareReopen(url) {
   assert(experimentRequest?.limit === 200000, `shared experiment limit mismatch: ${experimentRequest?.limit}`)
 
   await closeModal()
+  page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'experiment share copied toast')
   await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-experiment-roundtrip'), null, { timeout: 5000 })
@@ -1573,7 +1820,7 @@ async function verifyExperimentShareReopen(url) {
   await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
   await openHeaderTool('Experiment')
   modal = page.locator('.experiment-modal')
-  await assertVisible(modal.getByText('Hardware Experiment', { exact: true }), 'reopened experiment modal')
+  await assertVisible(modal.getByText('Compare code variants', { exact: true }), 'reopened experiment modal')
   assert(await modal.locator('textarea').inputValue() === experimentVariants, 'short-link experiment variants should restore')
 
   await closeModal()
@@ -1619,7 +1866,8 @@ try {
   browser = await chromium.launch({
     executablePath,
     headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    chromiumSandbox: true,
+    args: ['--disable-dev-shm-usage'],
   })
   page = await browser.newPage()
   page.on('pageerror', error => {
@@ -1652,7 +1900,10 @@ try {
     }),
   }))
 
+  await runSmokeStep('product deep links and task load', () => verifyProductDeepLinks(url))
+  await runSmokeStep('paired latency', () => verifyLatency(url))
   await runSmokeStep('launch surface', () => verifyLaunchSurface(url))
+  await runSmokeStep('share failure privacy', () => verifyShareFailurePrivacy(url))
   await runSmokeStep('result trust panel', () => verifyResultTrustPanel(url))
   await runSmokeStep('legacy result trust panel', () => verifyLegacyResultTrustPanel(url))
   await runSmokeStep('hardware comparison', () => verifyHardwareComparison(url))
