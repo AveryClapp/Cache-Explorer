@@ -448,10 +448,12 @@ function App() {
   const [workloadHistory, setWorkloadHistory] = useState<WorkloadHistoryResponse | null>(null)
   const [workloadHistoryLoading, setWorkloadHistoryLoading] = useState(false)
   const [workloadHistoryError, setWorkloadHistoryError] = useState<string | null>(null)
-  const batchKey = useMemo(() => JSON.stringify([runInputs, runHardwareConfigIds]), [runInputs, runHardwareConfigIds])
-  const experimentKey = useMemo(() => JSON.stringify([
-    batchKey, experimentVariants, experimentVariantSources, selectedExperimentTemplateId,
-  ]), [batchKey, experimentVariants, experimentVariantSources, selectedExperimentTemplateId])
+  // JSON escapes literal line breaks. Join independent key parts without
+  // serializing the full project again for each comparison mode.
+  const batchKey = runInputs + '\n' + useMemo(() => JSON.stringify(runHardwareConfigIds), [runHardwareConfigIds])
+  const experimentKey = batchKey + '\n' + useMemo(() => JSON.stringify([
+    experimentVariants, experimentVariantSources, selectedExperimentTemplateId,
+  ]), [experimentVariants, experimentVariantSources, selectedExperimentTemplateId])
   const { run: compare, value: batchResults = [], running: batchRunning, error: batchError } = useComparison<ComparisonRow[]>(batchKey)
   const { run: experiment, reset: resetExperiment, value: experimentResult, running: experimentRunning, error: experimentError } =
     useComparison<HardwareExperimentResult>(experimentKey)
@@ -671,7 +673,7 @@ function App() {
         vimModeRef.current = null
       }
     }
-  }, [vimMode])
+  }, [vimMode, editorVersion])
 
   // Mobile detection - update on resize
   useEffect(() => {

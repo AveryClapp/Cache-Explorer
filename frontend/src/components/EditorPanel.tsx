@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import Editor, { DiffEditor, loader } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
@@ -98,16 +98,52 @@ export function EditorPanel({
   isMobile,
   mobilePane,
 }: EditorPanelProps) {
+  // Each open tab owns one undo stack. Dispose closed files after Monaco
+  // switches models, and release the rest when leaving the workspace.
+  const modelPath = `inmemory://workspace/${activeFileId}`
+  const models = useRef(new Map<string, editor.ITextModel>())
+  const views = useRef(new WeakMap<editor.ITextModel, editor.ICodeEditorViewState>())
+  function bindEditor(instance: editor.IStandaloneCodeEditor, api: Monaco) {
+    const remember = () => {
+      const model = instance.getModel()
+      if (!model) return
+      models.current.set(model.uri.path.slice(1), model)
+      const state = views.current.get(model)
+      if (state) instance.restoreViewState(state)
+    }
+    remember()
+    instance.onWillChangeModel(() => {
+      const model = instance.getModel()
+      const state = instance.saveViewState()
+      if (model && state) views.current.set(model, state)
+    })
+    instance.onDidChangeModel(remember)
+    onEditorMount(instance, api)
+  }
+  useEffect(() => {
+    const open = models.current
+    return () => {
+      for (const model of open.values()) model.dispose()
+      open.clear()
+    }
+  }, [])
+  useEffect(() => {
+    for (const [id, model] of models.current) {
+      if (!files.some(file => file.id === id)) {
+        model.dispose()
+        models.current.delete(id)
+      }
+    }
+  }, [files])
   const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null)
   const showingDiff = Boolean(diffMode && baselineCode)
   useLayoutEffect(() => () => {
-    // Detach before the React wrapper disposes the two Monaco models.
+    // Only the baseline belongs to the diff. The edited model stays with its tab.
     const diff = diffRef.current
     if (!diff) return
     const models = diff.getModel()
     diff.setModel(null)
     models?.original.dispose()
-    models?.modified.dispose()
     diffRef.current = null
   }, [showingDiff, activeFileId])
   const monacoLanguage = language === 'cpp' ? 'cpp' : language === 'rust' ? 'rust' : language === 'zig' ? 'rust' : 'c'
@@ -172,11 +208,12 @@ export function EditorPanel({
               keepCurrentOriginalModel
               keepCurrentModifiedModel
               original={baselineCode}
+              modifiedModelPath={modelPath}
               modified={code}
               onMount={(editor, monaco) => {
                 diffRef.current = editor
                 const modifiedEditor = editor.getModifiedEditor()
-                onEditorMount(modifiedEditor, monaco)
+                bindEditor(modifiedEditor, monaco)
                 modifiedEditor.onDidChangeModelContent(() => {
                   const newValue = modifiedEditor.getValue()
                   onCodeChange(newValue)
@@ -187,12 +224,15 @@ export function EditorPanel({
           </>
         ) : (
           <Editor
+            path={modelPath}
+            keepCurrentModel
+            saveViewState={false}
             height="100%"
             language={monacoLanguage}
             theme={theme === 'dark' ? 'vs-dark' : 'light'}
             value={code}
             onChange={(value) => !isReadOnly && onCodeChange(value || '')}
-            onMount={onEditorMount}
+            onMount={bindEditor}
             options={{ minimap: { enabled: false }, fontSize: 13, lineNumbers: 'on', scrollBeyondLastLine: false, glyphMargin: true, readOnly: isReadOnly }}
           />
         )}
