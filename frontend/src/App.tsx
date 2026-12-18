@@ -112,7 +112,8 @@ function preloadProductArea(area: ProductArea) {
   if (area === 'lab') void loadHardwareLab()
 }
 
-const RUN_SHORTCUT_LABEL = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘↵' : 'Ctrl+↵'
+const isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
+const RUN_SHORTCUT_LABEL = isApple ? '⌘↵' : 'Ctrl+↵'
 
 function compactCount(value: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
@@ -640,11 +641,13 @@ function App() {
     editorRef.current = editor
     setEditorVersion(v => v + 1)
     monacoRef.current = monaco
-    // Monaco swallows Cmd/Ctrl+K, so bind the command palette inside the editor too.
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => {
-      setShowCommandPalette(true)
-      setCommandQuery('')
-      setSelectedCommandIndex(0)
+    editor.onDidDispose(() => {
+      if (editorRef.current !== editor) return
+      editorRef.current = null
+      monacoRef.current = null
+      decorationsRef.current = []
+      vimModeRef.current?.dispose()
+      vimModeRef.current = null
     })
   }
 
@@ -686,14 +689,19 @@ function App() {
 
   // Keyboard shortcuts
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Cmd+K to open command palette
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+    // Capture before Monaco handles its chord prefix. One listener covers
+    // both editors and avoids registering a global command on every mount.
+    const openPalette = (e: KeyboardEvent) => {
+      const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+      if (primary && !e.altKey && !e.shiftKey && e.code === 'KeyK') {
         e.preventDefault()
+        e.stopPropagation()
         setShowCommandPalette(true)
         setCommandQuery('')
         setSelectedCommandIndex(0)
       }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
       // Ctrl/Cmd + Enter to run
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault()
@@ -704,8 +712,12 @@ function App() {
         setShowCommandPalette(false)
       }
     }
+    window.addEventListener('keydown', openPalette, true)
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', openPalette, true)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
   })
 
   // Load state from URL on mount

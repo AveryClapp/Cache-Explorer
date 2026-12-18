@@ -4,6 +4,8 @@ import react from '@vitejs/plugin-react'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  // monaco-vim still uses the pre-0.58 path for the same editor API.
+  resolve: { alias: { 'monaco-editor/esm/vs': 'monaco-editor' } },
   build: {
     rollupOptions: {
       output: {

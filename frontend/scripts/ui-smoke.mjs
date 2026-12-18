@@ -315,6 +315,22 @@ async function verifyLaunchSurface(url) {
   await assertVisible(page.getByRole('button', { name: 'Share', exact: true }), 'launch share action')
   await assertVisible(page.getByRole('button', { name: /Run analysis ./ }), 'empty-state run action')
 
+  const editor = page.locator('.monaco-editor .view-lines').first()
+  const shortcut = process.platform === 'darwin' ? 'Meta+k' : 'Control+k'
+  await editor.click()
+  await page.keyboard.press(shortcut)
+  await page.locator('.command-input').fill('Enable Vim mode')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.querySelector('.vim-status-bar')?.childElementCount > 0)
+  await editor.click()
+  await page.keyboard.press('i')
+  await assertVisible(page.locator('.vim-status-bar').getByText(/INSERT/).first(), 'Vim insert mode')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(shortcut)
+  await page.locator('.command-input').fill('Disable Vim mode')
+  await page.keyboard.press('Enter')
+  await page.locator('.vim-status-bar').waitFor({ state: 'detached' })
+
   const desktopLayout = await layoutMetrics()
   assert(desktopLayout.linkCount === 3, `expected 3 launch links, saw ${desktopLayout.linkCount}`)
   assert(desktopLayout.target?.includes('Educational'), `unexpected target summary: ${desktopLayout.target}`)
@@ -1508,14 +1524,8 @@ async function verifyShareRoundTrip(url) {
   await openAdvancedSettings()
   assert(await page.locator('.toolbar-toggle').evaluate(element => element.classList.contains('active')), 'loop cache toggle should round-trip active')
 
-  await page.evaluate(() => {
-    window.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'k',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    }))
-  })
+  await page.locator('.monaco-editor .view-lines').first().click()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
   await assertVisible(page.locator('.command-input'), 'command palette input')
   await page.locator('.command-input').fill('share')
   page.once('dialog', dialog => dialog.accept())
@@ -1870,9 +1880,8 @@ try {
     args: ['--disable-dev-shm-usage'],
   })
   page = await browser.newPage()
-  page.on('pageerror', error => {
-    console.error(`[pageerror] ${error.stack || error.message}`)
-  })
+  const pageErrors = []
+  page.on('pageerror', error => pageErrors.push(error.stack || error.message))
   await page.addInitScript(() => {
     window.__copiedText = ''
     Object.defineProperty(navigator, 'clipboard', {
@@ -1914,6 +1923,7 @@ try {
   await runSmokeStep('experiment share reopen', () => verifyExperimentShareReopen(url))
   await runSmokeStep('share round trip', () => verifyShareRoundTrip(url))
   await runSmokeStep('socket close fallback', () => verifySocketCloseFallback(url))
+  assert(!pageErrors.length, `Unexpected browser errors:\n${pageErrors.join('\n')}`)
   console.log(`UI smoke passed (${url})`)
 } catch (error) {
   if (page) {
