@@ -487,7 +487,22 @@ void test_install_evicts_dirty() {
   std::cout << "[PASS] test_install_evicts_dirty\n";
 }
 
+void test_cold_bitmap_boundaries() {
+  for (int width : {32, 64, 128}) {
+    CacheLevel cache(CacheConfig{1, 1, width});
+    for (int pass = 0; pass < 2; ++pass) {
+      for (uint64_t line : {63ULL, 64ULL, 65ULL, 127ULL, 63ULL, (1ULL << 55) + 63})
+        cache.access(line * width + 1, false);
+      // Reset clears history but preserves resident lines 64 and 65.
+      assert(cache.get_stats().compulsory_misses == (pass ? 3 : 5));
+      assert(cache.get_stats().hits == (pass ? 2 : 0));
+      cache.reset_stats();
+    }
+  }
+}
+
 int main() {
+  test_cold_bitmap_boundaries();
   std::cout << "Running CacheLevel tests...\n\n";
 
   // Config validation

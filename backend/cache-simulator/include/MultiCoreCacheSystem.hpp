@@ -69,21 +69,21 @@ private:
     uint32_t thread_id;
     uint32_t byte_offset;
     bool is_write;
-    std::string file;
+    uint8_t repeats;
     uint32_t line;
+    std::string file;
   };
   struct LineHistory {
     std::vector<LineAccess> samples;
     uint64_t total_accesses = 0;
-    uint32_t first_thread = 0;
-    uint32_t first_offset = 0;
-    bool initialized = false;
+    void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
     bool multiple_threads = false;
     bool multiple_offsets = false;
     bool has_write = false;
   };
   static constexpr size_t max_tracked_lines = 65536;
   static constexpr size_t max_samples_per_line = 64;
+  static_assert(max_samples_per_line > 1 && max_samples_per_line <= UINT8_MAX);
   static constexpr size_t max_tracked_threads = 65536;
   static constexpr size_t max_prefetched_lines_per_core = 65536;
   std::unordered_map<uint64_t, LineHistory> line_accesses;

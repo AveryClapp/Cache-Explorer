@@ -39,7 +39,7 @@ void MultiCoreTraceProcessor::process_line_access(const TraceEvent &event,
 
     if (event_callback) {
         event_callback({result.l1_hit, result.l2_hit, result.l3_hit,
-                        line_addr, event.size, event.file, event.line});
+                        line_addr, event.size, event.file, event.line, is_write, access_addr});
     }
 }
 

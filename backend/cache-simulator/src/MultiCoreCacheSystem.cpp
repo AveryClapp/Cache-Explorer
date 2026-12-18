@@ -82,6 +82,32 @@ void MultiCoreCacheSystem::issue_prefetches(int core, uint64_t miss_addr,
   }
 }
 
+void MultiCoreCacheSystem::LineHistory::record(
+    uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line) {
+  ++total_accesses;
+  has_write |= write;
+  if (!samples.empty()) {
+    const bool other_thread = thread != samples.front().thread_id;
+    const bool other_offset = offset != samples.front().byte_offset;
+    multiple_threads |= other_thread;
+    multiple_offsets |= other_offset;
+
+    // Retain the first 63 samples and the latest differing witness once full.
+    // Equal adjacent accesses share a run, expanded only for reported lines.
+    if (total_accesses > max_samples_per_line) {
+      if (!other_thread && !other_offset) return;
+      if (--samples.back().repeats == 0) samples.pop_back();
+    }
+    auto &last = samples.back();
+    if (last.thread_id == thread && last.byte_offset == offset && last.is_write == write &&
+        last.line == line && last.file == file) {
+      ++last.repeats;
+      return;
+    }
+  }
+  samples.push_back({thread, offset, write, 1, line, std::string(file)});
+}
+
 void MultiCoreCacheSystem::track_access_for_false_sharing(
     uint64_t addr, uint32_t thread_id, bool is_write, std::string_view file,
     uint32_t line) {
@@ -96,24 +122,7 @@ void MultiCoreCacheSystem::track_access_for_false_sharing(
   }
 
   auto &history = existing->second;
-  LineAccess sample{thread_id, byte_offset, is_write, std::string(file), line};
-  history.total_accesses++;
-  if (!history.initialized) {
-    history.first_thread = thread_id;
-    history.first_offset = byte_offset;
-    history.initialized = true;
-  } else {
-    history.multiple_threads |= thread_id != history.first_thread;
-    history.multiple_offsets |= byte_offset != history.first_offset;
-  }
-  history.has_write |= is_write;
-
-  if (history.samples.size() < max_samples_per_line) {
-    history.samples.push_back(std::move(sample));
-  } else if (thread_id != history.first_thread || byte_offset != history.first_offset) {
-    history.samples.back() = std::move(sample);
-  }
-
+  history.record(thread_id, byte_offset, is_write, file, line);
   if (history.multiple_threads && history.multiple_offsets && history.has_write) {
     if (false_sharing_lines.insert(line_addr).second) {
       false_sharing_count++;
@@ -267,11 +276,11 @@ MultiCoreCacheSystem::get_false_sharing_reports() const {
     if (it != line_accesses.end()) {
       report.total_accesses = it->second.total_accesses;
       for (const auto &a : it->second.samples) {
-        report.accesses.push_back({line_addr, a.file, a.line, a.thread_id,
-                                   a.is_write, a.byte_offset});
+        report.accesses.insert(report.accesses.end(), a.repeats,
+            {line_addr, a.file, a.line, a.thread_id, a.is_write, a.byte_offset});
       }
     }
-    reports.push_back(report);
+    reports.push_back(std::move(report));
   }
   return reports;
 }

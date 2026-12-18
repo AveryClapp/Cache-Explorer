@@ -18,10 +18,17 @@ struct TraceCodeLocation {
   }
 };
 
-struct TraceEvent {
-  // Basic event properties
-  bool is_write = false;
-  bool is_icache = false;  // true for instruction fetch events
+// The decoded operation is copied as a unit into the replay buffer.
+// These bit fields are internal only, never a wire or on-disk format.
+struct TraceOperation {
+  uint16_t is_write : 1, is_icache : 1, is_prefetch : 1, is_vector : 1;
+  uint16_t is_atomic : 1, is_rmw : 1, is_cmpxchg : 1;
+  uint16_t is_memcpy : 1, is_memset : 1, is_memmove : 1, is_branch : 1;
+  uint16_t prefetch_hint : 2;  // T0, T1, T2 or NTA
+};
+
+struct TraceEvent : TraceOperation {
+  TraceEvent() : TraceOperation{} {}
   uint64_t address = 0;
   uint32_t size = 0;
   std::string file;
@@ -37,22 +44,6 @@ struct TraceEvent {
   std::optional<uint32_t> code_site_id;
   std::optional<TraceCodeLocation> code_location;
 
-  // Software prefetch hints (__builtin_prefetch)
-  bool is_prefetch = false;
-  uint8_t prefetch_hint = 0;  // 0=T0 (all), 1=T1 (L2+), 2=T2 (L3), 3=NTA
-
-  // Vector/SIMD operations (AVX, SSE)
-  bool is_vector = false;
-
-  // Atomic operations (std::atomic, atomicrmw, cmpxchg)
-  bool is_atomic = false;
-  bool is_rmw = false;      // Read-modify-write (fetch_add, etc.)
-  bool is_cmpxchg = false;  // Compare-and-swap
-
-  // Memory intrinsics (memcpy, memset, memmove)
-  bool is_memcpy = false;
-  bool is_memset = false;
-  bool is_memmove = false;
   uint64_t src_address = 0;  // Source address for memcpy/memmove
 
   // Control flow: conditional branch direction (for branch prediction)
@@ -60,7 +51,6 @@ struct TraceEvent {
   // `branch_taken` is the runtime direction. `address` is also populated from
   // the trace for backwards compatibility, but branch events are not memory
   // accesses.
-  bool is_branch = false;
   uint64_t branch_id = 0;
   bool branch_taken = false;
   // Optional static machine-code target direction, not the runtime outcome.
@@ -77,6 +67,8 @@ struct EventResult {
   uint32_t size;
   std::string file;
   uint32_t line;
+  bool is_write;
+  uint64_t access_address;
 };
 
 template <class UInt>

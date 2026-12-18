@@ -95,7 +95,21 @@ void test_false_sharing_history_is_sampled_and_counted() {
   std::cout << "[PASS] test_false_sharing_history_is_sampled_and_counted\n";
 }
 
+void test_repeated_sharing_witness() {
+  MultiCoreTraceProcessor processor(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+  for (int i = 0; i < 65; ++i) processor.process(*parse_trace_event("S 0x1000 4 a.c:1 T1"));
+  processor.process(*parse_trace_event("S 0x1004 4 b.c:2 T2"));
+  processor.process(*parse_trace_event("S 0x1008 4 c.c:3 T2"));
+  processor.process(*parse_trace_event("S 0x1000 4 a.c:1 T1"));
+  const auto reports = processor.get_false_sharing_reports();
+  assert(reports.size() == 1 && reports[0].total_accesses == 68);
+  const auto &samples = reports[0].accesses;
+  assert(samples.size() == 64 && samples.back().file == "c.c" && samples.back().byte_offset == 8);
+  for (size_t i = 0; i < 63; ++i) assert(samples[i].file == "a.c");
+}
+
 int main() {
+  test_repeated_sharing_witness();
   std::cout << "=== Multi-Core Trace Processor Tests ===\n\n";
 
   test_false_sharing_preserves_byte_offsets();

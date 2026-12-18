@@ -4,6 +4,7 @@
 #include "../include/OptimizationSuggester.hpp"
 #include "../include/SegmentCache.hpp"
 #include "../include/TraceParser.hpp"
+#include "../include/TraceBatch.hpp"
 #include "../include/TraceProcessor.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -227,41 +228,17 @@ static void write_advanced_stats(std::ostream &out, const Processor &processor) 
   }
 }
 
-// Defer the processor choice until all thread IDs are known. Keep ordinary
-// traces in fixed blocks so growing the batch never moves previous events.
-// Only segment replay needs a single, random-access vector.
-class TraceBatch {
-  std::vector<std::vector<TraceEvent>> blocks;
-  size_t count = 0;
-  const bool segmented;
-public:
-  explicit TraceBatch(bool segmented) : segmented(segmented) {}
-  void append(TraceEvent &&event) {
-    if (blocks.empty() || (!segmented && blocks.back().size() == blocks.back().capacity()))
-      blocks.emplace_back().reserve(4096);
-    blocks.back().push_back(std::move(event));
-    ++count;
-  }
-  size_t size() const { return count; }
-  bool empty() const { return count == 0; }
-  template <typename Processor> void replay(Processor &processor) const {
-    for (const auto &block : blocks)
-      for (const auto &event : block) processor.process(event);
-  }
-  const std::vector<TraceEvent> &segments() const { return blocks.front(); }
-};
-
 template <typename Processor>
 static cache_explorer::CachedSegmentResult process_batch(
     Processor &processor, const TraceBatch &batch, const SimulatorOptions &opts) {
   using namespace cache_explorer;
   CachedSegmentResult skipped;
   if (!opts.cache_segments || batch.empty()) {
-    batch.replay(processor);
+    batch.replay(processor, 0, batch.size());
     return skipped;
   }
 
-  const auto &events = batch.segments();
+  const auto &events = batch;
   SegmentCache cache(opts.segment_size, 10000);
 
   size_t i = 0;
@@ -299,9 +276,7 @@ static cache_explorer::CachedSegmentResult process_batch(
       auto tlb_before      = processor.get_cache_system().get_tlb_stats();
 
       size_t segment_end = std::min(i + opts.segment_size, events.size());
-      for (size_t j = i; j < segment_end; j++) {
-        processor.process(events[j]);
-      }
+      batch.replay(processor, i, segment_end);
 
       auto stats_after = processor.get_stats();
       auto tlb_after   = processor.get_cache_system().get_tlb_stats();
@@ -565,18 +540,19 @@ static int run_simulator(int argc, char *argv[]) {
     size_t batch_size = 50;  // Batch events for efficiency
     size_t batch_count = 0;
 
-    // Buffer for recent events to include in progress updates
-    struct TimelineEvent {
-      size_t index;
-      bool is_write;
-      bool is_icache;
-      int hit_level;  // 1=L1, 2=L2, 3=L3, 4=memory
-      uint64_t address;  // Memory address for cache visualization
-      std::string file;
-      uint32_t line;
-    };
-    std::vector<TimelineEvent> recent_events;
+    // A copy may touch thousands of cache lines. Retain its source once.
+    std::vector<JsonOutput::TimelineEvent> recent_events;
     recent_events.reserve(batch_size);
+    processor.set_event_callback([&](const EventResult &result) {
+      // Source reads and destination writes form separate contiguous ranges.
+      if (recent_events.empty() || recent_events.back().index != event_count ||
+          recent_events.back().is_write != result.is_write) {
+        recent_events.push_back({event_count, result.is_write, uint32_t(cfg.l1_data.line_size),
+                                 {}, result.access_address, result.file, result.line});
+      }
+      recent_events.back().hit_levels.push_back(
+          result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : 4);
+    });
 
     auto flush_progress = [&] {
       auto stats = processor.get_stats();
@@ -586,54 +562,11 @@ static int run_simulator(int argc, char *argv[]) {
         l1_total.misses += l1.misses;
         l1_total.writebacks += l1.writebacks;
       }
-      std::cout << "{\"type\":\"progress\""
-                << ",\"events\":" << event_count
-                << ",\"threads\":" << processor.get_thread_count()
-                << ",\"l1d\":{\"hits\":" << l1_total.hits << ",\"misses\":" << l1_total.misses << "}"
-                << ",\"l2\":{\"hits\":" << stats.l2.hits << ",\"misses\":" << stats.l2.misses << "}"
-                << ",\"l3\":{\"hits\":" << stats.l3.hits << ",\"misses\":" << stats.l3.misses << "}"
-                << ",\"coherence\":" << stats.coherence_invalidations
-                << ",\"timeline\":[";
-      for (size_t i = 0; i < recent_events.size(); i++) {
-        if (i > 0) std::cout << ",";
-        const auto& e = recent_events[i];
-        std::cout << "{\"i\":" << e.index
-                  << ",\"t\":\"" << (e.is_icache ? "I" : (e.is_write ? "W" : "R")) << "\""
-                  << ",\"l\":" << e.hit_level
-                  << ",\"a\":" << e.address;
-        if (!e.file.empty()) {
-          std::cout << ",\"f\":\"" << JsonOutput::escape(e.file) << "\",\"n\":" << e.line;
-        }
-        std::cout << "}";
-      }
-      std::cout << "]}\n" << std::flush;
+      JsonOutput::write_stream_progress(std::cout, event_count, processor.get_thread_count(),
+          l1_total, stats.l2, stats.l3, stats.coherence_invalidations, recent_events);
       recent_events.clear();
       batch_count = 0;
     };
-
-    // Track current event for callback
-    const TraceEvent* current_event = nullptr;
-    size_t current_index = 0;
-
-    // Set up callback to capture hit level for each access
-    processor.set_event_callback([&](const EventResult& result) {
-      if (current_event) {
-        int level = 4;  // memory by default
-        if (result.l1_hit) level = 1;
-        else if (result.l2_hit) level = 2;
-        else if (result.l3_hit) level = 3;
-
-        recent_events.push_back({
-          current_index,
-          current_event->is_write,
-          current_event->is_icache,
-          level,
-          current_event->address,
-          current_event->file,
-          current_event->line
-        });
-      }
-    });
 
     // Output header with multicore info
     JsonOutput::write_stream_start(std::cout, config_name, true);
@@ -655,10 +588,7 @@ static int run_simulator(int argc, char *argv[]) {
       }
 
       event_count++;
-      current_index = event_count;
-      current_event = &event;
       processor.process(event);
-      current_event = nullptr;
       batch_count++;
 
       if (batch_count >= batch_size) flush_progress();
@@ -709,7 +639,7 @@ static int run_simulator(int argc, char *argv[]) {
   }
 
   // Batch mode: Read all events first to detect thread count
-  TraceBatch events(opts.cache_segments);
+  TraceBatch events;
   bool has_code_locations = false;
   std::unordered_set<uint32_t> threads;
 
@@ -734,7 +664,7 @@ static int run_simulator(int argc, char *argv[]) {
       }
       threads.insert(event.thread_id);
       has_code_locations |= event.code_location.has_value();
-      events.append(std::move(event));
+      events.append(event);
     }
   }
 

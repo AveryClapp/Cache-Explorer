@@ -2,7 +2,7 @@
 
 #include <cstdlib>
 #include <stdexcept>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 #include "../profiles/CacheConfig.hpp"
@@ -35,7 +35,7 @@ private:
 
   // For 3C miss classification (can be disabled for performance)
   bool track_3c_misses_ = true;
-  std::unordered_set<uint64_t> ever_accessed;  // Track compulsory misses
+  std::unordered_map<uint64_t, uint64_t> ever_accessed;  // 64 line numbers per bitmap
   uint64_t unique_lines_accessed = 0;          // For capacity estimation
   std::vector<uint64_t> set_unique_lines;      // Track unique lines per set for conflict detection
 

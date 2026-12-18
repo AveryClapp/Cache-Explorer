@@ -49,4 +49,10 @@ for flags in (["--json"], ["--stream"]):
     sharing = simulate(b"S 0x1000 4 a.c:1 T1\nS 0x1004 4 a.c:2 T2\n", "educational")
     report = sharing["falseSharing"][0]
     assert (report["accesses"] if flags == ["--stream"] else report["accessCount"]) == 2
+# Unaligned source and destination ranges must keep their own addresses and direction.
+frames = subprocess.check_output([sim, "--stream", "--config", "educational"],
+    input=b"M 0x103f 0x207e 8 a.c:7 T1\n").splitlines()
+timeline = json.loads(frames[1])["timeline"]
+assert [(e["i"], e["t"], e["a"]) for e in timeline] == [
+    (1, "R", 0x207e), (1, "R", 0x2080), (1, "W", 0x103f), (1, "W", 0x1040)]
 print("Trace pipe, batch boundary and advanced counter checks passed")

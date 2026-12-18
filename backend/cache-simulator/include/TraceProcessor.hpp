@@ -73,8 +73,8 @@ private:
   AccessTracker accesses;
 
   // Helper to process a single cache line access
-  void process_line_access(const TraceEvent &event, uint64_t line_addr,
-                           bool is_write, bool is_icache, uint32_t instructions = 0);
+  void process_line_access(const TraceEvent &event, const CacheLineAccess &access,
+                           uint32_t instructions);
 
 public:
   explicit TraceProcessor(const CacheHierarchyConfig &cfg);

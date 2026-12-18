@@ -1,4 +1,5 @@
 #include "../include/JsonOutput.hpp"
+#include <charconv>
 #include <cstdio>
 #include "../include/PipelineModel.hpp"
 #include <algorithm>
@@ -827,17 +828,41 @@ void JsonOutput::write_stream_progress(std::ostream& out, size_t event_count,
         << ",\"coherence\":" << coherence_invalidations
         << ",\"timeline\":[";
 
-    for (size_t i = 0; i < timeline.size(); i++) {
-        if (i > 0) out << ",";
-        const auto& e = timeline[i];
-        out << "{\"i\":" << e.index
-            << ",\"t\":\"" << (e.is_icache ? "I" : (e.is_write ? "W" : "R")) << "\""
-            << ",\"l\":" << e.hit_level
-            << ",\"a\":" << e.address;
-        if (!e.file.empty()) {
-            out << ",\"f\":\"" << escape(e.file) << "\",\"n\":" << e.line;
+    // A single copy can expand to many thousands of timeline entries.
+    // Batch small writes without materializing the complete JSON frame.
+    std::string chunk;
+    chunk.reserve(4096);
+    auto number = [&](uint64_t value) {
+        char digits[20];
+        chunk.append(digits, std::to_chars(digits, digits + sizeof digits, value).ptr);
+    };
+    bool first = true;
+    for (const auto& e : timeline) {
+        const auto file = escape(e.file);
+        auto address = e.address;
+        for (unsigned level : e.hit_levels) {
+            if (!first) chunk += ',';
+            first = false;
+            chunk += "{\"i\":";
+            number(e.index);
+            chunk += e.is_write ? ",\"t\":\"W\",\"l\":" : ",\"t\":\"R\",\"l\":";
+            number(level);
+            chunk += ",\"a\":";
+            number(address);
+            address = (address & ~(uint64_t(e.line_size) - 1)) + e.line_size;
+            if (!file.empty()) {
+                chunk += ",\"f\":\"";
+                chunk += file;
+                chunk += "\",\"n\":";
+                number(e.line);
+            }
+            chunk += '}';
+            if (chunk.size() >= 64 * 1024) {
+                out << chunk;
+                chunk.clear();
+            }
         }
-        out << "}";
     }
+    out << chunk;
     out << "]}\n" << std::flush;
 }

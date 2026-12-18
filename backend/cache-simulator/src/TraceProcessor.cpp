@@ -24,8 +24,9 @@ std::string format_percent(double share) {
 } // namespace
 
 void TraceProcessor::process_line_access(const TraceEvent &event,
-                                         uint64_t line_addr, bool is_write,
-                                         bool is_icache, uint32_t instructions) {
+                                         const CacheLineAccess &access, uint32_t instructions) {
+  const auto [line_addr, access_addr, is_write] = access;
+  const bool is_icache = event.is_icache;
   SystemAccessResult result;
   const auto before = cache.get_l1d().get_stats();
   const auto useful_before = cache.get_prefetch_stats().prefetches_useful;
@@ -73,7 +74,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
 
   if (event_callback) {
     event_callback({result.l1_hit, result.l2_hit, result.l3_hit, line_addr,
-                    event.size, event.file, event.line});
+                    event.size, event.file, event.line, is_write, access_addr});
   }
 }
 
@@ -140,7 +141,7 @@ void TraceProcessor::process(const TraceEvent &event) {
   // Charge fetch stalls on every line, but count a block's instructions once.
   uint32_t instructions = event.is_icache ? event.size / 4 : 0;
   accesses.process(event, line_size, [&](const CacheLineAccess &line) {
-    process_line_access(event, line.line_address, line.is_write, event.is_icache, instructions);
+    process_line_access(event, line, instructions);
     instructions = 0;
   });
 }

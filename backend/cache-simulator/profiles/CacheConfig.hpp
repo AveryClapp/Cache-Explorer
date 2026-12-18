@@ -207,6 +207,13 @@ struct CacheConfig {
   EvictionPolicy policy = EvictionPolicy::LRU;
   WritePolicy write_policy = WritePolicy::Back;
 
+  static constexpr CacheConfig data(CacheSize kb, int ways, EvictionPolicy policy) {
+    return {kb, ways, 64, policy, WritePolicy::Back};
+  }
+  static constexpr CacheConfig instruction(CacheSize kb, int ways, EvictionPolicy policy) {
+    return {kb, ways, 64, policy, WritePolicy::ReadOnly};
+  }
+
   [[nodiscard]] constexpr bool is_valid() const noexcept {
     if (kb_size == 0 || associativity <= 0 || line_size <= 0) return false;
     if ((line_size & (line_size - 1)) != 0) return false;

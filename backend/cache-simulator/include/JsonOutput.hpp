@@ -273,8 +273,8 @@ public:
     struct TimelineEvent {
         size_t index;
         bool is_write;
-        bool is_icache;
-        int hit_level;  // 1=L1, 2=L2, 3=L3, 4=memory
+        uint32_t line_size;
+        std::vector<uint8_t> hit_levels;  // One per cache-line access, 1=L1 ... 4=memory
         uint64_t address;
         std::string file;
         uint32_t line;

@@ -436,8 +436,8 @@ void test_write_stream_progress() {
   JsonOutput::TimelineEvent e;
   e.index = 1;
   e.is_write = false;
-  e.is_icache = false;
-  e.hit_level = 1;
+  e.line_size = 64;
+  e.hit_levels = {1, 4};
   e.address = 0x1000;
   e.file = "test.c";
   e.line = 10;
@@ -450,6 +450,7 @@ void test_write_stream_progress() {
   assert(json.find("\"events\":110") != std::string::npos);
   assert(json.find("\"threads\":2") != std::string::npos);
   assert(json.find("\"timeline\"") != std::string::npos);
+  assert(json.find(R"("l":1,"a":4096,"f":"test.c","n":10},{"i":1,"t":"R","l":4,"a":4160)") != std::string::npos);
   std::cout << "[PASS] test_write_stream_progress\n";
 }
 

@@ -3,26 +3,10 @@
 
 inline CacheHierarchyConfig make_intel_12th_gen_config() {
   return {
-      .l1_data = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1024,
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 32768,
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::PLRU),
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),
+      .l2 = CacheConfig::data(1024, 8, EvictionPolicy::PLRU),
+      .l3 = CacheConfig::data(32768, 16, EvictionPolicy::PLRU),
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default(),
       .latency = LatencyConfig::intel_default()};
@@ -30,26 +14,10 @@ inline CacheHierarchyConfig make_intel_12th_gen_config() {
 
 inline CacheHierarchyConfig make_amd_zen4_config() {
   return {
-      .l1_data = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1024,
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 32768,
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(1024, 8, EvictionPolicy::LRU),
+      .l3 = CacheConfig::data(32768, 16, EvictionPolicy::PLRU),
       .inclusion_policy = InclusionPolicy::Exclusive,
       .prefetch = PrefetchConfig::amd_default(),
       .latency = LatencyConfig::amd_default()};
@@ -57,26 +25,10 @@ inline CacheHierarchyConfig make_amd_zen4_config() {
 
 inline CacheHierarchyConfig make_apple_m_series_config() {
   return {
-      .l1_data = {.kb_size = 64,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 128,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 4096,
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 32768,
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(64, 8, EvictionPolicy::PLRU),
+      .l1_inst = CacheConfig::instruction(128, 8, EvictionPolicy::PLRU),
+      .l2 = CacheConfig::data(4096, 16, EvictionPolicy::PLRU),
+      .l3 = CacheConfig::data(32768, 16, EvictionPolicy::PLRU),
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::apple_default(),
       .latency = LatencyConfig::apple_default(),
@@ -88,26 +40,10 @@ inline CacheHierarchyConfig make_apple_m_series_config() {
 // Intel 14th Gen (Raptor Lake Refresh) - P-cores
 inline CacheHierarchyConfig make_intel_14th_gen_config() {
   return {
-      .l1_data = {.kb_size = 48,        // 48KB L1D per P-core
-                  .associativity = 12,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 2048,           // 2MB L2 per P-core
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 36864,          // 36MB shared L3
-             .associativity = 18,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(48, 12, EvictionPolicy::PLRU),  // 48KB L1D per P-core
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),
+      .l2 = CacheConfig::data(2048, 16, EvictionPolicy::PLRU),  // 2MB L2 per P-core
+      .l3 = CacheConfig::data(36864, 18, EvictionPolicy::PLRU),  // 36MB shared L3
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default()};
 }
@@ -115,26 +51,10 @@ inline CacheHierarchyConfig make_intel_14th_gen_config() {
 // AMD Zen 3 (Ryzen 5000 series)
 inline CacheHierarchyConfig make_amd_zen3_config() {
   return {
-      .l1_data = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 512,            // 512KB L2 per core
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 32768,          // 32MB shared L3 (per CCX)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(512, 8, EvictionPolicy::LRU),  // 512KB L2 per core
+      .l3 = CacheConfig::data(32768, 16, EvictionPolicy::LRU),  // 32MB shared L3 (per CCX)
       .inclusion_policy = InclusionPolicy::Exclusive,
       .prefetch = PrefetchConfig::amd_default()};  // Zen uses victim cache
 }
@@ -142,26 +62,10 @@ inline CacheHierarchyConfig make_amd_zen3_config() {
 // AWS Graviton 3 (ARM Neoverse V1)
 inline CacheHierarchyConfig make_aws_graviton3_config() {
   return {
-      .l1_data = {.kb_size = 64,
-                  .associativity = 4,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 64,
-                  .associativity = 4,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1024,           // 1MB L2 per core
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 32768,          // 32MB shared L3
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(64, 4, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(64, 4, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(1024, 8, EvictionPolicy::LRU),  // 1MB L2 per core
+      .l3 = CacheConfig::data(32768, 16, EvictionPolicy::LRU),  // 32MB shared L3
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::arm_default(),
       .issue_width = 5,
@@ -171,26 +75,10 @@ inline CacheHierarchyConfig make_aws_graviton3_config() {
 // Apple M2 Pro/Max
 inline CacheHierarchyConfig make_apple_m2_config() {
   return {
-      .l1_data = {.kb_size = 128,       // 128KB L1D (P-cores)
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 192,       // 192KB L1I (P-cores)
-                  .associativity = 6,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 16384,          // 16MB shared L2 (P-core cluster)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 24576,          // 24MB SLC (System Level Cache)
-             .associativity = 12,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(128, 8, EvictionPolicy::PLRU),  // 128KB L1D (P-cores)
+      .l1_inst = CacheConfig::instruction(192, 6, EvictionPolicy::PLRU),  // 192KB L1I (P-cores)
+      .l2 = CacheConfig::data(16384, 16, EvictionPolicy::PLRU),  // 16MB shared L2 (P-core cluster)
+      .l3 = CacheConfig::data(24576, 12, EvictionPolicy::PLRU),  // 24MB SLC (System Level Cache)
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::apple_default(),
       .issue_width = 8,
@@ -201,26 +89,10 @@ inline CacheHierarchyConfig make_apple_m2_config() {
 // Embedded/IoT (typical Cortex-A53)
 inline CacheHierarchyConfig make_embedded_config() {
   return {
-      .l1_data = {.kb_size = 32,
-                  .associativity = 4,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 2,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 512,
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 0,              // No L3
-             .associativity = 1,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 4, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(32, 2, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(512, 8, EvictionPolicy::LRU),
+      .l3 = CacheConfig::data(0, 1, EvictionPolicy::LRU),  // No L3
       .inclusion_policy = InclusionPolicy::Inclusive,
       .prefetch = PrefetchConfig::none(),  // Simple embedded, minimal prefetch
       .issue_width = 2,
@@ -231,26 +103,10 @@ inline CacheHierarchyConfig make_embedded_config() {
 // Intel Xeon Scalable (Ice Lake Server)
 inline CacheHierarchyConfig make_intel_xeon_config() {
   return {
-      .l1_data = {.kb_size = 48,
-                  .associativity = 12,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1280,          // 1.25MB L2 per core
-             .associativity = 20,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 49152,         // 48MB shared L3
-             .associativity = 12,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(48, 12, EvictionPolicy::PLRU),
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),
+      .l2 = CacheConfig::data(1280, 20, EvictionPolicy::PLRU),  // 1.25MB L2 per core
+      .l3 = CacheConfig::data(49152, 12, EvictionPolicy::PLRU),  // 48MB shared L3
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default(),
       .issue_width = 6,
@@ -263,26 +119,10 @@ inline CacheHierarchyConfig make_intel_xeon_config() {
 // Real: 105MB/15-way (114688 sets) → Sim: 96MB/12-way (131072 sets)
 inline CacheHierarchyConfig make_xeon_8488c_config() {
   return {
-      .l1_data = {.kb_size = 48,       // 48KB L1D per core (64 sets)
-                  .associativity = 12,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,       // 32KB L1I per core (64 sets)
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 2048,          // 2MB L2 per core (2048 sets)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 98304,         // 96MB shared L3 (131072 sets)
-             .associativity = 12,      // Adjusted from 15 for power-of-2 sets
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(48, 12, EvictionPolicy::PLRU),  // 48KB L1D per core (64 sets)
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),  // 32KB L1I per core (64 sets)
+      .l2 = CacheConfig::data(2048, 16, EvictionPolicy::PLRU),  // 2MB L2 per core (2048 sets)
+      .l3 = CacheConfig::data(98304, 12, EvictionPolicy::PLRU),  // 96MB shared L3 (131072 sets), Adjusted from 15 for power-of-2 sets
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default(),
       .issue_width = 6,
@@ -292,26 +132,10 @@ inline CacheHierarchyConfig make_xeon_8488c_config() {
 // AMD EPYC (Milan/Genoa)
 inline CacheHierarchyConfig make_amd_epyc_config() {
   return {
-      .l1_data = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 512,
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 262144,        // 256MB shared L3 (full socket)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(512, 8, EvictionPolicy::LRU),
+      .l3 = CacheConfig::data(262144, 16, EvictionPolicy::LRU),  // 256MB shared L3 (full socket)
       .inclusion_policy = InclusionPolicy::Exclusive,
       .prefetch = PrefetchConfig::amd_default(),
       .issue_width = 6,
@@ -321,26 +145,10 @@ inline CacheHierarchyConfig make_amd_epyc_config() {
 // Raspberry Pi 4 (Cortex-A72)
 inline CacheHierarchyConfig make_raspberry_pi4_config() {
   return {
-      .l1_data = {.kb_size = 32,
-                  .associativity = 2,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 48,
-                  .associativity = 3,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1024,          // 1MB shared L2
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 0,             // No L3
-             .associativity = 1,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 2, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(48, 3, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(1024, 16, EvictionPolicy::LRU),  // 1MB shared L2
+      .l3 = CacheConfig::data(0, 1, EvictionPolicy::LRU),  // No L3
       .inclusion_policy = InclusionPolicy::Inclusive,
       .prefetch = PrefetchConfig::arm_default(),
       .issue_width = 2,
@@ -351,26 +159,10 @@ inline CacheHierarchyConfig make_raspberry_pi4_config() {
 // Apple M3 Pro/Max (latest)
 inline CacheHierarchyConfig make_apple_m3_config() {
   return {
-      .l1_data = {.kb_size = 128,      // 128KB L1D (P-cores)
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 192,      // 192KB L1I (P-cores)
-                  .associativity = 6,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 32768,         // 32MB shared L2 (P-core cluster)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 32768,         // 32MB SLC
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(128, 8, EvictionPolicy::PLRU),  // 128KB L1D (P-cores)
+      .l1_inst = CacheConfig::instruction(192, 6, EvictionPolicy::PLRU),  // 192KB L1I (P-cores)
+      .l2 = CacheConfig::data(32768, 16, EvictionPolicy::PLRU),  // 32MB shared L2 (P-core cluster)
+      .l3 = CacheConfig::data(32768, 16, EvictionPolicy::PLRU),  // 32MB SLC
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::apple_default(),
       .issue_width = 8,
@@ -380,26 +172,10 @@ inline CacheHierarchyConfig make_apple_m3_config() {
 
 inline CacheHierarchyConfig make_educational_config() {
   return {
-      .l1_data = {.kb_size = 1,
-                  .associativity = 2,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 1,
-                  .associativity = 2,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 4,
-             .associativity = 4,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 16,
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(1, 2, EvictionPolicy::LRU),
+      .l1_inst = CacheConfig::instruction(1, 2, EvictionPolicy::LRU),
+      .l2 = CacheConfig::data(4, 4, EvictionPolicy::LRU),
+      .l3 = CacheConfig::data(16, 8, EvictionPolicy::LRU),
       .inclusion_policy = InclusionPolicy::Inclusive,
       .prefetch = PrefetchConfig::none(),  // Educational: no prefetch for clarity
       .latency = LatencyConfig::educational_default(),
@@ -415,26 +191,10 @@ inline CacheHierarchyConfig make_educational_config() {
 // Reference: SiFive U74 Core Complex Manual
 inline CacheHierarchyConfig make_sifive_u74_config() {
   return {
-      .l1_data = {.kb_size = 32,        // 32KB L1D per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per core
-                  .associativity = 4,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 2048,           // 2MB shared L2 (coherent)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 0,              // No L3 on U74
-             .associativity = 1,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),  // 32KB L1D per core
+      .l1_inst = CacheConfig::instruction(32, 4, EvictionPolicy::LRU),  // 32KB L1I per core
+      .l2 = CacheConfig::data(2048, 16, EvictionPolicy::LRU),  // 2MB shared L2 (coherent)
+      .l3 = CacheConfig::data(0, 1, EvictionPolicy::LRU),  // No L3 on U74
       .inclusion_policy = InclusionPolicy::Inclusive,
       .prefetch = PrefetchConfig::riscv_default()};
 }
@@ -443,26 +203,10 @@ inline CacheHierarchyConfig make_sifive_u74_config() {
 // Reference: SiFive Performance P670 Core Complex Manual
 inline CacheHierarchyConfig make_sifive_p670_config() {
   return {
-      .l1_data = {.kb_size = 32,        // 32KB L1D per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per core
-                  .associativity = 4,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 256,            // 256KB private L2 per core
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 8192,           // 8MB shared L3 (cluster cache)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),  // 32KB L1D per core
+      .l1_inst = CacheConfig::instruction(32, 4, EvictionPolicy::LRU),  // 32KB L1I per core
+      .l2 = CacheConfig::data(256, 8, EvictionPolicy::LRU),  // 256KB private L2 per core
+      .l3 = CacheConfig::data(8192, 16, EvictionPolicy::LRU),  // 8MB shared L3 (cluster cache)
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::riscv_default()};
 }
@@ -475,26 +219,10 @@ inline CacheHierarchyConfig make_sifive_p670_config() {
 // Reference: Intel Optimization Manual, wikichip.org
 inline CacheHierarchyConfig make_intel_10th_gen_config() {
   return {
-      .l1_data = {.kb_size = 48,        // 48KB L1D per core (12-way)
-                  .associativity = 12,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 512,            // 512KB L2 per core
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 8192,           // 8MB shared L3 (varies by SKU)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(48, 12, EvictionPolicy::PLRU),  // 48KB L1D per core (12-way)
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),  // 32KB L1I per core
+      .l2 = CacheConfig::data(512, 8, EvictionPolicy::PLRU),  // 512KB L2 per core
+      .l3 = CacheConfig::data(8192, 16, EvictionPolicy::PLRU),  // 8MB shared L3 (varies by SKU)
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default()};
 }
@@ -503,26 +231,10 @@ inline CacheHierarchyConfig make_intel_10th_gen_config() {
 // Reference: Intel Optimization Manual, wikichip.org
 inline CacheHierarchyConfig make_intel_11th_gen_config() {
   return {
-      .l1_data = {.kb_size = 48,        // 48KB L1D per core
-                  .associativity = 12,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1280,           // 1.25MB L2 per core (major bump from Ice Lake)
-             .associativity = 20,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 12288,          // 12MB shared L3 (varies by SKU)
-             .associativity = 12,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(48, 12, EvictionPolicy::PLRU),  // 48KB L1D per core
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),  // 32KB L1I per core
+      .l2 = CacheConfig::data(1280, 20, EvictionPolicy::PLRU),  // 1.25MB L2 per core (major bump from Ice Lake)
+      .l3 = CacheConfig::data(12288, 12, EvictionPolicy::PLRU),  // 12MB shared L3 (varies by SKU)
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default()};
 }
@@ -531,26 +243,10 @@ inline CacheHierarchyConfig make_intel_11th_gen_config() {
 // Reference: Intel Optimization Manual, wikichip.org
 inline CacheHierarchyConfig make_intel_13th_gen_config() {
   return {
-      .l1_data = {.kb_size = 48,        // 48KB L1D per P-core
-                  .associativity = 12,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per P-core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::PLRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 2048,           // 2MB L2 per P-core
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 36864,          // 36MB shared L3 (i9-13900K)
-             .associativity = 18,
-             .line_size = 64,
-             .policy = EvictionPolicy::PLRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(48, 12, EvictionPolicy::PLRU),  // 48KB L1D per P-core
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::PLRU),  // 32KB L1I per P-core
+      .l2 = CacheConfig::data(2048, 16, EvictionPolicy::PLRU),  // 2MB L2 per P-core
+      .l3 = CacheConfig::data(36864, 18, EvictionPolicy::PLRU),  // 36MB shared L3 (i9-13900K)
       .inclusion_policy = InclusionPolicy::NINE,
       .prefetch = PrefetchConfig::intel_default()};
 }
@@ -563,26 +259,10 @@ inline CacheHierarchyConfig make_intel_13th_gen_config() {
 // Reference: AMD Software Optimization Guide, wikichip.org
 inline CacheHierarchyConfig make_amd_zen2_config() {
   return {
-      .l1_data = {.kb_size = 32,        // 32KB L1D per core (8-way)
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 512,            // 512KB L2 per core
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 16384,          // 16MB L3 per CCX (32MB per CCD)
-             .associativity = 16,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),  // 32KB L1D per core (8-way)
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::LRU),  // 32KB L1I per core
+      .l2 = CacheConfig::data(512, 8, EvictionPolicy::LRU),  // 512KB L2 per core
+      .l3 = CacheConfig::data(16384, 16, EvictionPolicy::LRU),  // 16MB L3 per CCX (32MB per CCD)
       .inclusion_policy = InclusionPolicy::Exclusive,  // AMD victim cache design
       .prefetch = PrefetchConfig::amd_default()};
 }
@@ -595,26 +275,10 @@ inline CacheHierarchyConfig make_amd_zen2_config() {
 // Reference: AMD EPYC 9004 Series Processor Architecture, wikichip.org
 inline CacheHierarchyConfig make_amd_epyc_genoa_config() {
   return {
-      .l1_data = {.kb_size = 32,        // 32KB L1D per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::Back},
-      .l1_inst = {.kb_size = 32,        // 32KB L1I per core
-                  .associativity = 8,
-                  .line_size = 64,
-                  .policy = EvictionPolicy::LRU,
-                  .write_policy = WritePolicy::ReadOnly},
-      .l2 = {.kb_size = 1024,           // 1MB L2 per core (doubled from Milan)
-             .associativity = 8,
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
-      .l3 = {.kb_size = 98304,          // 96MB L3 per CCD (768MB total on 96-core)
-             .associativity = 16,       // 12 CCDs x 8 cores x 12MB each = 96MB per CCD
-             .line_size = 64,
-             .policy = EvictionPolicy::LRU,
-             .write_policy = WritePolicy::Back},
+      .l1_data = CacheConfig::data(32, 8, EvictionPolicy::LRU),  // 32KB L1D per core
+      .l1_inst = CacheConfig::instruction(32, 8, EvictionPolicy::LRU),  // 32KB L1I per core
+      .l2 = CacheConfig::data(1024, 8, EvictionPolicy::LRU),  // 1MB L2 per core (doubled from Milan)
+      .l3 = CacheConfig::data(98304, 16, EvictionPolicy::LRU),  // 96MB L3 per CCD (768MB total on 96-core), 12 CCDs x 8 cores x 12MB each = 96MB per CCD
       .inclusion_policy = InclusionPolicy::Exclusive,  // AMD victim cache design
       .prefetch = PrefetchConfig::amd_default()};
 }

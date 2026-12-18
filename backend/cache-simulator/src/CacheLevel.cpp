@@ -163,7 +163,6 @@ AccessInfo CacheLevel::access(uint64_t address, bool is_write) {
   uint64_t tag = config.get_tag(address);
   uint64_t index = config.get_index(address);
   std::vector<CacheLine> &set = sets[index];
-  uint64_t line_addr = address & ~(static_cast<uint64_t>(config.line_size) - 1);
 
   access_time++;
 
@@ -204,10 +203,11 @@ AccessInfo CacheLevel::access(uint64_t address, bool is_write) {
 
   // 3C miss classification (expensive - can be disabled for performance)
   if (track_3c_misses_) [[unlikely]] {
-    // Check if this is a compulsory (cold) miss
-    bool is_compulsory = (ever_accessed.find(line_addr) == ever_accessed.end());
-    if (is_compulsory) {
-      ever_accessed.insert(line_addr);
+    const uint64_t line = address >> cached_offset_bits_;
+    const uint64_t mask = uint64_t{1} << (line & 63);
+    auto &seen = ever_accessed[line >> 6];
+    if (!(seen & mask)) {
+      seen |= mask;
       unique_lines_accessed++;
       set_unique_lines[index]++;
       stats.compulsory_misses++;
