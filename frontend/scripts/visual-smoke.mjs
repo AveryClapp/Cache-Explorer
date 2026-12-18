@@ -212,6 +212,13 @@ function mockProfile(id, displayName, modelConfidence = 'modeled') {
 function mockResult() {
   return {
     config: 'intel14',
+    falseSharing: [
+      { addr: '0x1000', accesses: 42 },
+      { cacheLineAddr: '0x1100', accessCount: 250, accesses: [
+        { threadId: 1, file: 'main.c', line: 6, count: 20, offset: 0, isWrite: true },
+        { threadId: 2, file: 'main.c', line: 9, count: 21, offset: 56, isWrite: false },
+      ] },
+    ],
     events: 100000,
     cacheConfig: {
       l1d: { sizeKB: 48, assoc: 12, lineSize: 64, sets: 64 },
@@ -562,6 +569,8 @@ async function runVisualFlow(url, outputDir) {
   await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
   await page.getByText('Run details', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
   await capture(outputDir, 'desktop-result')
+  await page.getByText('42 accesses', { exact: true }).waitFor({ state: 'visible' })
+  await page.getByText('Read +56', { exact: true }).waitFor({ state: 'visible' })
   await verifyLineMetricSelector()
 
   await openProductArea('Explore')

@@ -689,11 +689,7 @@ select:focus {
   }
 }
 
-.styled-select-group {
-  padding: var(--space-1) 0;
-}
-
-.styled-select-group:not(:first-child) {
+.styled-select-group-label:not(:first-child) {
   border-top: 1px solid var(--border);
 }
 

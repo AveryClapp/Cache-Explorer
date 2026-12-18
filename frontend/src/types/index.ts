@@ -384,7 +384,8 @@ export interface FalseSharingAccess {
   count: number
 }
 
-export interface FalseSharingEvent {
+// Streaming frames contain counts only. Batch output adds thread samples.
+export type FalseSharingEvent = { addr: string; accesses: number } | {
   cacheLineAddr: string
   accessCount: number
   accesses: FalseSharingAccess[]

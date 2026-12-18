@@ -133,7 +133,24 @@
   line-height: 1.5;
 }
 
-.result-lead-text code {
+.result-lead strong {
+  color: var(--text-bright);
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+}
+
+.source-jump {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.result-lead-text code, .source-jump {
   font-family: var(--font-code);
   font-size: 0.92em;
   color: var(--signal-info);
@@ -147,9 +164,9 @@
 
 /* ─── Level hit rates: plain numbers, flagged only when they matter ─── */
 .level-rates {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-6);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 80px), 1fr));
+  gap: var(--space-2);
   margin: 0 0 var(--space-4);
   padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--border);
@@ -166,7 +183,7 @@
 
 .level-rate-value {
   color: var(--text-bright);
-  font-size: var(--text-xl);
+  font-size: var(--text-md);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
@@ -182,8 +199,9 @@
   font-variant-numeric: tabular-nums;
 }
 
+.level-rate-detail span { display: block; }
+
 .level-rate-delta {
-  margin-inline-start: var(--space-1);
   font-weight: 600;
 }
 

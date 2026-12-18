@@ -442,3 +442,33 @@
 }
 .result-provenance-panel[open] > summary::after { transform: rotate(90deg); }
 .result-provenance-panel > summary .panel-title { flex: 1; }
+
+.sharing-lines {
+  display: grid;
+  padding: var(--space-3);
+  gap: var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.sharing-lines p { margin: 0; }
+.cache-line-header, .sharing-sample {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sharing-sample span:first-child {
+  border-left: 3px solid;
+  padding-left: var(--space-1);
+}
+
+.sharing-sample code { overflow-wrap: anywhere; }
+.byte-grid {
+  display: grid;
+  gap: 1px;
+  margin: var(--space-2) 0;
+  background: var(--border);
+}

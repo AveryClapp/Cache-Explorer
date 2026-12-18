@@ -18,7 +18,7 @@ import { EnvironmentStatus } from './components/EnvironmentStatus'
 import { ExamplesSidebar } from './components/ExamplesSidebar'
 import { ResultsPanel } from './components/ResultsPanel'
 import type { HotspotBundle } from './binary/hotspots'
-import type { LatencyReport } from './latency/report.mjs'
+import type { LatencySession } from './components/Latency'
 import type { LabScenario } from './lab/scenario'
 
 // Types
@@ -429,7 +429,7 @@ function App() {
   }, [])
   const [activeProductArea, setActiveProductArea] = useState<ProductArea>(productAreaFromLocation)
   const [binaryProfile, setBinaryProfile] = useState<HotspotBundle | null>(null)
-  const [latency, setLatency] = useState<LatencyReport | null>(null)
+  const [latency, setLatency] = useState<LatencySession | null>(null)
   const [labScenario, setLabScenario] = useState<LabScenario | null>(null)
   const [experimentVariants, setExperimentVariants] = useState('direct\ntiled:RUN_TILED=1')
   const [selectedExperimentTemplateId, setSelectedExperimentTemplateId] = useState(EXPERIMENT_TEMPLATES[0]?.id || '')
@@ -546,12 +546,10 @@ function App() {
     setEnvironmentNotices(prev => prev.includes(notice) ? prev : [...prev, notice])
   }, [])
 
-  const targetSummary = useMemo(() => {
-    const hardwareName = CONFIG_NAMES[config] || config
-    const prefetchLabel = prefetchPolicy === 'none' ? 'no prefetch' : `${prefetchPolicy} prefetch`
-    const limitLabel = `${formatCompactCount(eventLimit)} events`
-    return `${hardwareName} · ${optLevel} · ${prefetchLabel} · ${limitLabel}`
-  }, [config, eventLimit, optLevel, prefetchPolicy])
+  const runSettings = [
+    optLevel, `${prefetchPolicy === 'none' ? 'no' : prefetchPolicy} prefetch`, `${formatCompactCount(eventLimit)} events`,
+  ].join(' · ')
+  const targetSummary = `${CONFIG_NAMES[config] || config} · ${runSettings}`
 
   // Fetch default compiler on mount
   useEffect(() => {
@@ -1347,10 +1345,14 @@ function App() {
           )}
           <Suspense fallback={<div className="product-loading" role="status">Loading workspace…</div>}>
             {activeProductArea === 'binary' && <BinaryProfiles bundle={binaryProfile} onChange={setBinaryProfile} />}
-            {activeProductArea === 'latency' && <Latency report={latency} onChange={setLatency} />}
+            {activeProductArea === 'latency' && <Latency session={latency} onChange={setLatency} />}
             {activeProductArea === 'lab' && <HardwareLab files={files} config={config} payload={hardwarePayload} scenario={labScenario} onChange={setLabScenario} onOpenSource={openAnalyzeWorkspace} hosted={environmentHealth?.sandbox === 'enabled'} />}
             {activeProductArea === 'comparisons' && (
               <BatchResultsModal
+                source={files.map(file => file.name).join(', ')}
+                settings={[selectedCompiler || defaultCompilerId, runSettings, `1:${sampleRate} sampling`,
+                  fastMode && 'fast mode', cacheSegments && 'cached segments'].filter(Boolean).join(' · ')}
+                onEditSource={openAnalyzeWorkspace}
                 results={batchResults}
                 error={batchError}
                 running={batchRunning}

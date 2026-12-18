@@ -116,7 +116,7 @@ export function ResultsPanel({
             {/* The answer first, then the numbers behind it */}
             {result.events === 0
               ? <p role="status">No events were recorded. Try running without sampling.</p>
-              : result.summary && <BottleneckSummaryPanel summary={result.summary} coverage={coverageIssue(result)} />}
+              : result.summary && <BottleneckSummaryPanel files={files} onJump={onJump} summary={result.summary} coverage={coverageIssue(result)} />}
             <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
 
             {/* Source lines with the most misses: the primary answer */}
@@ -134,10 +134,10 @@ export function ResultsPanel({
 
             {result.suggestions && <SuggestionsPanel suggestions={result.suggestions} />}
 
-            {result.coherence && result.coherence.falseSharingEvents > 0 && (
+            {result.coherence && result.coherence.falseSharingEvents > 0 && !result.falseSharing?.length && (
               <div className="panel warning">
                 <div className="panel-header">
-                  <span className="panel-title">False sharing detected</span>
+                  <span className="panel-title">Possible false sharing</span>
                   <span className="panel-badge">{result.coherence.falseSharingEvents}</span>
                 </div>
               </div>

@@ -228,22 +228,6 @@
   transition: width var(--duration-normal) var(--ease-out);
 }
 
-.timing-segment.l1 {
-  background: var(--signal-excellent);
-}
-
-.timing-segment.l2 {
-  background: var(--signal-good);
-}
-
-.timing-segment.l3 {
-  background: var(--signal-warning);
-}
-
-.timing-segment.mem {
-  background: var(--signal-critical);
-}
-
 .timing-legend {
   display: flex;
   flex-wrap: wrap;
@@ -259,14 +243,16 @@
   gap: var(--space-1);
 }
 
+:is(.timing-segment, .timing-dot).tlb { background: var(--signal-info); }
+
 .timing-dot {
   width: 6px;
   height: 6px;
   border-radius: 1px;
 }
 
-.timing-dot.l1 { background: var(--signal-excellent); }
-.timing-dot.l2 { background: var(--signal-good); }
-.timing-dot.l3 { background: var(--signal-warning); }
-.timing-dot.mem { background: var(--signal-critical); }
+:is(.timing-segment, .timing-dot).l1 { background: var(--signal-excellent); }
+:is(.timing-segment, .timing-dot).l2 { background: var(--signal-good); }
+:is(.timing-segment, .timing-dot).l3 { background: var(--signal-warning); }
+:is(.timing-segment, .timing-dot).mem { background: var(--signal-critical); }
 

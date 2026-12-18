@@ -50,7 +50,29 @@
   background: var(--elevated);
 }
 
-.editor-tab:hover .tab-close {
+.tab-select {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  margin-inline: calc(-1 * var(--space-3)) 0;
+  padding: 0 0 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.editor-tab button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.editor-tab:hover .tab-close,
+.editor-tab:focus-within .tab-close {
   opacity: 1;
 }
 
@@ -136,7 +158,7 @@
   flex-shrink: 0;
 }
 
-.editor-tab.active .tab-close {
+.editor-tab.active:not(:focus-within) .tab-close {
   opacity: 0.6;
 }
 

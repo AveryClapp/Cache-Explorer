@@ -38,7 +38,8 @@ function LevelRate({
       <dt>{label} hit rate</dt>
       <dd className="level-rate-value">{accesses ? formatPercent(stats.hitRate) : '—'}</dd>
       <dd className="level-rate-detail">
-        {stats.misses.toLocaleString()} misses
+        <span>{stats.misses.toLocaleString()} misses</span>
+        <span>{accesses.toLocaleString()} accesses</span>
         {baseline && missDelta !== 0 && (
           <span className={`level-rate-delta ${missDelta < 0 ? 'positive' : 'negative'}`}>
             {missDelta > 0 ? '+' : '−'}{Math.abs(missDelta).toLocaleString()}

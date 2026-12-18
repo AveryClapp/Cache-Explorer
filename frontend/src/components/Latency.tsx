@@ -3,16 +3,14 @@ import { evaluateBudget, HEADER, PERCENTILES, type LatencyReport, type Percentil
 import { downloadJSON } from '../utils/export'
 import './Latency.css'
 
-type Props = { report: LatencyReport | null; onChange: (value: LatencyReport | null) => void }
+export type LatencySession = { report: LatencyReport; metric: Percentile; limit: string; regression: string; paired: boolean }
+type Props = { session: LatencySession | null; onChange: (value: LatencySession | null) => void }
 const number = (n: number) => n.toLocaleString('en-US')
 const signed = (n: number) => (n > 0 ? '+' : '') + number(n)
 const rate = (n: number, total: number) => total ? (100 * n / total).toLocaleString('en-US', { maximumSignificantDigits: 3 }) + '%' : '—'
 
-function Results({ report }: { report: LatencyReport }) {
-  const [metric, setMetric] = useState<Percentile>('p99')
-  const [limit, setLimit] = useState('')
-  const [regression, setRegression] = useState('')
-  const [paired, setPaired] = useState(false)
+function Results({ session, onChange }: Props & { session: LatencySession }) {
+  const { report, metric, limit, regression, paired } = session
   const { metadata, pooled, runs, failures } = report
   const demo = metadata?.clock === 'Generated'
   const peak = Math.max(1, ...runs.map(run => run.metrics[metric]?.candidate ?? 0))
@@ -28,19 +26,20 @@ function Results({ report }: { report: LatencyReport }) {
 
   return <>
     <div className="latency-controls">
-      <label>Percentile<select value={metric} onChange={e => setMetric(e.target.value as Percentile)}>
+      <label>Percentile<select value={metric} onChange={e => onChange({ ...session, metric: e.target.value as Percentile })}>
         {PERCENTILES.filter(key => key !== 'max').map(key => <option key={key}>{key}</option>)}
       </select></label>
-      <label>Budget (ns)<input inputMode="numeric" placeholder="Optional" value={limit} onChange={e => setLimit(e.target.value)} /></label>
-      <label title="100 basis points = 1%">Max increase (bp)<input inputMode="numeric" placeholder="100 bp = 1%" value={regression} onChange={e => setRegression(e.target.value)} /></label>
+      <label>Budget (ns)<input inputMode="numeric" placeholder="Optional" value={limit} onChange={e => onChange({ ...session, limit: e.target.value })} /></label>
+      <label title="100 basis points = 1%">Max increase (bp)<input inputMode="numeric" placeholder="100 bp = 1%" value={regression} onChange={e => onChange({ ...session, regression: e.target.value })} /></label>
       <button className="btn" disabled={Boolean(error)} onClick={() => downloadJSON('latency-report.json', { ...report, gate })}>Export JSON</button>
     </div>
     <div className="latency-status" role="status" data-state={error ? 'fail' : gate?.status}>
       {demo && <strong>Synthetic example · </strong>}
-      {error || gate?.reason || (gate
+      {error || (gate?.status === 'insufficient' && gate.reason) || (gate
         ? gate.status === 'pass' ? `All ${runs.length} runs meet the ${metric} limits.`
           : `${metric} limit exceeded in ${violations.size} of ${runs.length} runs.`
         : pooled.count ? `${number(pooled.count)} successful pairs across ${runs.length} runs. ${rate(report.slower, pooled.count)} slower on the candidate.` : 'No successful pairs.')}
+      {gate?.status === 'fail' && gate.reason && <> {gate.reason}</>}
     </div>
     {metadata && <p className="latency-identity">{metadata.baseline} → {metadata.candidate} · {metadata.workload} · {metadata.boundary}</p>}
     {!metadata && <p className="latency-warning">No capture metadata. Completeness is unknown and budget checks are unavailable.</p>}
@@ -60,7 +59,7 @@ function Results({ report }: { report: LatencyReport }) {
             </tr>
           })}</tbody>
         </table>
-        <label className="latency-paired"><input type="checkbox" checked={paired} onChange={e => setPaired(e.target.checked)} />Rank the per-event differences</label>
+        <label className="latency-paired"><input type="checkbox" checked={paired} onChange={e => onChange({ ...session, paired: e.target.checked })} />Rank the per-event differences</label>
         <p>{paired ? 'Paired Δ ranks candidate minus baseline for each event.' : 'Change subtracts the baseline percentile from the candidate percentile.'} Lower is better.</p>
       </section>
       <section>
@@ -78,7 +77,7 @@ function Results({ report }: { report: LatencyReport }) {
             })}</tbody>
           </table>
         </div>
-        <p>Limits apply to every run. Each percentile needs at least ten observations above its rank. {pooled.metrics[metric] && `${number(pooled.metrics[metric].aboveRank)} above the pooled ${metric} rank.`}</p>
+        <p>Limits are empirical and apply to every run. Each percentile needs at least ten observations above its rank. {pooled.metrics[metric] && `${number(pooled.metrics[metric].aboveRank)} above the pooled ${metric} rank.`}</p>
       </section>
     </div>
     <details><summary>Largest paired slowdowns</summary>
@@ -97,7 +96,7 @@ function Results({ report }: { report: LatencyReport }) {
   </>
 }
 
-export default function Latency({ report, onChange }: Props) {
+export default function Latency({ session, onChange }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const worker = useRef<Worker | null>(null)
   const [busy, setBusy] = useState(false)
@@ -119,7 +118,7 @@ export default function Latency({ report, onChange }: Props) {
       if (worker.current !== task) return
       stop()
       if (data.error) setError(data.error)
-      else onChange(data.report)
+      else onChange({ report: data.report, metric: 'p99', limit: '', regression: '', paired: false })
     }
     task.onerror = () => {
       if (worker.current !== task) return
@@ -134,7 +133,7 @@ export default function Latency({ report, onChange }: Props) {
       <div><h1>Latency comparison</h1><p>Paired event timings from your own replay. Files stay in this browser tab.</p></div>
       <div className="latency-actions">
         {busy ? <button className="btn" onClick={stop}>Cancel</button> : <>
-          {report ? <button className="btn" onClick={() => onChange(null)}>Clear</button>
+          {session ? <button className="btn" onClick={() => onChange(null)}>Clear</button>
             : <button className="btn" onClick={() => load('demo')}>Try example</button>}
           <button className="btn btn-primary" onClick={() => input.current?.click()}>Open CSV</button>
         </>}
@@ -147,7 +146,7 @@ export default function Latency({ report, onChange }: Props) {
     </header>
     {busy && <p role="status">Checking pairs and ranking timings…</p>}
     {error && <p role="alert" className="latency-warning">{error}</p>}
-    {report ? <Results report={report} /> : !busy && <section className="latency-start">
+    {session ? <Results session={session} onChange={onChange} /> : !busy && <section className="latency-start">
       <h2>Replay the same events on both builds</h2>
       <p>Use one row per event. Start runs and event IDs at 1. Enter positive integer nanoseconds, <code>timeout</code> or <code>error</code>.</p>
       <pre>{HEADER}{'\n'}1,1,203,177{'\n'}1,2,159,180</pre>

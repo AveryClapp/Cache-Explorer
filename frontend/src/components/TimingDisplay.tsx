@@ -9,15 +9,15 @@ interface TimingDisplayProps {
 
 export function TimingDisplay({ timing, baselineTiming, diffMode }: TimingDisplayProps) {
   const { breakdown, totalCycles, avgLatency } = timing
-  const totalBreakdown = breakdown.l1HitCycles + breakdown.l2HitCycles + breakdown.l3HitCycles + breakdown.memoryCycles
+  const segments = [
+    { key: 'l1', label: 'L1', cycles: breakdown.l1HitCycles },
+    { key: 'l2', label: 'L2', cycles: breakdown.l2HitCycles },
+    { key: 'l3', label: 'L3', cycles: breakdown.l3HitCycles },
+    { key: 'mem', label: 'Memory', cycles: breakdown.memoryCycles },
+    { key: 'tlb', label: 'TLB', cycles: breakdown.tlbMissCycles },
+  ].filter(segment => segment.cycles > 0)
+  const total = segments.reduce((sum, segment) => sum + segment.cycles, 0)
 
-  // Calculate percentages for breakdown bar
-  const l1Pct = totalBreakdown > 0 ? (breakdown.l1HitCycles / totalBreakdown) * 100 : 0
-  const l2Pct = totalBreakdown > 0 ? (breakdown.l2HitCycles / totalBreakdown) * 100 : 0
-  const l3Pct = totalBreakdown > 0 ? (breakdown.l3HitCycles / totalBreakdown) * 100 : 0
-  const memPct = totalBreakdown > 0 ? (breakdown.memoryCycles / totalBreakdown) * 100 : 0
-
-  // Calculate deltas for diff mode
   const cyclesDelta = diffMode && baselineTiming ? formatNumericDelta(totalCycles, baselineTiming.totalCycles) : null
 
   return (
@@ -35,16 +35,17 @@ export function TimingDisplay({ timing, baselineTiming, diffMode }: TimingDispla
         <span className="timing-unit" title="Latency of every access added up, before out-of-order overlap. Not the estimated run time.">cycles summed, {avgLatency.toFixed(1)} per access</span>
       </div>
       <div className="timing-bar">
-        {l1Pct > 0 && <div className="timing-segment l1" style={{ width: `${l1Pct}%` }} title={`L1: ${breakdown.l1HitCycles.toLocaleString()} cycles`} />}
-        {l2Pct > 0 && <div className="timing-segment l2" style={{ width: `${l2Pct}%` }} title={`L2: ${breakdown.l2HitCycles.toLocaleString()} cycles`} />}
-        {l3Pct > 0 && <div className="timing-segment l3" style={{ width: `${l3Pct}%` }} title={`L3: ${breakdown.l3HitCycles.toLocaleString()} cycles`} />}
-        {memPct > 0 && <div className="timing-segment mem" style={{ width: `${memPct}%` }} title={`Memory: ${breakdown.memoryCycles.toLocaleString()} cycles`} />}
+        {segments.map(({ key, label, cycles }) => (
+          <div key={key} className={`timing-segment ${key}`} style={{ width: `${cycles / total * 100}%` }}
+            title={`${label}: ${cycles.toLocaleString()} cycles`} />
+        ))}
       </div>
       <div className="timing-legend">
-        {l1Pct > 0 && <span className="timing-legend-item"><span className="timing-dot l1" />L1 {l1Pct.toFixed(0)}%</span>}
-        {l2Pct > 0 && <span className="timing-legend-item"><span className="timing-dot l2" />L2 {l2Pct.toFixed(0)}%</span>}
-        {l3Pct > 0 && <span className="timing-legend-item"><span className="timing-dot l3" />L3 {l3Pct.toFixed(0)}%</span>}
-        {memPct > 0 && <span className="timing-legend-item"><span className="timing-dot mem" />Mem {memPct.toFixed(0)}%</span>}
+        {segments.map(({ key, label, cycles }) => (
+          <span key={key} className="timing-legend-item">
+            <span className={`timing-dot ${key}`} />{label} {(cycles / total * 100).toFixed(0)}%
+          </span>
+        ))}
       </div>
     </div>
   )

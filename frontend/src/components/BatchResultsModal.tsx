@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { ComparisonProfiles } from './ComparisonProfiles'
 import { ExportMenu } from './ExportMenu'
 import { coverageIssue } from '../utils/resultQuality'
@@ -11,6 +12,9 @@ interface BatchResult {
 }
 
 interface BatchResultsModalProps {
+  source: string
+  settings: string
+  onEditSource: () => void
   results: BatchResult[]
   error?: string | null
   running: boolean
@@ -46,9 +50,14 @@ function bottleneckClass(result: CacheResult) {
   return `bottleneck-chip ${bottleneck}`
 }
 
-export function BatchResultsModal({ results, error, running, profiles, onToggleProfile, onRun, onExportCSV, onExportJSON }: BatchResultsModalProps) {
+export function BatchResultsModal({ source, settings, onEditSource, results, error, running, profiles, onToggleProfile, onRun, onExportCSV, onExportJSON }: BatchResultsModalProps) {
   const total = profiles.length
-  const showEmptyState = !running && results.length === 0
+  const heading = useRef<HTMLHeadingElement>(null)
+  const wasRunning = useRef(running)
+  useEffect(() => {
+    if (wasRunning.current && !running) heading.current?.focus()
+    wasRunning.current = running
+  }, [running])
 
   return (
     <section className="batch-modal-overlay product-surface-overlay" aria-labelledby="hardware-comparison-title">
@@ -60,7 +69,9 @@ export function BatchResultsModal({ results, error, running, profiles, onToggleP
         <div className="batch-modal-header">
           <div className="product-surface-title">
             <h1 className="batch-modal-title" id="hardware-comparison-title">Compare across CPUs</h1>
-            <p>Run the same code on the selected CPU profiles.</p>
+            <p className="comparison-source"><code>{source}</code> · {settings}{' '}
+              <button className="source-jump" onClick={onEditSource}>Edit in Analyze</button>
+            </p>
           </div>
           <div className="batch-modal-header-actions">
             <button className="btn-primary" onClick={onRun} disabled={running}>
@@ -70,23 +81,19 @@ export function BatchResultsModal({ results, error, running, profiles, onToggleP
           </div>
         </div>
         <div className="batch-modal-content">
-          <ComparisonProfiles selected={profiles} onToggle={onToggleProfile} running={running} />
+          <ComparisonProfiles key={String(running)} selected={profiles} onToggle={onToggleProfile} running={running} />
           {running && results.length < total && (
-            <div className="batch-loading">
+            <div className="batch-loading" role="status">
               <span className="loading-spinner" />
               Analyzing... ({results.length}/{total} complete)
             </div>
           )}
-          {showEmptyState && (
-            <div className={`batch-empty-state${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>
-              <div className="batch-empty-title">{error ? 'No hardware results' : 'Ready to compare'}</div>
-              <div className="batch-empty-desc">
-                {error || 'Uses the current source and settings from Analyze.'}
-              </div>
-              <div className="batch-empty-meta">{total} {total === 1 ? 'profile' : 'profiles'} requested</div>
-            </div>
+          {!running && (error || results.length > 0) && (
+            <h2 ref={heading} tabIndex={-1} className="comparison-heading">
+              {results.length ? 'Comparison results' : 'No hardware results'}
+            </h2>
           )}
-          {!showEmptyState && error && <p role="alert">{error}</p>}
+          {error && <p role="alert">{error}</p>}
           {results.length > 0 && (
             <table className="batch-results-table">
               <thead>
