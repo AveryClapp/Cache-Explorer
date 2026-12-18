@@ -1,7 +1,9 @@
 #pragma once
 
 #include "TraceEvent.hpp"
+#include <algorithm>
 #include <deque>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -11,24 +13,64 @@
 class TraceBatch {
   static constexpr size_t block_size = 4096;
   struct Record : TraceOperation {
-    uint16_t file;
-    uint32_t size, line, thread_id;
+    uint16_t size;
+    uint32_t line;
     uint64_t address;
   };
-  struct Pattern : Record {
-    uint64_t src_address;
+  struct Pattern : TraceOperation {
+    uint32_t size, thread_id;
+    uint64_t address, src_address;
   };
+
+  // Most blocks have one file and thread. Pay for a dense column only
+  // when the value changes.
+  template<class T> struct Column {
+    T initial{};
+    std::vector<T> values;
+
+    void set(size_t i, const T &value) {
+      if (!i) initial = value;
+      else if (values.empty() && !(initial == value)) values.resize(block_size, initial);
+      if (!values.empty()) values[i] = value;
+    }
+    const T &operator[](size_t i) const { return values.empty() ? initial : values[i]; }
+  };
+
+  // A single copy or attributed instruction should not allocate metadata
+  // for all 4096 rows. Keep random access for segment hashing.
+  template<class T> struct SparseColumn {
+    static constexpr size_t chunk = 128;
+    std::vector<std::unique_ptr<T[]>> pages;
+
+    void set(size_t i, const T &value) {
+      if (pages.empty()) pages.resize(block_size / chunk);
+      auto &page = pages[i / chunk];
+      if (!page) page = std::make_unique<T[]>(chunk);
+      page[i % chunk] = value;
+    }
+    T operator[](size_t i) const {
+      if (pages.empty() || !pages[i / chunk]) return {};
+      return pages[i / chunk][i % chunk];
+    }
+  };
+
   struct Block {
     std::vector<Record> rows;
-    std::vector<uint64_t> sources;
+    Column<uint16_t> file_ids;
+    Column<uint32_t> threads;
+    SparseColumn<uint32_t> large_sizes;
+    SparseColumn<uint64_t> sources;
     std::unordered_map<std::string, uint16_t> names;
     std::vector<const std::string *> files;
-    std::vector<std::optional<TraceCodeLocation>> locations;
-    std::vector<std::optional<bool>> directions;
+    SparseColumn<std::optional<TraceCodeLocation>> locations;
+    SparseColumn<std::optional<bool>> directions;
 
     Block() { rows.reserve(block_size); }
     uint16_t intern(const std::string &file) {
-      if (!rows.empty() && *files[rows.back().file] == file) return rows.back().file;
+      if (!rows.empty()) {
+        auto last = file_ids[rows.size() - 1];
+        if (*files[last] == file) return last;
+      }
       const auto [it, added] = names.try_emplace(file, files.size());
       if (added) files.push_back(&it->first);
       return it->second;
@@ -49,19 +91,14 @@ public:
       throw std::invalid_argument("Inconsistent branch record");
     if (count % block_size == 0) blocks.emplace_back();
     auto &b = blocks.back();
-    if (e.src_address) {
-      if (b.sources.empty()) b.sources.resize(block_size);
-      b.sources[b.rows.size()] = e.src_address;
-    }
-    if (e.code_location) {
-      if (b.locations.empty()) b.locations.resize(block_size);
-      b.locations[b.rows.size()] = e.code_location;
-    }
-    if (e.branch_backward) {
-      if (b.directions.empty()) b.directions.resize(block_size);
-      b.directions[b.rows.size()] = e.branch_backward;
-    }
-    b.rows.push_back({e, b.intern(e.file), e.size, e.line, e.thread_id, e.address});
+    const auto i = b.rows.size();
+    b.file_ids.set(i, b.intern(e.file));
+    b.threads.set(i, e.thread_id);
+    if (e.src_address) b.sources.set(i, e.src_address);
+    if (e.code_location) b.locations.set(i, e.code_location);
+    if (e.branch_backward) b.directions.set(i, e.branch_backward);
+    if (e.size >= UINT16_MAX) b.large_sizes.set(i, e.size);
+    b.rows.push_back({e, static_cast<uint16_t>(std::min<uint32_t>(e.size, UINT16_MAX)), e.line, e.address});
     ++count;
   }
 
@@ -70,28 +107,44 @@ public:
   Pattern operator[](size_t i) const {
     const auto &b = blocks[i / block_size];
     const auto j = i % block_size;
-    return {b.rows[j], b.sources.empty() ? 0 : b.sources[j]};
+    const auto &r = b.rows[j];
+    return {r, r.size == UINT16_MAX ? b.large_sizes[j] : r.size, b.threads[j], r.address, b.sources[j]};
   }
 
   template <class Processor>
   void replay(Processor &processor, size_t first, size_t end) const {
     TraceEvent e;
+    const std::string *file = nullptr;
     for (size_t i = first; i < end; ++i) {
       const auto &b = blocks[i / block_size];
       const auto j = i % block_size;
       const auto &row = b.rows[j];
+      const auto *name = b.files[b.file_ids[j]];
+      if (file != name) {
+        file = name;
+        e.file = *name;
+      }
       static_cast<TraceOperation &>(e) = row;
       e.address = row.address;
-      e.src_address = b.sources.empty() ? 0 : b.sources[j];
-      e.size = row.size;
+      e.src_address = b.sources[j];
+      e.size = row.size == UINT16_MAX ? b.large_sizes[j] : row.size;
       e.line = row.line;
-      e.thread_id = row.thread_id;
-      e.file = *b.files[row.file];
+      e.thread_id = b.threads[j];
       e.branch_id = row.is_branch ? row.address : 0;
       e.branch_taken = row.is_branch && row.size != 0;
-      e.branch_backward = b.directions.empty() ? std::nullopt : b.directions[j];
-      e.code_location = b.locations.empty() ? std::nullopt : b.locations[j];
+      e.branch_backward = b.directions[j];
+      e.code_location = b.locations[j];
       processor.process(e);
+    }
+  }
+
+  template<class Processor>
+  void drain(Processor &processor) {
+    while (!blocks.empty()) {
+      const auto n = blocks.front().rows.size();
+      replay(processor, 0, n);
+      blocks.pop_front();
+      count -= n;
     }
   }
 };

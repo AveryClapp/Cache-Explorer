@@ -103,12 +103,48 @@ void test_repeated_sharing_witness() {
   processor.process(*parse_trace_event("S 0x1000 4 a.c:1 T1"));
   const auto reports = processor.get_false_sharing_reports();
   assert(reports.size() == 1 && reports[0].total_accesses == 68);
+  const auto compact = processor.get_cache_system().get_false_sharing_reports(true);
+  assert(compact[0].accesses.size() == 2 && compact[0].accesses.front().repeats == 63);
+  assert(compact[0].accesses.back().file == "c.c" && compact[0].accesses.back().repeats == 1);
   const auto &samples = reports[0].accesses;
   assert(samples.size() == 64 && samples.back().file == "c.c" && samples.back().byte_offset == 8);
   for (size_t i = 0; i < 63; ++i) assert(samples[i].file == "a.c");
 }
 
+void test_resident_sharers() {
+  CacheLevel a(make_test_l1_config()), b(make_test_l1_config());
+  CoherenceController bus(2);
+  bus.register_cache(0, &a);
+  bus.register_cache(1, &b);
+  a.install(0);
+  b.install(4);
+  assert(bus.get_sharer_count(0) == 2 && bus.detect_false_sharing(4, 64));
+  a.install(512);
+  a.install(1024);
+  assert(bus.get_sharer_count(0) == 1);
+  b.access(4, true);
+  bus.evict_line(1, 4);
+  bus.evict_line(1, 4);
+  assert(b.get_stats().writebacks == 1 && b.get_stats().invalidations == 0);
+  assert(bus.history().size() == 1 && bus.history().back().type == CoherenceEvent::Writeback);
+  assert(bus.get_sharer_count(0) == 0);
+}
+
+void test_hot_line_ties_and_threads() {
+  MultiCoreTraceProcessor processor(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+  for (auto text : {"L 0x0 4 z.c:2 T1", "L 0x40 4 a.c:3 T1", "L 0x80 4 a.c:2 T2",
+                    "L 0xC0 4 b.c:1 T1", "L 0xC0 4 b.c:1 T2", "L 0xC0 4 b.c:1 T2"})
+    processor.process(*parse_trace_event(text));
+  assert(processor.get_hot_lines(0).empty());
+  const auto hot = processor.get_hot_lines(2);
+  assert(hot.size() == 2 && hot[0].misses == 2 && hot[0].hits == 1);
+  assert(hot[0].threads.size() == 2 && hot[0].threads.count(1) && hot[0].threads.count(2));
+  assert(hot[1].file == "a.c" && hot[1].line == 2 && hot[1].threads.size() == 1);
+}
+
 int main() {
+  test_hot_line_ties_and_threads();
+  test_resident_sharers();
   test_repeated_sharing_witness();
   std::cout << "=== Multi-Core Trace Processor Tests ===\n\n";
 

@@ -49,6 +49,13 @@ for flags in (["--json"], ["--stream"]):
     sharing = simulate(b"S 0x1000 4 a.c:1 T1\nS 0x1004 4 a.c:2 T2\n", "educational")
     report = sharing["falseSharing"][0]
     assert (report["accesses"] if flags == ["--stream"] else report["accessCount"]) == 2
+    repeated = simulate(b"S 0x1000 4 a.c:1 T1\n" * 65 + b"S 0x1004 4 a.c:2 T2\n", "educational")
+    report = repeated["falseSharing"][0]
+    if flags == ["--stream"]:
+        assert report["accesses"] == 66
+    else:
+        assert report["accessCount"] == 66
+        assert {a["threadId"]: a["count"] for a in report["accesses"]} == {1: 63, 2: 1}
 # Unaligned source and destination ranges must keep their own addresses and direction.
 frames = subprocess.check_output([sim, "--stream", "--config", "educational"],
     input=b"M 0x103f 0x207e 8 a.c:7 T1\n").splitlines()

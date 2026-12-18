@@ -149,15 +149,16 @@ void TraceProcessor::process(const TraceEvent &event) {
 HierarchyStats TraceProcessor::get_stats() const { return cache.get_stats(); }
 
 std::vector<SourceStats> TraceProcessor::get_hot_lines(size_t limit) const {
-  std::vector<SourceStats> sorted;
-  for (const auto &[key, stats] : source_stats) {
-    sorted.push_back(stats);
-  }
-  std::sort(sorted.begin(), sorted.end(),
-            [](const auto &a, const auto &b) { return a.misses > b.misses; });
-  if (sorted.size() > limit)
-    sorted.resize(limit);
-  return sorted;
+  // Sort references in the same order used for ties in legacy reports.
+  std::vector<const SourceStats *> ranked;
+  ranked.reserve(source_stats.size());
+  for (const auto &[key, stats] : source_stats) ranked.push_back(&stats);
+  std::sort(ranked.begin(), ranked.end(),
+            [](auto a, auto b) { return a->misses > b->misses; });
+  std::vector<SourceStats> hot;
+  hot.reserve(std::min(limit, ranked.size()));
+  for (size_t i = 0; i < limit && i < ranked.size(); ++i) hot.push_back(*ranked[i]);
+  return hot;
 }
 
 std::vector<SourceStats>

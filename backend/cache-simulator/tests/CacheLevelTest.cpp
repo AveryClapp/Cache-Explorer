@@ -501,7 +501,19 @@ void test_cold_bitmap_boundaries() {
   }
 }
 
+void test_wide_plru_and_visualization() {
+  CacheLevel cache({.kb_size = 16, .associativity = 128, .line_size = 64, .policy = EvictionPolicy::PLRU});
+  for (int i = 0; i < 128; ++i) cache.access(i * 128, false);
+  assert(cache.get_sets()[1].size() == 128);
+  assert(cache.get_all_addresses().size() == 128);
+  cache.access(0, false);
+  auto miss = cache.access(128 * 128, false);
+  assert(miss.had_eviction && miss.evicted_address == 64 * 128);
+  assert(cache.is_present(0));
+}
+
 int main() {
+  test_wide_plru_and_visualization();
   test_cold_bitmap_boundaries();
   std::cout << "Running CacheLevel tests...\n\n";
 
@@ -539,6 +551,6 @@ int main() {
   test_install_already_present();
   test_install_evicts_dirty();
 
-  std::cout << "\n=== All 22 tests passed! ===\n";
+  std::cout << "\n=== All 23 tests passed! ===\n";
   return 0;
 }

@@ -18,20 +18,18 @@ void MultiCoreTraceProcessor::process_line_access(const TraceEvent &event,
                                                   uint64_t line_addr,
                                                   uint64_t access_addr,
                                                   bool is_write) {
-    MultiCoreAccessResult result;
-    if (is_write) {
-        result = cache.write(access_addr, event.thread_id, event.file, event.line);
-    } else {
-        result = cache.read(access_addr, event.thread_id, event.file, event.line);
-    }
+    const auto result = is_write
+        ? cache.write(access_addr, event.thread_id, event.file, event.line)
+        : cache.read(access_addr, event.thread_id, event.file, event.line);
 
     if (!event.file.empty()) {
         auto &stats = *source_stats.get(event);
-        stats.threads.insert(event.thread_id);
-        if (result.l1_hit)
-            stats.hits++;
-        else
-            stats.misses++;
+        if (!stats.hits && !stats.misses) stats.first_thread = event.thread_id;
+        else if (stats.first_thread != event.thread_id) {
+            if (!stats.other_threads) stats.other_threads = std::make_unique<std::unordered_set<uint32_t>>();
+            stats.other_threads->insert(event.thread_id);
+        }
+        ++(result.l1_hit ? stats.hits : stats.misses);
     }
 
     code_hotspots.record(event, is_write, result.l1_hit, result.l2_hit,
@@ -59,23 +57,31 @@ void MultiCoreTraceProcessor::process(const TraceEvent &event) {
 }
 
 std::vector<MultiCoreSourceStats> MultiCoreTraceProcessor::get_hot_lines(size_t limit) const {
+    // Keep only the best rows. Each row owns a thread set, so copying the
+    // entire map to display a handful of winners is particularly expensive.
+    const auto better = [](const auto *a, const auto *b) {
+        if (a->misses != b->misses) return a->misses > b->misses;
+        return std::tie(a->file, a->line) < std::tie(b->file, b->line);
+    };
+    std::vector<const SourceRow *> best;
+    best.reserve(std::min(limit, source_stats.size()));
+    for (const auto &[key, row] : source_stats) {
+        if (best.size() == limit) {
+            if (!limit || !better(&row, best.front())) continue;
+            std::pop_heap(best.begin(), best.end(), better);
+            best.pop_back();
+        }
+        best.push_back(&row);
+        std::push_heap(best.begin(), best.end(), better);
+    }
+    std::sort_heap(best.begin(), best.end(), better);
     std::vector<MultiCoreSourceStats> sorted;
-    sorted.reserve(source_stats.size());
-
-    for (const auto &[key, stats] : source_stats) {
-        sorted.push_back(stats);
+    sorted.reserve(best.size());
+    for (auto *row : best) {
+        sorted.push_back({row->file, row->line, row->hits, row->misses, {row->first_thread}});
+        if (row->other_threads)
+            sorted.back().threads.insert(row->other_threads->begin(), row->other_threads->end());
     }
-
-    std::sort(sorted.begin(), sorted.end(),
-              [](const auto &a, const auto &b) {
-                  if (a.misses != b.misses) return a.misses > b.misses;
-                  return std::tie(a.file, a.line) < std::tie(b.file, b.line);
-              });
-
-    if (sorted.size() > limit) {
-        sorted.resize(limit);
-    }
-
     return sorted;
 }
 

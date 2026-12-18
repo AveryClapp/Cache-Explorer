@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,7 +27,15 @@ struct MultiCoreSourceStats {
 class MultiCoreTraceProcessor {
 private:
   MultiCoreCacheSystem cache;
-  SourceRows<MultiCoreSourceStats> source_stats;
+  // Most source lines are touched by a single thread. Allocate a set only
+  // for shared lines and materialize the public thread sets for winners.
+  struct SourceRow {
+    std::string file;
+    uint32_t line, first_thread;
+    uint64_t hits = 0, misses = 0;
+    std::unique_ptr<std::unordered_set<uint32_t>> other_threads;
+  };
+  SourceRows<SourceRow> source_stats;
   std::unordered_set<uint32_t> seen_threads;
   std::function<void(const EventResult &)> event_callback;
   CodeHotspotTracker code_hotspots;

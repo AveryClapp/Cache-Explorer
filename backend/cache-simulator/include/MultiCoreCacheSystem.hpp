@@ -20,7 +20,14 @@ struct FalseSharingEvent {
   uint32_t line;
   uint32_t thread_id;
   bool is_write;
+  uint8_t repeats = 1;
   uint32_t byte_offset;
+
+  FalseSharingEvent() = default;
+  FalseSharingEvent(uint64_t address, const std::string &name, uint32_t source_line,
+                    uint32_t thread, bool write, uint32_t offset, uint8_t count = 1)
+      : cache_line_addr(address), file(name), line(source_line), thread_id(thread),
+        is_write(write), repeats(count), byte_offset(offset) {}
 };
 
 struct FalseSharingReport {
@@ -96,6 +103,8 @@ private:
   // Track prefetched addresses per core to measure usefulness
   std::vector<std::unordered_set<uint64_t>> prefetched_addresses_per_core;
 
+  MultiCoreAccessResult access(uint64_t address, uint32_t thread, bool write,
+                               std::string_view file, uint32_t line);
   int get_core_for_thread(uint32_t thread_id);
 
   uint64_t get_line_address(uint64_t addr) const {
@@ -129,7 +138,7 @@ public:
   // Get TLB stats for a specific core
   [[nodiscard]] TLBStats get_tlb_stats_for_core(int core) const;
 
-  [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports() const;
+  [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports(bool compact = false) const;
 
   [[nodiscard]] int get_num_cores() const { return num_cores; }
   const CoherenceController& get_coherence_controller() const { return coherence; }

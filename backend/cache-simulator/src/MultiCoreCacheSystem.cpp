@@ -134,105 +134,49 @@ MultiCoreAccessResult MultiCoreCacheSystem::read(uint64_t address,
                                                  uint32_t thread_id,
                                                  std::string_view file,
                                                  uint32_t line) {
-  int core = get_core_for_thread(thread_id);
-  track_access_for_false_sharing(address, thread_id, false, file, line);
-
-  // TLB lookup for data access
-  dtlbs[core]->access(address);
-
-  uint64_t line_addr = get_line_address(address);
-
-  auto l1_info = l1_caches[core]->access(line_addr, false);
-  if (l1_info.result == AccessResult::Hit) {
-    // Check if this hit was due to a prefetch
-    auto& pf_addrs = prefetched_addresses_per_core[core];
-    if (pf_addrs.count(line_addr)) {
-      prefetchers[core]->record_useful_prefetch();
-      pf_addrs.erase(line_addr);
-    }
-    return {true, false, false, false};
-  }
-
-  // L1 miss - trigger prefetcher for this core
-  issue_prefetches(core, line_addr);
-
-  // Snoop other caches - may get data from Modified line
-  auto snoop = coherence.request_read(core, line_addr);
-  if (snoop.was_modified) {
-    coherence_invalidations++;
-    // Downgrade the owner's line from M to S
-    l1_caches[snoop.data_source_core]->downgrade_to_shared(line_addr);
-  }
-
-  // Determine coherence state for new line:
-  // Shared if others have it, Exclusive if we're the only one
-  CoherenceState new_state =
-      snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
-
-  auto l2_info = l2.access(line_addr, false);
-  if (l2_info.result == AccessResult::Hit) {
-    l1_caches[core]->install_with_state(line_addr, new_state);
-    return {false, true, false, false};
-  }
-
-  // L2 miss - check L3 if it exists, otherwise go to memory
-  bool l3_hit = false;
-  if (has_l3()) {
-    auto l3_info = l3_->access(line_addr, false);
-    l3_hit = (l3_info.result == AccessResult::Hit);
-  }
-  l2.install(line_addr, false);
-  l1_caches[core]->install_with_state(line_addr, new_state);
-
-  return {false, false, l3_hit, !l3_hit};
+  return access(address, thread_id, false, file, line);
 }
 
 MultiCoreAccessResult MultiCoreCacheSystem::write(uint64_t address,
                                                   uint32_t thread_id,
                                                   std::string_view file,
                                                   uint32_t line) {
-  int core = get_core_for_thread(thread_id);
-  track_access_for_false_sharing(address, thread_id, true, file, line);
+  return access(address, thread_id, true, file, line);
+}
 
-  // TLB lookup for data access
+MultiCoreAccessResult MultiCoreCacheSystem::access(
+    uint64_t address, uint32_t thread, bool write, std::string_view file, uint32_t line) {
+  const int core = get_core_for_thread(thread);
+  track_access_for_false_sharing(address, thread, write, file, line);
   dtlbs[core]->access(address);
 
-  uint64_t line_addr = get_line_address(address);
-
-  // Request exclusive access - invalidates all other copies
-  auto snoop = coherence.request_exclusive(core, line_addr);
-  if (snoop.found) {
-    coherence_invalidations++;
-  }
-
-  // Check if we have the line in L1
-  auto l1_info = l1_caches[core]->access(line_addr, true);
-  if (l1_info.result == AccessResult::Hit) {
-    // Upgrade to Modified state (handles S->M, E->M transitions)
-    l1_caches[core]->set_coherence_state(line_addr, CoherenceState::Modified);
+  const auto addr = get_line_address(address);
+  auto &l1 = *l1_caches[core];
+  // Writes invalidate peer copies even on a local hit. Reads snoop only on misses.
+  if (write && coherence.request_exclusive(core, addr).found) ++coherence_invalidations;
+  if (l1.access(addr, write).result == AccessResult::Hit) {
+    if (write) l1.set_coherence_state(addr, CoherenceState::Modified);
+    else if (prefetched_addresses_per_core[core].erase(addr))
+      prefetchers[core]->record_useful_prefetch();
     return {true, false, false, false};
   }
 
-  // L1 miss - trigger prefetcher for this core
-  issue_prefetches(core, line_addr);
-
-  // Miss in L1 - need to fetch and install as Modified
-  auto l2_info = l2.access(line_addr, false);
-  if (l2_info.result == AccessResult::Hit) {
-    l1_caches[core]->install_with_state(line_addr, CoherenceState::Modified);
-    return {false, true, false, false};
+  issue_prefetches(core, addr);
+  auto state = CoherenceState::Modified;
+  if (!write) {
+    const auto snoop = coherence.request_read(core, addr);
+    if (snoop.was_modified) {
+      ++coherence_invalidations;
+      l1_caches[snoop.data_source_core]->downgrade_to_shared(addr);
+    }
+    state = snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
   }
 
-  // L2 miss - check L3 if it exists, otherwise go to memory
-  bool l3_hit = false;
-  if (has_l3()) {
-    auto l3_info = l3_->access(line_addr, false);
-    l3_hit = (l3_info.result == AccessResult::Hit);
-  }
-  l2.install(line_addr, false);
-  l1_caches[core]->install_with_state(line_addr, CoherenceState::Modified);
-
-  return {false, false, l3_hit, !l3_hit};
+  const bool l2_hit = l2.access(addr, false).result == AccessResult::Hit;
+  const bool l3_hit = !l2_hit && has_l3() && l3_->access(addr, false).result == AccessResult::Hit;
+  if (!l2_hit) l2.install(addr, false);
+  l1.install_with_state(addr, state);
+  return {false, l2_hit, l3_hit, !l2_hit && !l3_hit};
 }
 
 MultiCoreStats MultiCoreCacheSystem::get_stats() const {
@@ -266,7 +210,7 @@ TLBStats MultiCoreCacheSystem::get_tlb_stats_for_core(int core) const {
 }
 
 std::vector<FalseSharingReport>
-MultiCoreCacheSystem::get_false_sharing_reports() const {
+MultiCoreCacheSystem::get_false_sharing_reports(bool compact) const {
   std::vector<FalseSharingReport> reports;
   for (uint64_t line_addr : false_sharing_lines) {
     FalseSharingReport report;
@@ -275,9 +219,13 @@ MultiCoreCacheSystem::get_false_sharing_reports() const {
     auto it = line_accesses.find(line_addr);
     if (it != line_accesses.end()) {
       report.total_accesses = it->second.total_accesses;
+      report.accesses.reserve(compact ? it->second.samples.size()
+                                      : std::min<uint64_t>(report.total_accesses, max_samples_per_line));
       for (const auto &a : it->second.samples) {
-        report.accesses.insert(report.accesses.end(), a.repeats,
-            {line_addr, a.file, a.line, a.thread_id, a.is_write, a.byte_offset});
+        const int count = compact ? 1 : a.repeats;
+        for (int i = 0; i < count; ++i)
+          report.accesses.emplace_back(line_addr, a.file, a.line, a.thread_id, a.is_write,
+                                       a.byte_offset, compact ? a.repeats : 1);
       }
     }
     reports.push_back(std::move(report));

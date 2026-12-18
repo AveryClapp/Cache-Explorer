@@ -6,89 +6,56 @@ CoherenceController::CoherenceController(int cores) : num_cores(cores) {
 }
 
 void CoherenceController::register_cache(int core_id, CacheLevel *cache) {
-  if (core_id < num_cores)
+  if (core_id >= 0 && core_id < num_cores)
     l1_caches[core_id] = cache;
 }
 
-SnoopResult CoherenceController::request_read(int requesting_core,
-                                              uint64_t address) {
-  SnoopResult result = {false, false, 0};
-
-  for (int core = 0; core < num_cores; core++) {
-    if (core == requesting_core || !l1_caches[core])
-      continue;
-
-    if (l1_caches[core]->is_present(address)) {
-      result.found = true;
-      record(CoherenceEvent::BusRead, address, requesting_core, core);
-      if (l1_caches[core]->is_dirty(address)) {
-        result.was_modified = true;
-        result.data_source_core = core;
-        record(CoherenceEvent::Writeback, address, core, requesting_core);
-        // Downgrade M -> S, need writeback
-        bool was_dirty;
-        l1_caches[core]->get_line_for_writeback(address, was_dirty);
-      }
-      sharers[address].push_back(core);
+// L1 residency is authoritative. An address directory would retain evicted
+// entries and count the same sharer repeatedly during read/write transitions.
+SnoopResult CoherenceController::snoop(int requester, uint64_t address, bool exclusive) {
+  SnoopResult result{};
+  for (int core = 0; core < num_cores; ++core) {
+    auto *cache = l1_caches[core];
+    if (core == requester || !cache) continue;
+    bool dirty = false;
+    if (exclusive) {
+      if (!cache->is_present(address)) continue;
+      dirty = cache->is_dirty(address);
+      record(CoherenceEvent::Invalidate, address, requester, core);
+      cache->invalidate(address);
+    } else {
+      if (!cache->get_line_for_writeback(address, dirty)) continue;
+      record(CoherenceEvent::BusRead, address, requester, core);
+      if (dirty) record(CoherenceEvent::Writeback, address, core, requester);
+    }
+    result.found = true;
+    if (dirty) {
+      result.was_modified = true;
+      result.data_source_core = core;
     }
   }
-
-  sharers[address].push_back(requesting_core);
   return result;
 }
 
-SnoopResult CoherenceController::request_exclusive(int requesting_core,
-                                                   uint64_t address) {
-  SnoopResult result = {false, false, 0};
-
-  for (int core = 0; core < num_cores; core++) {
-    if (core == requesting_core || !l1_caches[core])
-      continue;
-
-    if (l1_caches[core]->is_present(address)) {
-      result.found = true;
-      if (l1_caches[core]->is_dirty(address)) {
-        result.was_modified = true;
-        result.data_source_core = core;
-      }
-      // Invalidate other copies
-      record(CoherenceEvent::Invalidate, address, requesting_core, core);
-      l1_caches[core]->invalidate(address);
-    }
-  }
-
-  // Clear sharers, new owner is requesting core
-  sharers[address].clear();
-  owner[address] = requesting_core;
-  return result;
+SnoopResult CoherenceController::request_read(int core, uint64_t address) {
+  return snoop(core, address, false);
 }
 
-bool CoherenceController::detect_false_sharing(uint64_t address,
-                                               int line_size) {
-  uint64_t line_mask = ~(static_cast<uint64_t>(line_size) - 1);
-  uint64_t line_addr = address & line_mask;
-
-  auto it = sharers.find(line_addr);
-  if (it == sharers.end())
-    return false;
-
-  return it->second.size() > 1;
-}
-
-void CoherenceController::evict_line(int core_id, uint64_t address) {
-  auto it = sharers.find(address);
-  if (it != sharers.end()) {
-    auto &cores = it->second;
-    cores.erase(std::remove(cores.begin(), cores.end(), core_id), cores.end());
-    if (cores.empty())
-      sharers.erase(it);
-  }
-
-  if (owner.count(address) && owner[address] == core_id)
-    owner.erase(address);
+SnoopResult CoherenceController::request_exclusive(int core, uint64_t address) {
+  return snoop(core, address, true);
 }
 
 int CoherenceController::get_sharer_count(uint64_t address) const {
-  auto it = sharers.find(address);
-  return it != sharers.end() ? static_cast<int>(it->second.size()) : 0;
+  return std::count_if(l1_caches.begin(), l1_caches.end(), [address](const auto *cache) {
+    return cache && cache->is_present(address);
+  });
+}
+
+bool CoherenceController::detect_false_sharing(uint64_t address, int line_size) {
+  return get_sharer_count(address & ~(uint64_t(line_size) - 1)) > 1;
+}
+
+void CoherenceController::evict_line(int core, uint64_t address) {
+  if (core >= 0 && core < num_cores && l1_caches[core] && l1_caches[core]->evict(address))
+    record(CoherenceEvent::Writeback, address, core, -1);
 }

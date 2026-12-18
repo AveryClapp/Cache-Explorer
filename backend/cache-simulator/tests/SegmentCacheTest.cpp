@@ -196,6 +196,9 @@ void test_compact_replay() {
         auto e = *parse_trace_event(i % 2 ? "B 0x123 1 a.c:1 T4" : "M 0x80 0x40 8 b.c:2 T7");
         if (e.is_branch && i % 3) e.branch_backward = (i % 3 == 1);
         if (i % 5 == 0) e.code_location = TraceCodeLocation{1, i};
+        if (i == 4094) e.size = UINT16_MAX;
+        if (i == 4096) e.size = UINT32_MAX;
+        if (i == 4098) e.size = 65536;
         e.file += std::to_string(i % 67);
         batch.append(e);
         events.push_back(e);
@@ -209,11 +212,18 @@ void test_compact_replay() {
     for (size_t i = 4084; i < events.size(); ++i) {
         const auto &e = replay.rows[i - 4084];
         const auto &original = events[i];
+        assert(e.size == original.size);
         assert(e.file == original.file && e.line == original.line && e.thread_id == original.thread_id);
         assert(e.branch_backward == original.branch_backward && e.branch_id == original.branch_id);
         assert(e.code_location == original.code_location && e.src_address == original.src_address);
     }
     assert(SegmentCache::hash_pattern(batch, 4084, 32) == SegmentCache::hash_pattern(events, 4084, 32));
+    Recorder full;
+    batch.drain(full);
+    assert(batch.empty() && full.rows.size() == events.size());
+    for (size_t i = 0; i < events.size(); ++i) assert(full.rows[i].size == events[i].size);
+    batch.append(events.front());
+    assert(batch.size() == 1);
 }
 
 int main() {

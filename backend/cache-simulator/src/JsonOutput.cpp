@@ -618,30 +618,30 @@ void JsonOutput::write_false_sharing(std::ostream& out,
             << "\"accessCount\": " << fs.total_accesses << ", "
             << "\"accesses\": [";
 
-        // Group accesses by thread for cleaner output
-        std::unordered_map<uint32_t, std::vector<const FalseSharingEvent*>> by_thread;
+        struct Samples { const FalseSharingEvent *first = nullptr; size_t count = 0; };
+        std::unordered_map<uint32_t, Samples> by_thread;
         for (const auto& a : fs.accesses) {
-            by_thread[a.thread_id].push_back(&a);
+            auto &samples = by_thread[a.thread_id];
+            if (!samples.first) samples.first = &a;
+            samples.count += a.repeats;
         }
 
         bool first_thread = true;
-        for (const auto& [tid, thread_accesses] : by_thread) {
+        for (const auto& [tid, samples] : by_thread) {
             if (!first_thread) out << ", ";
             first_thread = false;
-
-            // Show first access per thread
-            const auto& a = *thread_accesses[0];
+            const auto& a = *samples.first;
             out << "{\"threadId\": " << tid << ", "
                 << "\"offset\": " << a.byte_offset << ", "
                 << "\"isWrite\": " << (a.is_write ? "true" : "false") << ", "
                 << "\"file\": \"" << escape(a.file) << "\", "
                 << "\"line\": " << a.line << ", "
-                << "\"count\": " << thread_accesses.size() << "}";
+                << "\"count\": " << samples.count << "}";
         }
         out << "]}"
             << (i + 1 < reports.size() ? ",\n" : "\n");
     }
-    out << "  ],\n";
+    out << "  ]";
 }
 
 void JsonOutput::write_false_sharing_compact(std::ostream& out,

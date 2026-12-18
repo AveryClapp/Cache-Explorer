@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <deque>
-#include <unordered_map>
 #include <vector>
 
 #include "CacheLevel.hpp"
@@ -28,9 +27,7 @@ private:
   int num_cores;
   std::vector<CacheLevel *> l1_caches;
 
-  // Directory: tracks which cores have each line
-  std::unordered_map<uint64_t, std::vector<int>> sharers;
-  std::unordered_map<uint64_t, int> owner;
+  SnoopResult snoop(int requester, uint64_t address, bool exclusive);
   std::deque<CoherenceEvent> history_;
   uint64_t observed_events_ = 0;
   void record(CoherenceEvent::Type type, uint64_t address, int source, int target) {
@@ -49,8 +46,7 @@ public:
   // Called when a core wants exclusive access (write)
   SnoopResult request_exclusive(int requesting_core, uint64_t address);
 
-  // Detect false sharing: different cores accessing different bytes in same
-  // line
+  // Shared residency only. Byte-level evidence lives in MultiCoreCacheSystem.
   [[nodiscard]] bool detect_false_sharing(uint64_t address, int line_size);
 
   void evict_line(int core_id, uint64_t address);

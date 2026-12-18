@@ -230,11 +230,11 @@ static void write_advanced_stats(std::ostream &out, const Processor &processor) 
 
 template <typename Processor>
 static cache_explorer::CachedSegmentResult process_batch(
-    Processor &processor, const TraceBatch &batch, const SimulatorOptions &opts) {
+    Processor &processor, TraceBatch &batch, const SimulatorOptions &opts) {
   using namespace cache_explorer;
   CachedSegmentResult skipped;
   if (!opts.cache_segments || batch.empty()) {
-    batch.replay(processor, 0, batch.size());
+    batch.drain(processor);
     return skipped;
   }
 
@@ -598,7 +598,7 @@ static int run_simulator(int argc, char *argv[]) {
     // Output final results
     auto stats = processor.get_stats();
     auto hot = processor.get_hot_lines(10);
-    auto false_sharing = processor.get_false_sharing_reports();
+    auto false_sharing = processor.get_cache_system().get_false_sharing_reports(true);
 
     std::cout << "{\"type\":\"complete\""
               << ",\"events\":" << event_count
@@ -612,17 +612,7 @@ static int run_simulator(int argc, char *argv[]) {
       write_multicore_analysis(out, opts, processor, stats, hot, false_sharing);
     });
 
-    // False sharing reports (if any)
-    if (!false_sharing.empty()) {
-      std::cout << ",\"falseSharing\":[";
-      for (size_t i = 0; i < false_sharing.size(); i++) {
-        if (i > 0) std::cout << ",";
-        const auto &fs = false_sharing[i];
-        std::cout << "{\"addr\":\"0x" << std::hex << fs.cache_line_addr << std::dec << "\""
-                  << ",\"accesses\":" << fs.total_accesses << "}";
-      }
-      std::cout << "]";
-    }
+    if (!false_sharing.empty()) JsonOutput::write_false_sharing_compact(std::cout, false_sharing);
 
     if (trace_parser.manifest().version == 2) {
       std::cout << ",";
@@ -642,6 +632,7 @@ static int run_simulator(int argc, char *argv[]) {
   TraceBatch events;
   bool has_code_locations = false;
   std::unordered_set<uint32_t> threads;
+  uint32_t last_thread = 0;
 
   BatchInput buffer;
   TraceParser trace_parser;
@@ -662,7 +653,10 @@ static int run_simulator(int argc, char *argv[]) {
         std::cerr << "Error: BTFNT requires D0/D1 machine-target direction on every branch event. LLVM source traces do not supply it.\n";
         return 2;
       }
-      threads.insert(event.thread_id);
+      if (threads.empty() || last_thread != event.thread_id) {
+        last_thread = event.thread_id;
+        threads.insert(last_thread);
+      }
       has_code_locations |= event.code_location.has_value();
       events.append(event);
     }
@@ -674,6 +668,7 @@ static int run_simulator(int argc, char *argv[]) {
     opts.cache_segments = false;
   }
 
+  const size_t event_count = events.size();
   bool multicore = threads.size() > 1;
   if (multicore && !opts.lab.empty()) {
     std::cerr << "Hardware Lab sensitivity does not support multithreaded traces yet; no overrides were silently ignored.\n";
@@ -719,7 +714,7 @@ static int run_simulator(int argc, char *argv[]) {
     }
 
     auto hot = processor.get_hot_lines(flamegraph_output ? 20 : 10);  // More lines for flamegraph
-    auto false_sharing = processor.get_false_sharing_reports();
+    auto false_sharing = processor.get_cache_system().get_false_sharing_reports(json_output);
 
     if (flamegraph_output) {
       output_flamegraph_svg(hot, config_name + " (multi-core)");
@@ -736,41 +731,11 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "  \"multicore\": true,\n";
       std::cout << "  \"cores\": " << num_cores << ",\n";
       std::cout << "  \"threads\": " << threads.size() << ",\n";
-      std::cout << "  \"events\": " << events.size() << ",\n";
+      std::cout << "  \"events\": " << event_count << ",\n";
 
       write_multicore_analysis(std::cout, opts, processor, stats, hot, false_sharing, seg_cache_accumulated);
       std::cout << ",\n";
-      std::cout << "  \"falseSharing\": [\n";
-      for (size_t i = 0; i < false_sharing.size(); i++) {
-        const auto &fs = false_sharing[i];
-        std::cout << "    {\"cacheLineAddr\": \"0x" << std::hex << fs.cache_line_addr << std::dec << "\", "
-                  << "\"accessCount\": " << fs.total_accesses << ", "
-                  << "\"accesses\": [";
-
-        // Group accesses by thread for cleaner output
-        std::unordered_map<uint32_t, std::vector<const FalseSharingEvent*>> by_thread;
-        for (const auto &a : fs.accesses) {
-          by_thread[a.thread_id].push_back(&a);
-        }
-
-        bool first_thread = true;
-        for (const auto &[tid, thread_accesses] : by_thread) {
-          if (!first_thread) std::cout << ", ";
-          first_thread = false;
-
-          // Show first access per thread
-          const auto &a = *thread_accesses[0];
-          std::cout << "{\"threadId\": " << tid << ", "
-                    << "\"offset\": " << a.byte_offset << ", "
-                    << "\"isWrite\": " << (a.is_write ? "true" : "false") << ", "
-                    << "\"file\": \"" << JsonOutput::escape(a.file) << "\", "
-                    << "\"line\": " << a.line << ", "
-                    << "\"count\": " << thread_accesses.size() << "}";
-        }
-        std::cout << "]}"
-                  << (i + 1 < false_sharing.size() ? ",\n" : "\n");
-      }
-      std::cout << "  ]";
+      JsonOutput::write_false_sharing(std::cout, false_sharing);
 
       // Output L1 cache state for visualization
       if (trace_parser.manifest().version == 2) {
@@ -780,7 +745,7 @@ static int run_simulator(int argc, char *argv[]) {
       }
       if (opts.expect_trace_end) {
         std::cout << ",\n  ";
-        JsonOutput::write_trace_completeness(std::cout, trace_parser.manifest(), events.size());
+        JsonOutput::write_trace_completeness(std::cout, trace_parser.manifest(), event_count);
       }
 
       std::cout << ",\n  \"cacheState\": {\"l1d\": [";
@@ -798,7 +763,7 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "\n=== Multi-Core Cache Simulation ===\n";
       std::cout << "Config: " << config_name << "\n";
       std::cout << "Cores: " << num_cores << ", Threads: " << threads.size() << "\n";
-      std::cout << "Events: " << events.size() << "\n\n";
+      std::cout << "Events: " << event_count << "\n\n";
 
       CacheStats l1_total;
       for (const auto &l1 : stats.l1_per_core) {
@@ -919,15 +884,15 @@ static int run_simulator(int argc, char *argv[]) {
                                          ArgParser::prefetch_policy_name(prefetch_policy),
                                          prefetch_degree, num_cores);
       std::cout << ",\n";
-      std::cout << "  \"events\": " << events.size() << ",\n";
+      std::cout << "  \"events\": " << event_count << ",\n";
       if (!opts.cache_segments) {
         auto summary = processor.get_bottleneck_summary();
         const auto &end = trace_parser.manifest().end;
         if (opts.expect_trace_end &&
-            (!end || end->events_emitted != events.size() ||
+            (!end || end->events_emitted != event_count ||
              end->events_observed != end->events_emitted))
           summary.confidence = "low";
-        if (events.empty())
+        if (!event_count)
           summary.reason = "No trace events available for a diagnosis.";
         JsonOutput::write_bottleneck_summary(std::cout, summary);
         std::cout << ",\n";
@@ -1047,7 +1012,7 @@ static int run_simulator(int argc, char *argv[]) {
       }
       if (opts.expect_trace_end) {
         std::cout << ",\n  ";
-        JsonOutput::write_trace_completeness(std::cout, trace_parser.manifest(), events.size());
+        JsonOutput::write_trace_completeness(std::cout, trace_parser.manifest(), event_count);
       }
 
       std::cout << ",\n  \"cacheState\": {\"l1d\": [";
@@ -1059,7 +1024,7 @@ static int run_simulator(int argc, char *argv[]) {
     } else {
       std::cout << "\n=== Cache Simulation Results ===\n";
       std::cout << "Config: " << config_name << "\n";
-      std::cout << "Events: " << events.size() << "\n\n";
+      std::cout << "Events: " << event_count << "\n\n";
 
       std::cout << "Level     Hits       Misses     Hit Rate   Writebacks\n";
       std::cout << "-------   --------   --------   --------   ----------\n";
