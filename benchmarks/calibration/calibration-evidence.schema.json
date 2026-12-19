@@ -26,6 +26,7 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_.-]+$"
     },
+    "benchmarkControls": { "type": "string", "minLength": 1 },
     "profileId": {
       "type": "string"
     },
@@ -119,6 +120,8 @@
         "additionalProperties": false,
         "properties": {
           "variant": { "type": "string" },
+          "wallTimeNs": { "type": "array", "minItems": 5, "items": { "type": "integer", "minimum": 1 } },
+          "maxAbsoluteError": { "type": "number", "minimum": 0 },
           "hardwareCounters": { "type": "object" },
           "simulator": { "type": "object" },
           "relationship": {

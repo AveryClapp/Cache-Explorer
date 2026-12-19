@@ -119,3 +119,23 @@ Do not promote a field to `calibrated` because one result looks plausible. A
 field graduates only when the evidence packet proves the expected relationship,
 the workload hash is stable, the run is reproducible, and the caveats are shown
 in the profile trust packet.
+
+### Submitting measured evidence
+
+Start with `image-blur-stencil-{intel,amd,apple}` and
+`branch-pattern-{intel,amd,apple}`. Run the same source and variant defines
+natively without instrumentation for reference counters and wall time. Record
+the exact compiler options, `machine.powerMode`, affinity, warmups, background
+load and frequency policy in `benchmarkControls`. Repeat at least five times,
+alternating variants. Store all measured durations as positive integer
+`wallTimeNs` samples per variant. Document any unavailable counters or multiplexing.
+
+Predeclare a per-variant `maxAbsoluteError` in the metric's units before
+collecting measurements. For example, 0.02 means two percentage points on a
+0–1 hit-rate scale. Use the exact relationship key in both counter maps.
+Use the median measured value and document how it was derived. Keep raw samples
+with the review. Inspect the signed deviations (simulator minus hardware)
+from `backend/scripts/cache-explore calibration --json packet.json`.
+The validator rejects missing controls, exceeded tolerances and mismatched
+manifests. Coverage is separate for each profile. A passing packet alone
+cannot promote a vendor profile or remove Preview.

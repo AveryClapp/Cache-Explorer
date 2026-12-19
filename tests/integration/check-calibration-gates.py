@@ -14,7 +14,9 @@ BASELINE = ROOT / "validation/validate-against-baseline.sh"
 
 class CalibrationGates(unittest.TestCase):
     def test_examples_are_not_measurements(self):
-        report = json.loads(subprocess.check_output([CHECK, "--json"]))
+        fixtures = sorted((ROOT / "benchmarks/calibration/evidence").glob("*.example.json"))
+        self.assertTrue(fixtures)
+        report = json.loads(subprocess.check_output([CHECK, "--json", *fixtures]))
         self.assertTrue(report["packets"])
         self.assertEqual(report["coverage"], [])
         packet = json.loads(Path(report["packets"][0]["file"]).read_text())
@@ -30,12 +32,14 @@ class CalibrationGates(unittest.TestCase):
         fixtures = ROOT / "benchmarks/calibration/evidence"
         packet = json.loads(next(fixtures.glob("intel-image-blur-*.json")).read_text())
         packet["packetId"] = "synthetic-validation-case"
+        packet["benchmarkControls"] = "test only"
         packet["machine"]["cpu"] = "Intel Core i9-12900K"
         packet["toolchain"]["cacheExplorerCommit"] = "1234567"
         for key, name in (("manifestSha256", "benchmarks/workloads/image-blur-stencil-intel.json"),
                           ("sourceSha256", "examples/image_blur.c")):
             packet["workload"][key] = sha256((ROOT / name).read_bytes()).hexdigest()
         for measurement in packet["measurements"]:
+            measurement.update(wallTimeNs=[10, 11, 12, 13, 14], maxAbsoluteError=0.05)
             measurement["relationship"]["metric"] = "levels.l1d.hitRate"
             for source in ("hardwareCounters", "simulator"):
                 measurement[source] = {"levels.l1d.hitRate": measurement[source]["l1dHitRate"]}
@@ -52,6 +56,9 @@ class CalibrationGates(unittest.TestCase):
             self.assertEqual(check(), 0)
             for obj, key, wrong in (
                 (packet["machine"], "cpu", "Apple M3"),
+                (packet["machine"], "powerMode", ""),
+                (packet["measurements"][0], "wallTimeNs", [1]),
+                (packet["measurements"][0], "maxAbsoluteError", 0),
                 (packet["workload"], "manifestSha256", "a" * 64),
                 (packet["workload"], "sourceSha256", "b" * 64),
                 (packet["subsystems"][0], "name", "prefetch"),

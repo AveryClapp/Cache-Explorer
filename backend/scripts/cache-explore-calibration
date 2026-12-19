@@ -162,6 +162,8 @@ function validatePacket(packet) {
 async function verifyMeasurement(packet, errors) {
   const { workload, machine, toolchain, measurements, subsystems } = packet
   const { getHardwareProfile } = await import('../server/hardwareProfiles.js')
+  requireString(errors, packet, 'machine.powerMode')
+  requireString(errors, packet, 'benchmarkControls')
   const profile = getHardwareProfile(packet.profileId)
   const generations = {
     intel: /\b12(th|\d{3})/i, intel14: /\b14(th|\d{3})/i,
@@ -185,7 +187,19 @@ async function verifyMeasurement(packet, errors) {
   }
   const variants = new Map(manifest.variants.map(v => [v.id, v]))
   const metrics = new Set()
-  for (const { variant, relationship } of measurements) {
+  for (const { variant, relationship, wallTimeNs, hardwareCounters, simulator, maxAbsoluteError } of measurements) {
+    if (!Array.isArray(wallTimeNs) || wallTimeNs.length < 5 ||
+        !wallTimeNs.every(n => Number.isSafeInteger(n) && n > 0)) {
+      errors.push('Expected at least five positive wall-time samples in ns for ' + variant)
+    }
+    const key = relationship.metric
+    const observed = hardwareCounters[key]
+    const predicted = simulator[key]
+    const rate = /(?:hitRate|missRate)$/i.test(key)
+    if (![observed, predicted, maxAbsoluteError].every(n => Number.isFinite(n) && n >= 0 && (!rate || n <= 1)) ||
+        Math.abs(observed - predicted) > maxAbsoluteError) {
+      errors.push('Missing or out-of-bounds measurement for ' + variant + ' ' + key)
+    }
     const spec = variants.get(variant)
     if (!spec || (spec.example && spec.example !== manifest.example) ||
         (spec.config && getHardwareProfile(spec.config)?.id !== profile?.id)) {
@@ -232,8 +246,9 @@ function coverageSummary(results) {
     if (!result.ok || result.fixture) continue
     for (const subsystem of result.subsystemClaims || []) {
       if (subsystem.level < 2) continue
-      const key = `${subsystem.name}:${subsystem.claim}:${subsystem.level}`
+      const key = `${result.profileId}:${subsystem.name}:${subsystem.claim}:${subsystem.level}`
       const current = coverage.get(key) || {
+        profileId: result.profileId,
         name: subsystem.name,
         claim: subsystem.claim,
         level: subsystem.level,
@@ -245,7 +260,7 @@ function coverageSummary(results) {
   }
   return Array.from(coverage.values())
     .sort((a, b) => (
-      a.name.localeCompare(b.name) ||
+      a.profileId.localeCompare(b.profileId) || a.name.localeCompare(b.name) ||
       b.level - a.level ||
       a.claim.localeCompare(b.claim)
     ))
@@ -291,6 +306,11 @@ async function main() {
         profileId: packet.profileId,
         subsystems: Array.isArray(packet.subsystems) ? packet.subsystems.length : 0,
         subsystemClaims: subsystemClaims(packet),
+        deviations: errors.length || fixture ? [] : packet.measurements.flatMap(m => {
+          const metric = m.relationship.metric
+          const delta = m.simulator[metric] - m.hardwareCounters[metric]
+          return Number.isFinite(delta) ? [{ metric, variant: m.variant, delta }] : []
+        }),
         measurements: Array.isArray(packet.measurements) ? packet.measurements.length : 0,
         errors,
       })
@@ -319,7 +339,7 @@ async function main() {
     if (coverage.length > 0) {
       console.log('coverage')
       for (const item of coverage) {
-        console.log(`     ${item.name}: ${item.claim} L${item.level} (${item.packets} packet${item.packets === 1 ? '' : 's'})`)
+        console.log(`     ${item.profileId} ${item.name}: ${item.claim} L${item.level} (${item.packets} packet${item.packets === 1 ? '' : 's'})`)
       }
     }
   }

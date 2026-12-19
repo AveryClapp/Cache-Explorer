@@ -1,0 +1,31 @@
+{
+  "id": "branch-pattern-amd",
+  "description": "Predictable loop branch vs alternating data branch on the AMD profile.",
+  "example": "examples/branch_patterns.c",
+  "language": "c",
+  "optLevel": "-O2",
+  "config": "amd",
+  "limit": 25000,
+  "variants": [
+    {
+      "id": "predictable",
+      "defines": []
+    },
+    {
+      "id": "alternating",
+      "defines": [
+        "RUN_ALTERNATING=1"
+      ]
+    }
+  ],
+  "expectedRelationships": [
+    {
+      "metric": "execution.pipeline.cycles",
+      "relationship": "alternating > predictable"
+    },
+    {
+      "metric": "summary.estimatedCycles",
+      "relationship": "alternating > predictable"
+    }
+  ]
+}

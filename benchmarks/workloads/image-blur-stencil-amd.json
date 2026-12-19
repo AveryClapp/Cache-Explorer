@@ -1,0 +1,30 @@
+{
+  "id": "image-blur-stencil-amd",
+  "description": "Row-major vs column-major traversal of a 3x3 image blur stencil on the AMD profile.",
+  "example": "examples/image_blur.c",
+  "language": "c",
+  "optLevel": "-O2",
+  "config": "amd",
+  "limit": 100000,
+  "variants": [
+    {
+      "id": "row"
+    },
+    {
+      "id": "column",
+      "defines": [
+        "RUN_COLUMN_MAJOR=1"
+      ]
+    }
+  ],
+  "expectedRelationships": [
+    {
+      "metric": "levels.l1d.misses",
+      "relationship": "row < column"
+    },
+    {
+      "metric": "levels.l1d.hitRate",
+      "relationship": "row > column"
+    }
+  ]
+}
