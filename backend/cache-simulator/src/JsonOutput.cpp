@@ -71,7 +71,7 @@ uint64_t estimated_memory_stall_cycles(const CodeHotspot& hotspot,
         const auto cycles = std::max(0, latency - config.latency.l1_hit - hideable);
         return static_cast<uint64_t>((cycles + config.assumed_mlp - 1) / config.assumed_mlp);
     };
-    return hotspot.l2_hits * exposed(config.latency.l2_hit) +
+    return (hotspot.l2_hits + hotspot.victim_hits) * exposed(config.latency.l2_hit) +
            hotspot.l3_hits * exposed(config.latency.l3_hit) +
            hotspot.memory_accesses * exposed(config.latency.memory);
 }
@@ -586,6 +586,7 @@ void JsonOutput::write_binary_attribution(
             << ",\"l1dMissRate\":" << std::fixed << std::setprecision(4)
             << hotspot.l1d_miss_rate()
             << ",\"l2Hits\":" << hotspot.l2_hits
+            << ",\"victimHits\":" << hotspot.victim_hits
             << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses
             << ",\"estimatedMemoryStallCycles\":"

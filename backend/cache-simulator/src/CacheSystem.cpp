@@ -1,29 +1,33 @@
 #include "../include/CacheSystem.hpp"
 #include <algorithm>
 
-void CacheSystem::handle_inclusive_eviction(uint64_t evicted_addr,
-                                             CacheLevel &from_level) {
+bool CacheSystem::handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level) {
   prefetched_addresses.erase(evicted_addr);
-  // Inclusive: when L2/L3 evicts, must back-invalidate lower levels
-  if (has_l3() && &from_level == &(*l3_)) {
+  bool dirty = l1d.is_dirty(evicted_addr);
+  if (has_l3() && &from_level == &*l3_) {
+    dirty |= l2.is_dirty(evicted_addr);
     l2.invalidate(evicted_addr);
-    l1d.invalidate(evicted_addr);
-    l1i.invalidate(evicted_addr);
-  } else if (&from_level == &l2) {
-    l1d.invalidate(evicted_addr);
-    l1i.invalidate(evicted_addr);
   }
+  l1d.invalidate(evicted_addr);
+  l1i.invalidate(evicted_addr);
+  return dirty;
 }
 
 void CacheSystem::demote(AccessInfo displaced, std::vector<uint64_t> &writebacks) {
   if (!displaced.had_eviction) return;
+  // Split L1 may retain another copy. Keep the lower levels exclusive,
+  // and write out dirty data rather than assigning ownership to L1I.
+  if (l1d.is_present(displaced.evicted_address) || l1i.is_present(displaced.evicted_address)) {
+    if (displaced.was_dirty) writebacks.push_back(displaced.evicted_address);
+    return;
+  }
   auto lower = l2.install(displaced.evicted_address, displaced.was_dirty);
   if (lower.had_eviction && has_l3())
     lower = l3_->install(lower.evicted_address, lower.was_dirty);
   if (lower.was_dirty) writebacks.push_back(lower.evicted_address);
 }
 
-void CacheSystem::issue_prefetches(const std::vector<uint64_t> &addrs) {
+void CacheSystem::issue_prefetches(const std::vector<uint64_t> &addrs, std::vector<uint64_t> &writebacks) {
   for (uint64_t addr : addrs) {
     if (l1d.is_present(addr)) continue;
     auto install = [&](bool dirty) {
@@ -34,15 +38,16 @@ void CacheSystem::issue_prefetches(const std::vector<uint64_t> &addrs) {
     if (inclusion_policy == InclusionPolicy::Exclusive) {
       auto dirty = l2.take(addr, false);
       if (!dirty && has_l3()) dirty = l3_->take(addr, false);
-      std::vector<uint64_t> writebacks;
       demote(install(dirty.value_or(false)), writebacks);
     } else {
-      install(false);
+      auto replaced = install(false);
+      if (replaced.was_dirty) writebacks.push_back(replaced.evicted_address);
       auto fill = [&](CacheLevel &level) {
         if (level.is_present(addr)) return;
         auto info = level.install(addr, false);
-        if (inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction)
-          handle_inclusive_eviction(info.evicted_address, level);
+        const bool dirty = inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction &&
+            handle_inclusive_eviction(info.evicted_address, level);
+        if (dirty || info.was_dirty) writebacks.push_back(info.evicted_address);
       };
       fill(l2);
       if (has_l3()) fill(*l3_);
@@ -118,7 +123,7 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
     }
     if (hit) {
       // Use the L2 service class for pipeline timing, without charging an L2 demand.
-      result.l2_hit = true;
+      result.victim_hit = true;
       charge(latency_config.l2_hit, timing_stats.l2_hit_cycles);
       return result;
     }
@@ -139,9 +144,9 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
     if (l1_info.was_dirty && !victim_capacity) result.writebacks.push_back(l1_info.evicted_address);
     auto demand = [&](CacheLevel &level) {
       const auto info = level.access(address, is_write);
-      if (info.was_dirty) result.writebacks.push_back(info.evicted_address);
-      if (inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction)
-        handle_inclusive_eviction(info.evicted_address, level);
+      const bool dirty = inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction &&
+          handle_inclusive_eviction(info.evicted_address, level);
+      if (dirty || info.was_dirty) result.writebacks.push_back(info.evicted_address);
       return info.result == AccessResult::Hit;
     };
     result.l2_hit = demand(l2);
@@ -156,7 +161,7 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
   if (prefetch_data) {
     auto predicted = prefetcher.on_miss(address, pc);
     result.prefetches_issued = static_cast<int>(predicted.size());
-    issue_prefetches(predicted);
+    issue_prefetches(predicted, result.writebacks);
   }
   return result;
 }

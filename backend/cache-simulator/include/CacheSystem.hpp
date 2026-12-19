@@ -22,6 +22,7 @@ struct SystemAccessResult {
   std::vector<uint64_t> writebacks;
   int prefetches_issued;  // Number of prefetches triggered by this access
   int cycles;      // Total cycles for this access (for timing model)
+  bool victim_hit = false;
 };
 
 class CacheSystem {
@@ -40,7 +41,7 @@ private:
   LatencyConfig latency_config;  // Timing configuration
   TimingStats timing_stats;      // Accumulated timing statistics
 
-  void handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level);
+  bool handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level);
   void demote(AccessInfo displaced, std::vector<uint64_t> &writebacks);
   struct Victim { uint64_t address; bool dirty; };
   std::vector<Victim> victims;
@@ -48,7 +49,7 @@ private:
   uint64_t victim_hits = 0, victim_misses = 0;
   SystemAccessResult access_hierarchy(uint64_t address, bool is_write,
                                        CacheLevel &l1, TLB &tlb, uint64_t pc = 0);
-  void issue_prefetches(const std::vector<uint64_t> &addrs);
+  void issue_prefetches(const std::vector<uint64_t> &addrs, std::vector<uint64_t> &writebacks);
 
   // Helper to check if L3 exists
   [[nodiscard]] bool has_l3() const { return l3_.has_value(); }

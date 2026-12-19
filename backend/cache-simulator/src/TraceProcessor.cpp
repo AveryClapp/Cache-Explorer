@@ -46,7 +46,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
       source->hits++;
     else
       source->misses++;
-    if (!result.l1_hit && !result.l2_hit && !result.l3_hit)
+    if (result.memory_access)
       source->memory_misses++;
   }
 
@@ -63,14 +63,14 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
     }
   } else {
     uint64_t stall =
-        pipeline.on_data_access(result.l1_hit, result.l2_hit, result.l3_hit);
+        pipeline.on_data_access(result.l1_hit, result.l2_hit || result.victim_hit, result.l3_hit);
     if (source != nullptr) {
       source->memory_stall_cycles += stall;
     }
   }
 
   code_hotspots.record(event, is_write, result.l1_hit, result.l2_hit,
-                       result.l3_hit);
+                       result.l3_hit, result.victim_hit);
 
   if (event_callback) {
     event_callback({result.l1_hit, result.l2_hit, result.l3_hit, line_addr,

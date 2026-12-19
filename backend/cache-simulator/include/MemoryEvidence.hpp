@@ -57,7 +57,7 @@ public:
                 sample.address = address;
                 sample.set = set;
                 sample.tag = config_.l1_data.get_tag(address);
-                sample.hit_level = result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : 4;
+                sample.hit_level = result.victim_hit ? 5 : result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : 4;
                 sample.prefetched = prefetched;
                 if (result.l1_hit) sample.miss_class = "hit";
                 else if (after.compulsory_misses > before.compulsory_misses) {
