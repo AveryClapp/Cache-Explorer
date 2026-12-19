@@ -21,18 +21,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (b"replay hit" in output.stderr) == hit
         assert json.loads(output.stdout) == json.loads(subprocess.check_output(args, input=trace))
 
+    unrelated = [Path(tmp) / (name + ".cache") for name in "0123456789abcdef"]
+    for item in unrelated:
+        item.write_text("user data")
     run(a+b+end)
+    assert all(item.read_text() == "user data" for item in unrelated)
     run(a+b+end, True)
     run(b+a+end)
     run(a+b+end, config="amd")
     for _ in range(2):
         run(a+b)
         run(a+b+end.replace(b"2 2", b"2 3"))
-    for item in Path(tmp).iterdir():
+    for item in (Path(tmp) / "hardware-explorer-replay-v1").iterdir():
         assert item.stat().st_mode & 0o077 == 0
     # An unwritable slot must leave neither partial data nor a staging directory.
     with tempfile.TemporaryDirectory() as blocked:
-        root_path = Path(blocked)
+        root_path = Path(blocked) / "hardware-explorer-replay-v1"
+        root_path.mkdir(mode=0o700)
         for nibble in "0123456789abcdef":
             (root_path / (nibble + ".cache")).mkdir()
         output = subprocess.run([sys.executable, wrapper, sim, "--json", "--expect-trace-end"],
@@ -43,3 +48,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(list(root_path.iterdir())) == 16
     os.chmod(tmp, 0o755)
     run(a+b+end, config="amd")
+
+with tempfile.TemporaryDirectory() as tmp:
+    for ext, flags in (("zig", ["--json"]), ("rs", ["--json"]), ("c", []),
+                       ("c", ["--json", "--sample", "2"]), ("cpp", ["--json", "--stream"])):
+        path = Path(tmp) / ("source." + ext)
+        path.touch()
+        result = subprocess.run([root / "backend/scripts/cache-explore", path, "--incremental", *flags],
+                                capture_output=True)
+        assert result.returncode == 2 and b"Incremental replay requires" in result.stderr, result

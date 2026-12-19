@@ -27,10 +27,13 @@ def private_directory():
     path = Path(os.environ.get("CACHE_EXPLORER_REPLAY_DIR",
                                Path.home() / ".cache/cache-explorer/replays"))
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise PermissionError("replay directory must be private")
-    return path
+    store = path / "hardware-explorer-replay-v1"
+    for directory in (path, store):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("replay directory must be private")
+    return store
 
 
 def main(command):

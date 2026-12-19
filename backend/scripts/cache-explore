@@ -323,6 +323,19 @@ if [[ ! -f "$INPUT_FILE" ]]; then
   exit 1
 fi
 
+REPLAY=()
+if [[ "${USE_REPLAY:-0}" == 1 ]]; then
+  case "$INPUT_FILE" in
+    *.c|*.cpp|*.cc|*.cxx|*.C) ;;
+    *) echo "Incremental replay requires C/C++ source" >&2; exit 2 ;;
+  esac
+  if [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || -n "$CACHE_SEGMENTS" || "$SAMPLE_RATE" != 1 ]]; then
+    echo "Incremental replay requires unsampled --json without streaming or segment caching" >&2
+    exit 2
+  fi
+  REPLAY=(python3 "$SCRIPT_DIR/incremental-replay.py")
+fi
+
 # Reject invalid or unsupported scenarios before building or running user code.
 if [[ ${#LAB_ARGS[@]} -gt 0 ]]; then
   case "$INPUT_FILE" in
@@ -718,14 +731,6 @@ rm -f "$RUN_DIR/diagnostics"
 echo "[2/2] Simulating cache behavior..." >&2
 
 TRACE_END_ARG="--expect-trace-end"
-REPLAY=()
-if [[ "${USE_REPLAY:-0}" == 1 ]]; then
-  if [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || -n "$CACHE_SEGMENTS" || "$SAMPLE_RATE" != 1 ]]; then
-    echo "Incremental replay requires unsampled --json without streaming or segment caching" >&2
-    exit 2
-  fi
-  REPLAY=(python3 "$SCRIPT_DIR/incremental-replay.py")
-fi
 set +e
 if [[ -n "$STREAM_OUTPUT" ]]; then
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS

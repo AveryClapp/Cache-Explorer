@@ -110,3 +110,7 @@ The cache holds up to 16 reports of at most 2 MiB each under
 Use a private directory via `HARDWARE_EXPLORER_REPLAY_DIR` to isolate projects.
 Traces spool to temporary storage (up to 256 MiB). Larger traces bypass reuse.
 Streaming, sampling and segment caching are incompatible with this option.
+
+Incremental mode accepts C/C++ only. Results live under a private
+`hardware-explorer-replay-v1` child of the configured cache directory.
+Files in the parent directory are left untouched.
