@@ -1,4 +1,5 @@
 """Check replay identity, ordered changes, partial inputs and cache permissions."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,19 @@ with tempfile.TemporaryDirectory() as tmp:
     run(a+b+end)
     assert all(item.read_text() == "user data" for item in unrelated)
     run(a+b+end, True)
+    cache = Path(tmp) / "hardware-explorer-replay-v1"
+    pending = cache / ".pending"
+    pending.write_bytes(b"interrupted")
+    lock = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run(b+a+end)
+        assert pending.read_bytes() == b"interrupted"
+    finally:
+        os.close(lock)
     run(b+a+end)
+    assert not pending.exists()
+    run(b+a+end, True)
     run(a+b+end, config="amd")
     for _ in range(2):
         run(a+b)

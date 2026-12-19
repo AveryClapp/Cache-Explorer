@@ -1,4 +1,6 @@
 """Reuse only identical ordered traces with the same simulator and settings."""
+from contextlib import suppress
+import fcntl
 import hashlib
 import json
 import os
@@ -93,11 +95,24 @@ def main(command):
         try:
             if identity(os.stat(command[0])) != original:
                 return status
-            with tempfile.TemporaryDirectory(dir=root) as staging:
-                pending = Path(staging) / "result"
-                pending.write_bytes(key.encode() + data)
-                pending.chmod(0o600)
-                os.replace(pending, slot)
+            # One staging file even across crashes. Readers only see atomic
+            # replacements. A competing writer skips storage without waiting.
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                pending = '.pending'
+                with suppress(FileNotFoundError):
+                    os.unlink(pending, dir_fd=fd)
+                try:
+                    with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                           0o600, dir_fd=fd), 'wb') as output:
+                        output.write(key.encode() + data)
+                    os.replace(pending, slot.name, src_dir_fd=fd, dst_dir_fd=fd)
+                finally:
+                    with suppress(FileNotFoundError):
+                        os.unlink(pending, dir_fd=fd)
+            finally:
+                os.close(fd)
         except OSError:
             print("Could not save incremental result", file=sys.stderr)
     return status

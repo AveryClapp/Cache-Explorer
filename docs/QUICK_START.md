@@ -105,8 +105,8 @@ list. Address randomization and scheduling differences can prevent hits.
 On a hit stderr includes `Incremental replay hit`. A changed function can change
 the cache state of every subsequent function, so changed traces replay in full.
 
-The cache holds up to 16 reports of at most 2 MiB each under
-`~/.cache/cache-explorer/replays`. Reports can include local paths and addresses.
+The cache holds 16 reports of at most 2 MiB each and one staging file under
+`~/.cache/cache-explorer/replays/hardware-explorer-replay-v1`. Reports can include local paths and addresses.
 Use a private directory via `HARDWARE_EXPLORER_REPLAY_DIR` to isolate projects.
 Traces spool to temporary storage (up to 256 MiB). Larger traces bypass reuse.
 Streaming, sampling and segment caching are incompatible with this option.
