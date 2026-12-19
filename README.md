@@ -13,6 +13,10 @@ Explorer name.
 
 [Watch the 49-second Cache Explorer demo](assets/demo-vid.mp4) · Recorded with the original interface.
 
+[Five short captioned walkthroughs](docs/videos/README.md) ·
+[Measured examples from the simulator](docs/case-studies/README.md) ·
+[Compare tools and check Windows x86 support](docs/CHOOSING_A_PROFILER.md)
+
 ## Run locally
 
 Install LLVM and Clang, CMake, Ninja and Node.js using the
