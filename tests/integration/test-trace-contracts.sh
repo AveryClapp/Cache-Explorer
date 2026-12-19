@@ -56,7 +56,10 @@ compare() {
   printf '%s\n%s\n' "$reference" "$1" | jq -es --argjson expected 2 -f action/comparable.jq >/dev/null
 }
 compare "$reference"
-for change in '.profile.id="apple"' '.provenance.fidelity.sampleRate=3' '.cacheConfig.l1d.sizeKB=16' '.provenance.fidelity.trace="limited"'; do
+for change in '.profile.id="apple"' '.provenance.fidelity.sampleRate=3' '.cacheConfig.l1d.sizeKB=16' '.provenance.fidelity.trace="limited"' \
+    '.multicore=true' '.cores=4' '.subsystems.topology.activeCores=2' \
+    '.provenance.source.defines=["-DB=1"]' '.provenance.source.includes=["-Iother"]' \
+    '.provenance.toolchain.compiler.version="different"'; do
   if compare "$(jq "$change" <<< "$reference")"; then
     echo "Accepted inconsistent measurement: $change" >&2
     exit 1

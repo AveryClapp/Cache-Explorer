@@ -1,7 +1,10 @@
 # Input is one candidate or a candidate and a baseline, slurped with -s.
 def signature:
   [.profile.id, .cacheConfig, .provenance.source.language,
-   .provenance.source.optLevel, .provenance.fidelity];
+   .provenance.source.optLevel, .provenance.fidelity,
+   (.multicore // false), (.cores // 1), (.subsystems.topology.activeCores // 1),
+   (.provenance.source.defines // []), (.provenance.source.includes // []),
+   .provenance.toolchain.compiler.version];
 length == $expected and
 all(.[];
   (.profile.id | type == "string" and length > 0) and
