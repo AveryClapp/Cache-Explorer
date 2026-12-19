@@ -130,6 +130,7 @@ main_usage() {
   echo "  compare           Compare cache behavior across configs"
   echo "  experiment        Compare named source variants across configs"
   echo "  profiles          List modeled hardware profiles"
+  echo "  optimize          Suggest loop interchange for standalone C initialization"
   echo "  workloads         List benchmark workload snapshots"
   echo "  calibration       Validate calibration evidence packets"
   echo "  latency           Compare paired latency captures and enforce tail budgets"
@@ -179,7 +180,7 @@ case "$1" in
 esac
 
 case "$1" in
-  run|cmake|make|compare|experiment|profiles|workloads|calibration|report|cc|c++|build-pass|cache|doctor|pin)
+  run|cmake|make|compare|experiment|profiles|workloads|calibration|optimize|report|cc|c++|build-pass|cache|doctor|pin)
     command_name="$1"
     if [[ "$command_name" == c++ ]]; then command_name=cxx; fi
     shift
