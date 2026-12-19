@@ -15,3 +15,8 @@ temporary directory. For multi-file builds supply a complete `baseline-file`
 instead. Set `fail-on-regression` to enforce the one-percentage-point
 tolerance after the summary, artifact and optional comment are produced.
 Use separate jobs and distinct `artifact-name` values for multiple sources.
+
+Regression checks require two complete unsampled reports with the same profile,
+cache geometry, source language, optimization and fidelity settings. Generate
+baseline JSON with the current CLI and `--sample 1`. Retain the same compiler
+toolchain and input dataset for both runs.

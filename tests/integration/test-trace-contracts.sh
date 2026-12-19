@@ -51,4 +51,15 @@ for trailer in '' '# hardware-explorer-end 1 10' '# hardware-explorer-end 2 2'; 
     exit 1
   fi
 done
+reference='{"profile":{"id":"amd"},"cacheConfig":{"l1d":{"sizeKB":32}},"provenance":{"source":{"language":"c","optLevel":"-O0"},"fidelity":{"sampleRate":1,"trace":"full","cacheSegments":false}}}'
+compare() {
+  printf '%s\n%s\n' "$reference" "$1" | jq -es --argjson expected 2 -f action/comparable.jq >/dev/null
+}
+compare "$reference"
+for change in '.profile.id="apple"' '.provenance.fidelity.sampleRate=3' '.cacheConfig.l1d.sizeKB=16' '.provenance.fidelity.trace="limited"'; do
+  if compare "$(jq "$change" <<< "$reference")"; then
+    echo "Accepted inconsistent measurement: $change" >&2
+    exit 1
+  fi
+done
 echo 'Trace contracts passed.'
