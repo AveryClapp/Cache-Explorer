@@ -11,6 +11,8 @@ Explorer name.
 
 ![Source lines ranked by estimated stall cycles in Hardware Explorer](assets/hardware-explorer-preview.png)
 
+[Watch the 49-second Cache Explorer demo](assets/demo-vid.mp4) · Recorded with the original interface.
+
 ## Run locally
 
 Install LLVM and Clang, CMake, Ninja and Node.js using the
