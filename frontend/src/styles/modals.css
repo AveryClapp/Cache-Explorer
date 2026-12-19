@@ -1437,6 +1437,9 @@
   .profile-preview table { font-size: var(--text-xs); }
   .profile-preview :is(th, td) { padding-inline-end: var(--space-2); }
   .batch-modal-header-actions, .hardware-explorer-actions { justify-content: start; }
+  .batch-modal-header-actions .export-menu .popover-menu {
+    inset-inline: 0 auto;
+  }
   .batch-modal-header {
     flex-direction: column;
     padding-block: var(--space-3);

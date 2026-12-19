@@ -135,6 +135,7 @@ export function SettingsToolbar({
 }: SettingsToolbarProps) {
   const [customLimitMode, setCustomLimitMode] = useState(false)
   const [customLimitText, setCustomLimitText] = useState('')
+  const previousLimit = useRef(eventLimit)
   const customLimitRef = useRef<HTMLInputElement>(null)
 
   const isCustomLimit = !PRESET_LIMITS.includes(String(eventLimit))
@@ -222,29 +223,21 @@ export function SettingsToolbar({
                     type="text"
                     placeholder="Max 2M"
                     value={customLimitText}
-                    onChange={(e) => setCustomLimitText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const parsed = parseLimit(customLimitText)
-                        if (parsed !== null && parsed > 0) {
-                          onEventLimitChange(parsed)
-                          setCustomLimitMode(false)
-                          setCustomLimitText('')
-                        }
-                      } else if (e.key === 'Escape') {
+                    onChange={e => {
+                      const value = e.target.value
+                      setCustomLimitText(value)
+                      // The global run shortcut fires before blur or local keydown.
+                      const parsed = parseLimit(value)
+                      onEventLimitChange(parsed && parsed > 0 ? parsed : previousLimit.current)
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') {
                         e.preventDefault()
+                        onEventLimitChange(previousLimit.current)
                         setCustomLimitMode(false)
-                        setCustomLimitText('')
-                      }
+                      } else if (e.key === 'Enter') e.currentTarget.blur()
                     }}
-                    onBlur={() => {
-                      const parsed = parseLimit(customLimitText)
-                      if (parsed !== null && parsed > 0) {
-                        onEventLimitChange(parsed)
-                      }
-                      setCustomLimitMode(false)
-                      setCustomLimitText('')
-                    }}
+                    onBlur={() => setCustomLimitMode(false)}
                     className="custom-limit"
                     aria-label="Custom event limit"
                   />
@@ -259,6 +252,7 @@ export function SettingsToolbar({
                   }
                   onChange={(v) => {
                     if (v === 'custom') {
+                      previousLimit.current = eventLimit
                       setCustomLimitMode(true)
                       setCustomLimitText('')
                     } else {

@@ -9,6 +9,7 @@ interface MemoryTimingProps {
 }
 
 export function MemoryTiming({ result, baselineResult, diffMode }: MemoryTimingProps) {
+  const compareTiming = diffMode && !baselineResult?.provenance?.fidelity.cacheSegments && !result.provenance?.fidelity.cacheSegments
   const hasL3 = (result.cacheConfig?.l3?.sizeKB ?? 0) > 0
   const dramAccesses = hasL3 ? result.levels.l3.misses : result.levels.l2.misses
   const baselineDram = baselineResult
@@ -16,7 +17,7 @@ export function MemoryTiming({ result, baselineResult, diffMode }: MemoryTimingP
         ? baselineResult.levels.l3?.misses
         : baselineResult.levels.l2?.misses)
     : null
-  const dramDelta = diffMode && baselineDram != null ? formatNumericDelta(dramAccesses, baselineDram) : null
+  const dramDelta = compareTiming && baselineDram != null ? formatNumericDelta(dramAccesses, baselineDram) : null
 
   return (
     <>
@@ -32,7 +33,7 @@ export function MemoryTiming({ result, baselineResult, diffMode }: MemoryTimingP
         <TimingDisplay
           timing={result.timing}
           baselineTiming={baselineResult?.timing}
-          diffMode={diffMode}
+          diffMode={compareTiming}
         />
       )}
     </>

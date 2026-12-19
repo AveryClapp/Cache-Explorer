@@ -1272,10 +1272,7 @@ async function verifyHardwareComparison(url) {
   await assertVisible(modal.getByText('120,000', { exact: true }), 'comparison cycles')
   await assertVisible(modal.getByText('95.0%', { exact: true }), 'comparison hit rate')
   await assertVisible(modal.getByText('image_blur.c:42', { exact: true }), 'comparison source location')
-  await modal.locator('.export-menu > summary').click()
-  await assertVisible(modal.getByRole('menuitem', { name: 'Download CSV' }), 'CSV export')
-  await assertVisible(modal.getByRole('menuitem', { name: 'Download JSON' }), 'JSON export')
-  await page.keyboard.press('Escape')
+  await verifyExportMenu(modal)
 
   assert(compareRequest?.configs?.join(',') === 'educational,intel,amd,apple', `comparison configs mismatch: ${JSON.stringify(compareRequest?.configs)}`)
   assert(compareRequest?.limit === 1000000, `comparison request should preserve default event limit, got ${compareRequest?.limit}`)
@@ -1768,6 +1765,95 @@ function mockExperimentResult() {
   }
 }
 
+async function verifyExportMenu(modal) {
+  const initial = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await modal.locator('.export-menu > summary').click()
+  for (const name of ['Download CSV', 'Download JSON']) {
+    const item = modal.getByRole('menuitem', { name })
+    await assertVisible(item, name)
+    const box = await item.boundingBox()
+    assert(box.x >= 0 && box.x + box.width <= 390, `${name} clipped on mobile`)
+  }
+  await page.keyboard.press('Escape')
+  await page.setViewportSize(initial)
+}
+
+async function verifyRunControls(url) {
+  const requests = []
+  const run = () => page.keyboard.press('ControlOrMeta+Enter')
+  await page.route('**/compile', async route => {
+    requests.push(route.request().postDataJSON())
+    const result = mockResultWithContract()
+    result.provenance.fidelity.cacheSegments = requests.length === 1
+    result.timing = { totalCycles: requests.length * 100, avgLatency: 2,
+      breakdown: { l1HitCycles: 100, l2HitCycles: 0, l3HitCycles: 0, memoryCycles: 0, tlbMissCycles: 0 } }
+    await route.fulfill({ json: result })
+  })
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto(url)
+  await page.locator('.editor-container .view-lines').first().waitFor()
+  await page.keyboard.press('ControlOrMeta+k')
+  const input = page.getByRole('combobox', { name: 'Search commands' })
+  await input.press('Tab')
+  assert(await input.evaluate(el => el === document.activeElement), 'palette retains keyboard focus')
+  await input.fill('>')
+  await input.press('Shift+Tab')
+  assert(await page.locator('.command-filter-badge:focus').count(), 'Tab reaches the filter button')
+  await page.keyboard.press('Escape')
+  await input.waitFor({ state: 'hidden' })
+  await openAdvancedSettings()
+  await page.getByRole('combobox', { name: 'Event limit' }).click()
+  await page.getByRole('option', { name: 'Custom', exact: true }).click()
+  await page.getByLabel('Custom event limit').fill('5000')
+  await run()
+  await assertVisible(page.getByText('Run details', { exact: true }), 'run via shortcut')
+  assert(requests[0].limit === 5000, 'shortcut uses current custom event limit')
+  await page.locator('.run-menu summary').click()
+  await page.getByRole('menuitem', { name: /Set this result as baseline/ }).click()
+  await run()
+  const section = page.locator('.report-section').filter({ hasText: 'Cache and timing' })
+  await section.locator('summary').click()
+  await assertVisible(section.locator('.timing-value'), 'second run has timing')
+  assert(!await section.locator('.timing-delta').count(), 'segment baseline cannot supply timing deltas')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(new URL('?embed=true', url).href)
+  await page.getByRole('button', { name: 'Run analysis' }).click()
+  await assertVisible(page.getByText('Run details', { exact: true }), 'embedded results')
+  await page.getByRole('button', { name: 'Code', exact: true }).click()
+  await run()
+  await assertVisible(page.getByText('Run details', { exact: true }), 'embedded keyboard run')
+  assert(requests.length === 4, 'both embedded runs reached the backend')
+  await page.unroute('**/compile')
+  await page.setViewportSize({ width: 1280, height: 720 })
+}
+
+async function verifyWorkloadFailures(url) {
+  let catalog = 0, history = 0
+  await page.route('**/api/workloads', route => ++catalog === 1
+    ? route.fulfill({ status: 503, json: { message: 'Catalog offline' } })
+    : route.fulfill({ json: { workloads: [] } }))
+  await page.route('**/api/workloads/history', route => {
+    history++
+    return route.fulfill({ status: 503, json: { message: 'No history' } })
+  })
+  await page.goto(new URL('?view=workloads', url).href)
+  await assertVisible(page.getByText('Catalog offline'), 'catalog failure')
+  await assertVisible(page.getByText(/History unavailable: No history/), 'history failure')
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/api/workloads') && r.ok()),
+    page.getByRole('button', { name: 'Refresh', exact: true }).click(),
+  ])
+  await page.getByText('Catalog offline').waitFor({ state: 'hidden' })
+  await closeModal()
+  await openHeaderTool('Workloads')
+  await assertVisible(page.getByText(/History unavailable: No history/), 'history remains settled')
+  assert(catalog === 2 && history === 1, `unexpected catalog/history attempts: ${catalog}/${history}`)
+  await page.unroute('**/api/workloads')
+  await page.unroute('**/api/workloads/history')
+}
+
 async function verifyInlineSplit(url) {
   const requests = []
   let limited = false
@@ -1961,10 +2047,7 @@ async function verifyExperimentShareReopen(url) {
   await assertVisible(modal.getByText('image_blur.c:57', { exact: true }), 'experiment top-source cell')
   await assertVisible(modal.getByText('Full / Empirical', { exact: true }).first(), 'experiment empirical trust label')
   await assertVisible(modal.getByText('Full / Simulated', { exact: true }).first(), 'experiment simulated trust label')
-  await modal.locator('.export-menu > summary').click()
-  await assertVisible(modal.getByRole('menuitem', { name: 'Download CSV' }), 'CSV export')
-  await assertVisible(modal.getByRole('menuitem', { name: 'Download JSON' }), 'JSON export')
-  await page.keyboard.press('Escape')
+  await verifyExportMenu(modal)
 
   assert(experimentRequest?.variants?.includes('direct'), `shared experiment request missing direct variant: ${JSON.stringify(experimentRequest?.variants)}`)
   assert(experimentRequest?.variants?.includes('shared-tiled:RUN_TILED=1'), `shared experiment request missing shared variant: ${JSON.stringify(experimentRequest?.variants)}`)
@@ -2072,6 +2155,8 @@ try {
   await runSmokeStep('hardware comparison empty state', () => verifyHardwareComparisonEmptyState(url))
   await runSmokeStep('edit run compare share reopen', () => verifyEditRunCompareShareReopen(url))
   await runSmokeStep('workload catalog', () => verifyWorkloadCatalogControls(url))
+  await runSmokeStep('workload failure recovery', () => verifyWorkloadFailures(url))
+  await runSmokeStep('keyboard and embedded runs', () => verifyRunControls(url))
   await runSmokeStep('inline split', () => verifyInlineSplit(url))
   await runSmokeStep('split editor lifetime', () => verifySplitEditors(url))
   await runSmokeStep('experiment share reopen', () => verifyExperimentShareReopen(url))

@@ -88,6 +88,19 @@ export function CommandPalette({
     : filtered
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      const badge = e.currentTarget.querySelector<HTMLButtonElement>('.command-filter-badge')
+      if (e.target === inputRef.current && badge) badge.focus()
+      else inputRef.current?.focus()
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      onClose()
+      return
+    }
+    if (e.target !== inputRef.current) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       onSelectIndex(Math.min(flatFiltered.length - 1, selectedIndex + 1))
@@ -97,9 +110,6 @@ export function CommandPalette({
     } else if (e.key === 'Enter' && flatFiltered[selectedIndex]) {
       e.preventDefault()
       onSelect(flatFiltered[selectedIndex])
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      onClose()
     } else if (e.key === 'Backspace' && query === activePrefix) {
       e.preventDefault()
       onQueryChange('')
@@ -107,6 +117,7 @@ export function CommandPalette({
   }
 
   const clearPrefix = () => {
+    inputRef.current?.focus()
     onQueryChange('')
   }
 
@@ -146,7 +157,7 @@ export function CommandPalette({
 
   return (
     <div className="command-palette-overlay" onClick={onClose}>
-      <div className="command-palette" role="dialog" aria-modal="true" aria-label="Command palette" onClick={e => e.stopPropagation()}>
+      <div className="command-palette" role="dialog" aria-modal="true" aria-label="Command palette" onKeyDown={handleKeyDown} onClick={e => e.stopPropagation()}>
         <div className="command-input-wrapper">
           {activePrefix ? (
             <button type="button" className="command-filter-badge" onClick={clearPrefix} aria-label={`Clear ${CATEGORY_LABELS[activeCategory!].toLowerCase()} filter`}>
@@ -169,7 +180,6 @@ export function CommandPalette({
             placeholder={activePrefix ? `Search ${CATEGORY_LABELS[activeCategory!].toLowerCase()}...` : 'Search commands and examples'}
             value={query}
             onChange={e => onQueryChange(e.target.value)}
-            onKeyDown={handleKeyDown}
             autoFocus
           />
         </div>

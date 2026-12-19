@@ -470,7 +470,7 @@ function App() {
   const [latency, setLatency] = useState<LatencySession | null>(null)
   const [labScenario, setLabScenario] = useState<LabScenario | null>(null)
   const [experimentVariants, setExperimentVariants] = useState<string | null>(null)
-  const activeProductArea = requestedArea === 'experiments' && experimentVariants === null ? 'analyze' : requestedArea
+  const activeProductArea = isEmbedMode || (requestedArea === 'experiments' && experimentVariants === null) ? 'analyze' : requestedArea
   const [hardwareProfiles, setHardwareProfiles] = useState<HardwareProfile[]>([])
   const [hardwareProfilesLoading, setHardwareProfilesLoading] = useState(false)
   const [hardwareProfilesError, setHardwareProfilesError] = useState<string | null>(null)
@@ -708,8 +708,8 @@ function App() {
   // Capture the exact shortcuts before Monaco consumes them as editor commands.
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
     const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-    if (!primary || e.isComposing || e.altKey || e.shiftKey || isEmbedMode) return
-    if (e.code === 'KeyK') {
+    if (!primary || e.isComposing || e.altKey || e.shiftKey) return
+    if (!isEmbedMode && e.code === 'KeyK') {
       setRunSetupOpen(false)
       setExamplesOpen(false)
       setShowCommandPalette(true)
@@ -1104,11 +1104,14 @@ function App() {
     navigateProductArea('workloads')
   }, [navigateProductArea])
 
+  // Empty responses and errors are settled states. Only Refresh retries.
+  const catalogRequested = useRef(false)
   useEffect(() => {
-    if (activeProductArea !== 'workloads') return
-    if (workloads.length === 0 && !workloadsLoading) void loadWorkloads()
-    if (!workloadHistory && !workloadHistoryLoading) void loadWorkloadHistory()
-  }, [activeProductArea, loadWorkloadHistory, loadWorkloads, workloadHistory, workloadHistoryLoading, workloads.length, workloadsLoading])
+    if (activeProductArea !== 'workloads' || catalogRequested.current) return
+    catalogRequested.current = true
+    void loadWorkloads()
+    void loadWorkloadHistory()
+  }, [activeProductArea, loadWorkloadHistory, loadWorkloads])
 
   const updateIncludeStressWorkloads = useCallback((next: boolean) => {
     setIncludeStressWorkloads(next)
@@ -1289,12 +1292,14 @@ function App() {
   const resultActions = (
     <div className="results-actions">
       {result && <ExportMenu onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
-      {!copy && <button className="btn btn-small" onClick={handleShare} title="Copy link">
+      {isEmbedMode && <button className="btn btn-small btn-primary" onClick={isLoading ? cancelAnalysis : runAnalysis}>
+        {isLoading ? 'Cancel' : 'Run analysis'}
+      </button>}
+      {!copy && !isEmbedMode && <button className="btn btn-small" onClick={handleShare} title="Copy link">
         <Icon name="share" />{copied ? 'Copied!' : 'Share'}
       </button>}
     </div>
   )
-  const mobileTabs = isMobile && !isEmbedMode
 
   return (
     <div className={`app${isEmbedMode ? ' embed' : ''}`}>
@@ -1441,7 +1446,7 @@ function App() {
                 error={workloadsError}
                 historyLoading={workloadHistoryLoading}
                 historyError={workloadHistoryError}
-                onRefresh={loadWorkloads}
+                onRefresh={() => void loadWorkloads()}
                 onVerify={verifyWorkloads}
                 onRefreshHistory={loadWorkloadHistory}
                 onIncludeStressChange={updateIncludeStressWorkloads}
@@ -1458,7 +1463,7 @@ function App() {
       )}
 
       {/* Mobile Tab Switcher */}
-      {mobileTabs && !runSetupOpen && activeProductArea === 'analyze' && (
+      {isMobile && !runSetupOpen && activeProductArea === 'analyze' && (
         <div className="mobile-tab-switcher">
           <button
             aria-pressed={mobilePane === 'editor'}
@@ -1563,8 +1568,8 @@ function App() {
             setMobilePane('editor')
             setJump({ id, line })
           }}
-          actions={!mobileTabs && resultActions}
-          setup={!isEmbedMode && runSetupOpen && (
+          actions={!isMobile && resultActions}
+          setup={runSetupOpen && (
             <SettingsToolbar
               onClose={() => {
                 setRunSetupOpen(false)
@@ -1597,8 +1602,8 @@ function App() {
           customConfig={reportGeometry}
           targetSummary={targetSummary}
           onSetup={() => { setRunSetupOpen(true); setExamplesOpen(false) }}
-          onCompareCPUs={openComparisonWorkspace}
-          onOpenLab={() => navigateProductArea('lab')}
+          onCompareCPUs={isEmbedMode ? undefined : openComparisonWorkspace}
+          onOpenLab={isEmbedMode ? undefined : () => navigateProductArea('lab')}
           onSplit={copy || isEmbedMode ? undefined : splitEditor}
           secondary={showB}
           comparison={copy && (

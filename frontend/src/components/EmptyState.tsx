@@ -10,8 +10,8 @@ interface EmptyStateProps {
   customConfig: CustomCacheConfig
   targetSummary: string
   onSetup: () => void
-  onCompareCPUs: () => void
-  onOpenLab: () => void
+  onCompareCPUs?: () => void
+  onOpenLab?: () => void
   secondary: boolean
   onSplit?: () => void
 }
@@ -33,7 +33,7 @@ export default function EmptyState({
       <CacheStack levels={levels} />
       {issue && <p role="alert" className="cache-error">{issue}</p>}
       {outdated && <p className="rerun-note" role="status">Code or settings changed. Run again to update the results.</p>}
-      {!secondary && <nav className="empty-state-links" aria-label="Explore performance">
+      {!secondary && onCompareCPUs && onOpenLab && <nav className="empty-state-links" aria-label="Explore performance">
         <button className="empty-state-link" onClick={onOpenLab}>
           <Icon name="tune" /><strong>Hardware Lab</strong><span>Change issue width, prediction or memory latency.</span>
         </button>
