@@ -143,8 +143,8 @@ void test_mesi_modified_data_forwarding() {
   cache.read(0x1000, 1);
 
   auto stats = cache.get_stats();
-  // The modified line was found (coherence traffic occurred)
-  assert(stats.coherence_invalidations >= 1);
+  assert(stats.modified_forwards == 1);
+  assert(stats.coherence_invalidations == 0);
 
   std::cout << "[PASS] test_mesi_modified_data_forwarding\n";
 }
@@ -269,7 +269,8 @@ void test_mesi_producer_consumer_pattern() {
   auto stats = cache.get_stats();
   // Should have coherence traffic for each item
   // (producer's M line snooped by consumer)
-  assert(stats.coherence_invalidations >= 10);
+  assert(stats.coherence_invalidations == 0);
+  assert(stats.modified_forwards == 10);
 
   std::cout << "[PASS] test_mesi_producer_consumer_pattern (invs: "
             << stats.coherence_invalidations << ")\n";

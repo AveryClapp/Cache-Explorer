@@ -45,6 +45,14 @@ export function AccessTimeline({ evidence }: { evidence: CacheEvidence }) {
     <input type="range" aria-label="Access interval" min="0" max={windows.length-1} value={selected}
       onChange={e => setIndex(e.target.valueAsNumber)} />
     <p aria-live="polite">Accesses {start+1}–{start+active.accesses} · {active.misses} L1 misses ({(100*active.misses/active.accesses).toFixed(1)}%) · {active.fills} DRAM fills</p>
+    <details>
+      <summary>Addresses in interval {selected + 1}</summary>
+      <table><thead><tr><th scope="col">Line base</th><th scope="col">Accesses</th></tr></thead>
+        <tbody>{addresses.map((address, row) => <tr key={address}>
+          <th scope="row"><code>{address}</code></th><td>{active.touches[row] ?? 0}</td>
+        </tr>)}</tbody>
+      </table>
+    </details>
     <button className="btn btn-small" onClick={save}>Download SVG</button>
   </details>
 }

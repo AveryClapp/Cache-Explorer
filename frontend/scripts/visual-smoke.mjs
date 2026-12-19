@@ -231,6 +231,13 @@ function mockResult() {
       l2: mockCacheLevel(5200, 800),
       l3: mockCacheLevel(700, 100),
     },
+    subsystems: { cacheEvidence: {
+      available: true, addresses: ['0x1000'], lineSize: 64, windows: [
+        { accesses: 32, misses: 2, fills: 1, touches: [2] },
+        { accesses: 19, misses: 3, fills: 2, touches: [7] },
+      ],
+    } },
+    cacheState: { l1d: [{ core: 0, sets: 64, ways: 12, lines: [{ s: 17, w: 1, v: 1, t: 'cafe', st: 'S', d: 0 }] }] },
     hotLines: [
       { file: '/tmp/cache-explorer-visual/main.c', line: 6, hits: 9000, misses: 4000, missRate: 0.308, memoryMisses: 40, stallCycles: 2000, branchMispredictions: 0 },
       { file: '/tmp/cache-explorer-visual/main.c', line: 9, hits: 12000, misses: 900, missRate: 0.07, memoryMisses: 700, stallCycles: 30000, branchMispredictions: 12 },
@@ -577,6 +584,18 @@ async function runVisualFlow(url, outputDir) {
   await page.getByText('42 accesses', { exact: true }).waitFor({ state: 'visible' })
   await page.getByText('Read +56', { exact: true }).waitFor({ state: 'visible' })
   await verifyLineMetricSelector()
+  const toggle = text => page.locator('summary').filter({ hasText: text }).first().click()
+  await toggle('Memory behavior')
+  await toggle('Access timeline')
+  await page.getByLabel('Access interval').press('ArrowRight')
+  await toggle('Addresses in interval 2')
+  await page.getByRole('row', { name: '0x1000 7' }).waitFor({ state: 'visible', timeout: 5000 })
+  await toggle('Memory behavior')
+  await toggle('Cache and timing')
+  await page.locator('.set-pages').getByText('Next').click()
+  await page.getByRole('img', { name: /Set 17, way 1, S, tag 0xcafe/ }).focus()
+  await assertVisible('.cache-tooltip', 'keyboard cache line details')
+  await toggle('Cache and timing')
 
   await page.getByRole('button', { name: 'Split', exact: true }).click()
   await assertVisible('.workspace.split .modified .view-lines', 'split editor')

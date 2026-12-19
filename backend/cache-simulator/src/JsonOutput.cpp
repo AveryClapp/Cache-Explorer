@@ -829,9 +829,10 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
 // ========== Coherence Statistics ==========
 
 void JsonOutput::write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                       uint64_t false_sharing_events, bool limited) {
+                                       uint64_t false_sharing_events, bool limited, uint64_t forwards) {
     out << "  \"coherence\": {\n";
     out << "    \"invalidations\": " << invalidations << ",\n";
+    out << "    \"modifiedForwards\": " << forwards << ",\n";
     if (limited) out << "    \"falseSharingLimited\": true,\n";
     out << "    \"falseSharingEvents\": " << false_sharing_events << "\n";
     out << "  },\n";

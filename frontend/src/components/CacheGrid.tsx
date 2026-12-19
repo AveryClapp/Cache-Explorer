@@ -25,12 +25,9 @@ interface CacheGridProps {
   compact?: boolean
 }
 
-// MESI state colors
-const MESI_COLORS: Record<string, { bg: string; border: string; text: string }> = {
-  M: { bg: '#ff634780', border: '#ff6347', text: '#fff' },  // Modified - red/orange
-  E: { bg: '#32cd3280', border: '#32cd32', text: '#fff' },  // Exclusive - green
-  S: { bg: '#4169e180', border: '#4169e1', text: '#fff' },  // Shared - blue
-  I: { bg: '#80808040', border: '#808080', text: '#aaa' },  // Invalid - gray
+const MESI_COLORS: Record<string, string> = {
+  M: 'var(--signal-critical)', E: 'var(--signal-excellent)',
+  S: 'var(--signal-info)', I: 'var(--border-strong)',
 }
 
 export function CacheGrid({
@@ -40,6 +37,7 @@ export function CacheGrid({
   highlightAddress,
   compact = false
 }: CacheGridProps) {
+  const [offset, setOffset] = useState(0)
   const [hoveredLine, setHoveredLine] = useState<CacheLineState | null>(null)
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 })
 
@@ -99,9 +97,9 @@ export function CacheGrid({
 
   const { sets, ways } = currentCore
 
-  // For compact mode, limit displayed sets
-  const displaySets = compact ? Math.min(sets, 16) : sets
-  const showMoreIndicator = compact && sets > 16
+  const step = compact ? 16 : sets
+  const start = offset >= sets ? 0 : offset
+  const end = Math.min(start + step, sets)
 
   return (
     <div className={`cache-grid-container ${compact ? 'compact' : ''}`}>
@@ -111,7 +109,7 @@ export function CacheGrid({
           <label>Core:</label>
           <select aria-label="L1 data cache core"
             value={selectedCore}
-            onChange={(e) => onCoreChange?.(parseInt(e.target.value))}
+            onChange={e => { setOffset(0); onCoreChange?.(Number(e.target.value)) }}
           >
             {cacheState.map((c) => (
               <option key={c.core} value={c.core}>
@@ -122,7 +120,11 @@ export function CacheGrid({
         </div>
       )}
 
-      {/* Grid header */}
+      {sets > step && <div className="set-pages">
+        <button className="btn btn-small" disabled={!start} onClick={() => setOffset(start-step)}>Previous</button>
+        <span aria-live="polite">Sets {start}–{end-1} of {sets}</span>
+        <button className="btn btn-small" disabled={end === sets} onClick={() => setOffset(end)}>Next</button>
+      </div>}
       <div className="cache-grid-header">
         <div className="set-label">Set</div>
         {Array.from({ length: ways }, (_, w) => (
@@ -134,12 +136,12 @@ export function CacheGrid({
 
       {/* Grid body */}
       <div className="cache-grid-body">
-        {grid.slice(0, displaySets).map((row, set) => (
+        {grid.slice(start, end).map((row, index) => (
           <div
-            key={set}
-            className={`cache-grid-row ${set === highlightedSet ? 'highlighted' : ''}`}
+            key={start + index}
+            className={`cache-grid-row ${start + index === highlightedSet ? 'highlighted' : ''}`}
           >
-            <div className="set-index">{set}</div>
+            <div className="set-index">{start + index}</div>
             {row.map((line, way) => {
               const state = line?.st || 'I'
               const colors = MESI_COLORS[state] || MESI_COLORS.I
@@ -148,11 +150,19 @@ export function CacheGrid({
               return (
                 <div
                   key={way}
+                  tabIndex={isValid ? 0 : undefined}
+                  role="img"
+                  aria-label={`Set ${start+index}, way ${way}, ${state}${isValid ? `, tag 0x${line.t ?? '0'}, ${line.d ? 'dirty' : 'clean'}` : ''}`}
+                  onFocus={e => {
+                    const box = e.currentTarget.getBoundingClientRect()
+                    setHoveredLine(line)
+                    setTooltipPos({ x: Math.min(box.x, window.innerWidth - 180), y: Math.min(box.bottom, window.innerHeight - 160) })
+                  }}
+                  onBlur={handleMouseLeave}
                   className={`cache-cell ${isValid ? 'valid' : 'invalid'}`}
                   style={{
-                    backgroundColor: isValid ? colors.bg : 'transparent',
-                    borderColor: isValid ? colors.border : '#333',
-                    color: colors.text,
+                    backgroundColor: isValid ? `color-mix(in srgb, ${colors} 20%, transparent)` : 'transparent',
+                    borderColor: colors,
                   }}
                   onMouseEnter={(e) => handleMouseEnter(e, line)}
                   onMouseLeave={handleMouseLeave}
@@ -164,11 +174,6 @@ export function CacheGrid({
           </div>
         ))}
 
-        {showMoreIndicator && (
-          <div className="more-sets-indicator">
-            ... {sets - 16} more sets
-          </div>
-        )}
       </div>
 
       {/* Legend */}
@@ -178,7 +183,7 @@ export function CacheGrid({
           <span
             key={state}
             className="legend-item"
-            style={{ backgroundColor: colors.bg, borderColor: colors.border }}
+            style={{ borderColor: colors }}
           >
             {state} = {state === 'M' ? 'Modified' : state === 'E' ? 'Exclusive' : state === 'S' ? 'Shared' : 'Invalid'}
           </span>

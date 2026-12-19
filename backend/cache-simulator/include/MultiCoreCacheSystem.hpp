@@ -45,6 +45,7 @@ struct MultiCoreStats {
   CacheStats l2;
   CacheStats l3;
   uint64_t coherence_invalidations = 0;
+  uint64_t modified_forwards = 0;
   uint64_t false_sharing_events = 0;
   bool false_sharing_limited = false;
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
@@ -104,6 +105,7 @@ private:
   bool false_sharing_limited = false;
 
   uint64_t coherence_invalidations = 0;
+  uint64_t modified_forwards = 0;
   uint64_t false_sharing_count = 0;
   uint32_t line_size;
 

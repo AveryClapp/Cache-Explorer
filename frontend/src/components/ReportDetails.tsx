@@ -73,14 +73,14 @@ export default function ReportDetails({ result, baselineResult, diffMode }: Prop
               <span className="panel-title">L1 cache grid</span>
               <span className="panel-badge">Final State</span>
             </div>
-            <CacheGrid cacheState={result.cacheState.l1d} selectedCore={result.cacheState.l1d[core]?.core ?? 0} onCoreChange={setCore} compact />
+            <CacheGrid cacheState={result.cacheState.l1d} selectedCore={core} onCoreChange={setCore} compact />
           </div>
         )}
       </Section>
       {(result.profile || topology) && (
         <Section title="Hardware model" hint={result.profile?.displayName || 'Topology and coherence'}>
           {result.profile && <HardwareProfilePanel profile={result.profile} cacheConfig={result.cacheConfig} />}
-          <TopologyPanel topology={topology} />
+          <TopologyPanel topology={topology} coherence={result.coherence} />
         </Section>
       )}
     </div>

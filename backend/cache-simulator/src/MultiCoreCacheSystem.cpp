@@ -53,11 +53,12 @@ void MultiCoreCacheSystem::issue_prefetches(int core, uint64_t miss_addr,
       continue;
 
     // Prefetch into L1 with appropriate coherence state
-    const bool others_have_it = coherence.request_read(core, line_addr).found;
+    const auto snoop = coherence.request_read(core, line_addr);
+    if (snoop.was_modified) ++modified_forwards;
 
     // Install prefetched line as Shared (if others have it) or Exclusive
     CoherenceState pf_state =
-        others_have_it ? CoherenceState::Shared : CoherenceState::Exclusive;
+        snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
 
     // Fetch into L2/L3 if needed, then L1
     if (!l2.is_present(line_addr)) {
@@ -210,9 +211,7 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
   auto state = CoherenceState::Modified;
   if (!write) {
     const auto snoop = coherence.request_read(core, addr);
-    if (snoop.was_modified) {
-      ++coherence_invalidations;
-    }
+    if (snoop.was_modified) ++modified_forwards;
     state = snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
   }
 
@@ -234,6 +233,7 @@ MultiCoreStats MultiCoreCacheSystem::get_stats() const {
   stats.l2 = l2.get_stats();
   stats.l3 = has_l3() ? l3_->get_stats() : CacheStats{};
   stats.coherence_invalidations = coherence_invalidations;
+  stats.modified_forwards = modified_forwards;
   stats.false_sharing_events = false_sharing_count;
   stats.false_sharing_limited = false_sharing_limited;
   return stats;
