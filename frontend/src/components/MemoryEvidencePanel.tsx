@@ -16,7 +16,7 @@ export function MemoryEvidencePanel({ result }: { result: CacheResult }) {
           : 'Bandwidth pressure unavailable: the trace has no instruction-count basis.'}</p>
         <p>Assumed capacity: {memory.assumedBandwidthBytesPerCycle} bytes/cycle; independent-access overlap: {memory.assumedMlp}. These are analytical assumptions, not measured bandwidth or inferred dependencies.</p>
         {memory.pressureAvailable && memory.classification === 'bandwidth-pressure' &&
-          <p>High demand (at least 80% of assumed capacity). Try blocking to reuse loaded lines, then compare DRAM fills in Split.</p>}
+          <p>High demand (at least 80% of assumed capacity). Try blocking to reuse loaded lines, then check “Misses to memory” in Split. That count may include instruction fetches.</p>}
         {memory.pressureAvailable && memory.classification === 'latency-pressure' &&
           <p>Latency dominates. Test prefetching on regular streams and check whether misses and estimated cycles both fall.</p>}
         {memory.saturationWarning && <p role="status">Demand exceeds the assumed bandwidth capacity. The latency-only cycle estimate is below the demand service floor.</p>}

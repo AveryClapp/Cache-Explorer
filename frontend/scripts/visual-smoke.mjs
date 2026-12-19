@@ -596,6 +596,14 @@ async function runVisualFlow(url, outputDir) {
   await page.getByRole('img', { name: /Set 17, way 1, M, tag 0xcafe, dirty/ }).focus()
   await assertVisible('.cache-tooltip', 'keyboard cache line details')
   await page.locator('.cache-tooltip').filter({ hasText: /Tag:\s*0xcafe\s*Dirty:\s*Yes/ }).waitFor({ timeout: 5000 })
+  const edge = page.viewportSize()
+  await page.getByRole('img', { name: /Set 17, way 1, M/ }).dispatchEvent('mouseover', {
+    clientX: edge.width - 1, clientY: edge.height - 1,
+  })
+  await page.waitForFunction(() => {
+    const box = document.querySelector('.cache-tooltip')?.getBoundingClientRect()
+    return box && box.right <= innerWidth && box.bottom <= innerHeight && box.right > innerWidth - 12
+  }, undefined, { timeout: 3000 })
   await toggle('Cache and timing')
 
   await page.getByRole('button', { name: 'Split', exact: true }).click()

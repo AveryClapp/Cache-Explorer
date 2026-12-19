@@ -159,7 +159,7 @@ export function CacheGrid({
                   onFocus={e => {
                     const box = e.currentTarget.getBoundingClientRect()
                     setHoveredLine(line)
-                    setTooltipPos({ x: Math.min(box.x, window.innerWidth - 180), y: Math.min(box.bottom, window.innerHeight - 160) })
+                    setTooltipPos({ x: box.x, y: box.bottom })
                   }}
                   onBlur={handleMouseLeave}
                   className={`cache-cell ${isValid ? 'valid' : 'invalid'}`}
@@ -197,9 +197,11 @@ export function CacheGrid({
       {hoveredLine && (
         <div
           className="cache-tooltip"
-          style={{
-            left: tooltipPos.x + 10,
-            top: tooltipPos.y + 10,
+          ref={tip => {
+            if (!tip) return
+            const offset = (at: number, space: number) => Math.max(4, Math.min(at + 10, space - 4)) + 'px'
+            tip.style.left = offset(tooltipPos.x, window.innerWidth - tip.offsetWidth)
+            tip.style.top = offset(tooltipPos.y, window.innerHeight - tip.offsetHeight)
           }}
         >
           <div className="tooltip-row">

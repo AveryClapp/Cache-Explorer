@@ -149,7 +149,9 @@
   z-index: 1000;
   box-shadow: var(--shadow-raised);
   pointer-events: none;
-  max-width: 250px;
+  width: max-content;
+  max-width: min(250px, calc(100vw - 8px));
+  overflow-wrap: anywhere;
 }
 
 .tooltip-row {
