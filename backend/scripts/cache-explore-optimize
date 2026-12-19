@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Suggest loop interchange for simple C matrix initialization. Never edit the input."""
+import argparse
+import difflib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+CLANG = os.environ.get("CACHE_EXPLORER_CC", "clang")
+CLI = Path(__file__).resolve().with_name("cache-explore")
+HEADER = re.compile(rb"for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*0\s*;\s*\1\s*<\s*(?:[1-9]\d*|[A-Z_]\w*)\s*;\s*(?:\1\s*\+\+|\+\+\s*\1)\s*\)")
+
+
+def walk(node):
+    yield node
+    for child in node.get("inner", []):
+        yield from walk(child)
+
+
+def body(loop):
+    node = loop["inner"][-1]
+    if node["kind"] == "CompoundStmt" and len(node.get("inner", [])) == 1:
+        return node["inner"][0]
+    return node
+
+
+def index(loop):
+    # Require a constant integer bound, an explicit declaration and unit increment.
+    init, _, cond, step, _ = loop["inner"]
+    if (init.get("kind") != "DeclStmt" or cond.get("opcode") != "<"
+            or step.get("opcode") != "++" or cond["inner"][1]["kind"] != "IntegerLiteral"):
+        return None
+    decl = init["inner"][0]
+    if decl["type"]["qualType"] != "int" or int(cond["inner"][1]["value"]) > 2147483647:
+        return None
+    return decl["id"]
+
+
+def match(outer, source):
+    inner = body(outer)
+    if inner["kind"] != "ForStmt":
+        return
+    assign = body(inner)
+    if assign.get("opcode") != "=" or assign["kind"] != "BinaryOperator":
+        return
+    col, row = index(outer), index(inner)
+    if not row or not col:
+        return
+    lhs, rhs = assign["inner"]
+    if lhs["kind"] != "ArraySubscriptExpr" or sum(n.get("kind") == "ArraySubscriptExpr" for n in walk(lhs)) != 2:
+        return
+    refs = [n["referencedDecl"] for n in walk(lhs) if n.get("kind") == "DeclRefExpr"]
+    if len(refs) != 3 or [n["id"] for n in refs[1:]] != [row, col]:
+        return
+    if not re.fullmatch(r"int\[\d+\]\[\d+\]", refs[0]["type"]["qualType"]):
+        return
+    for expr in (lhs, rhs):
+        for n in walk(expr):
+            kind = n["kind"]
+            if kind == "ArraySubscriptExpr" and expr is lhs:
+                continue
+            if kind == "BinaryOperator" and expr is rhs and n.get("opcode") in ("+", "-", "*"):
+                continue
+            if kind == "DeclRefExpr" and n["referencedDecl"]["id"] in (row, col, refs[0]["id"]):
+                continue
+            if kind not in ("ImplicitCastExpr", "IntegerLiteral", "ParenExpr"):
+                return
+    spans = []
+    for loop in (outer, inner):
+        start = loop["range"]["begin"]
+        if "offset" not in start or "includedFrom" in start:
+            return
+        header = HEADER.match(source, start["offset"])
+        if not header:
+            return
+        spans.append(header.span())
+    return spans
+
+
+def verify(files, config):
+    outputs = []
+    reports = []
+    for path in files:
+        binary = path.with_suffix(".exe")
+        subprocess.run([CLANG, "-O0", path, "-o", binary], check=True, timeout=30)
+        with tempfile.TemporaryFile() as capture:
+            subprocess.run([binary], stdout=capture, timeout=10, check=True)
+            if capture.tell() > 1048576:
+                raise ValueError("program output exceeds 1 MiB")
+            capture.seek(0)
+            outputs.append(capture.read())
+        raw = subprocess.check_output([CLI, path, "--json", "--config", config, "-O0", "--sample", "1"],
+                                      env=dict(os.environ, HARDWARE_EXPLORER_CC=CLANG, HARDWARE_EXPLORER_SAMPLE_RATE="1"),
+                                      timeout=60)
+        result = json.loads(raw)
+        trace = result["traceCompleteness"]
+        provenance = result.get("provenance", {})
+        fidelity = provenance.get("fidelity", {})
+        compiler = provenance.get("toolchain", {}).get("compiler", {})
+        if (fidelity.get("trace") != "full" or fidelity.get("sampleRate") != 1 or fidelity.get("cacheSegments")
+                or compiler.get("optLevel") != "-O0" or not compiler.get("path")
+                or not Path(compiler["path"]).samefile(CLANG)
+                or result["events"] != trace["eventsEmitted"] or result["events"] != trace["eventsObserved"]
+                or not trace["endMarker"] or trace["limitReached"] or trace.get("countMismatch")
+                or not result["events"] or not result.get("summary", {}).get("estimatedCycles")):
+            raise ValueError("neither comparison nor ranking is valid without complete execution estimates")
+        reports.append({"l1DataMisses": result["levels"]["l1d"]["misses"],
+                        "estimatedCycles": result["summary"]["estimatedCycles"]})
+    if not outputs[0] or outputs[0] != outputs[1]:
+        raise ValueError("expected identical, nonempty program output")
+    print(json.dumps({"stdoutMatched": True, "compiler": compiler["version"], "sampleRate": 1,
+                      "original": reports[0], "candidate": reports[1],
+                      "change": {key: reports[1][key] - value for key, value in reports[0].items()}}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--config", default="educational", choices=["educational", "intel", "amd", "apple"])
+    parser.add_argument("--verify-trusted", action="store_true", help="execute both trusted standalone programs locally")
+    args = parser.parse_args()
+    path = args.source.resolve()
+    if path.suffix != ".c":
+        parser.error("expected a standalone C file")
+    source = path.read_bytes()
+    ast = json.loads(subprocess.check_output([CLANG, "-fsyntax-only", "-Xclang", "-ast-dump=json", path], timeout=30))
+    patched = source
+    count = 0
+    for node in walk(ast):
+        if node.get("kind") != "ForStmt":
+            continue
+        spans = match(node, source)
+        if spans:
+            (a, b), (c, d) = spans
+            patched = patched[:a] + source[c:d] + source[b:c] + source[a:b] + patched[d:]
+            count += 1
+    if not count:
+        print("No supported independent matrix initialization found.")
+        return
+    print("Try placing the contiguous index in the inner loop. Review the candidate and check outputs.")
+    print("".join(difflib.unified_diff(source.decode().splitlines(True), patched.decode().splitlines(True),
+                                       "a/" + path.name, "b/" + path.name)), end="")
+    if args.verify_trusted:
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp) / "original.c", Path(tmp) / "candidate.c"]
+            files[0].write_bytes(source)
+            files[1].write_bytes(patched)
+            verify(files, args.config)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error))

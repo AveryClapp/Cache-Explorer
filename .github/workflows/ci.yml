@@ -82,6 +82,9 @@ jobs:
       - name: Check compiler selection in CLI wrappers
         run: bash tests/integration/test-compiler-wrappers.sh
 
+      - name: Verify loop interchange on the trusted matrix example
+        run: python3 tests/integration/check-loop-interchange.py
+
       - name: Check hardware profile drift
         run: node tests/integration/check-profile-drift.mjs
 
