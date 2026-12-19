@@ -3,12 +3,9 @@
 
 bool CacheSystem::handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level) {
   prefetched_addresses.erase(evicted_addr);
-  bool dirty = l1d.is_dirty(evicted_addr);
-  if (has_l3() && &from_level == &*l3_) {
-    dirty |= l2.is_dirty(evicted_addr);
-    l2.invalidate(evicted_addr);
-  }
-  l1d.invalidate(evicted_addr);
+  bool dirty = l1d.invalidate(evicted_addr, true);
+  if (has_l3() && &from_level == &*l3_)
+    dirty |= l2.invalidate(evicted_addr, true);
   l1i.invalidate(evicted_addr);
   return dirty;
 }
@@ -132,13 +129,17 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
   if (inclusion_policy == InclusionPolicy::Exclusive) {
     // Remove the requested line before demoting the L1 victim. Otherwise a
     // conflicting demotion can displace the line about to be promoted.
-    auto dirty = l2.take(address, true);
+    const bool instruction = &l1 == &l1i;
+    auto dirty = l2.take(address, true, instruction);
     result.l2_hit = dirty.has_value();
     if (!dirty && has_l3()) {
-      dirty = l3_->take(address, true);
+      dirty = l3_->take(address, true, instruction);
       result.l3_hit = dirty.has_value();
     }
-    if (dirty.value_or(false)) l1.install(address, true);
+    if (dirty.value_or(false)) {
+      if (instruction) result.writebacks.push_back(base);
+      else l1.install(address, true);
+    }
     demote(l1_info, result.writebacks);
   } else {
     if (l1_info.was_dirty && !victim_capacity) result.writebacks.push_back(l1_info.evicted_address);

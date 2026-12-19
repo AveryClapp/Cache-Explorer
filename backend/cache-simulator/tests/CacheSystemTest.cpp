@@ -137,6 +137,7 @@ void test_inclusive_back_invalidation() {
     const auto last = split.fetch(base + 4 * 0x400);
     if (policy == InclusionPolicy::Inclusive)
       assert(last.writebacks == std::vector<uint64_t>{base});
+    assert(split.get_l1d().get_stats().writebacks == (policy == InclusionPolicy::Inclusive ? 1u : 0u));
     assert(!split.get_l2().is_present(base));
     assert(split.get_l1d().is_present(base) == (policy == InclusionPolicy::NINE));
   }
@@ -165,6 +166,20 @@ void test_exclusive_victim_behavior() {
   assert(cache.read(0x1000).l3_hit);
   assert(!cache.get_l3()->is_present(0x1000));
   assert(cache.get_l1d().is_dirty(0x1000));
+
+  for (int conflicts : {2, 6}) {
+    CacheSystem code(cfg);
+    code.write(0x1000);
+    for (int i = 1; i <= conflicts; ++i) code.read(0x1000 + i * 0x800);
+    const auto &owner = conflicts == 2 ? code.get_l2() : *code.get_l3();
+    assert(owner.is_dirty(0x1000));
+    const auto before = owner.get_stats().writebacks;
+    const auto fetched = code.fetch(0x1004);
+    assert(fetched.writebacks == std::vector<uint64_t>{0x1000});
+    assert(owner.get_stats().writebacks == before + 1);
+    assert(!owner.is_present(0x1000));
+    assert(code.get_l1i().is_present(0x1000) && !code.get_l1i().is_dirty(0x1000));
+  }
 
   CacheSystem sibling(cfg);
   sibling.fetch(0x1000);
