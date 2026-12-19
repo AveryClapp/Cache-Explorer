@@ -117,6 +117,11 @@ static void translation_and_memory() {
 static void coherence_history() {
     auto cfg = parse({"--config", "educational"}).cache_config;
     MultiCoreCacheSystem cache(2, cfg.l1_data, cfg.l2, cfg.l3);
+    MultiCoreCacheSystem readers(2, cfg.l1_data, cfg.l2, cfg.l3);
+    readers.read(0x1000, 1);
+    readers.read(0x1000, 2);
+    for (int core : {0, 1})
+        assert(readers.get_l1_coherence_state(core, 0x1000) == CoherenceState::Shared);
     for (int i = 0; i < 400; ++i) cache.write(0x1000 + (i % 2) * 4, i % 2 + 1, "sharing.c", 5);
     const auto& controller = cache.get_coherence_controller();
     assert(controller.observed_events() == 399);

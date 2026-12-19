@@ -375,7 +375,7 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
       "excluded from cache and TLB traffic. Execution estimates are unavailable.";
   JsonOutput::write_execution_unavailable(out, scope);
   out << ",\n";
-  JsonOutput::write_execution_subsystem_unavailable(out, scope, &processor.get_cache_system());
+  JsonOutput::write_execution_subsystem_unavailable(out, scope, opts.cache_segments ? nullptr : &processor.get_cache_system());
 
   // Prefetch stats (if enabled)
   if (opts.prefetch_policy != PrefetchPolicy::NONE) {

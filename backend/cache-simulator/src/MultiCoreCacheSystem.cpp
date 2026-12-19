@@ -53,14 +53,7 @@ void MultiCoreCacheSystem::issue_prefetches(int core, uint64_t miss_addr,
       continue;
 
     // Prefetch into L1 with appropriate coherence state
-    // Check other caches for coherence
-    bool others_have_it = false;
-    for (int other = 0; other < num_cores; other++) {
-      if (other != core && l1_caches[other]->is_present(line_addr)) {
-        others_have_it = true;
-        break;
-      }
-    }
+    const bool others_have_it = coherence.request_read(core, line_addr).found;
 
     // Install prefetched line as Shared (if others have it) or Exclusive
     CoherenceState pf_state =
@@ -219,7 +212,6 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
     const auto snoop = coherence.request_read(core, addr);
     if (snoop.was_modified) {
       ++coherence_invalidations;
-      l1_caches[snoop.data_source_core]->downgrade_to_shared(addr);
     }
     state = snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
   }
