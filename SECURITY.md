@@ -30,8 +30,8 @@ Older releases are best-effort only.
 Please do not report security vulnerabilities in public issues, pull requests,
 or discussions.
 
-Check the repository's [Security page](https://github.com/AveryClapp/Cache-Explorer/security).
-If **Report a vulnerability** is available, use that private form. Otherwise
+Use the [private vulnerability report form](https://github.com/AveryClapp/Cache-Explorer/security/advisories/new).
+If you cannot use the form,
 [request a private channel](https://github.com/AveryClapp/Cache-Explorer/issues/new?template=contact.yml)
 with no details. The request itself is public. Wait for a maintainer to provide
 a private channel before sending any information about the issue.
