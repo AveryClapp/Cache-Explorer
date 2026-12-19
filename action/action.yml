@@ -228,6 +228,7 @@ runs:
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ steps.analyze.outputs.result_json }}
+        retention-days: 1
 
     - name: Post PR comment
       if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'

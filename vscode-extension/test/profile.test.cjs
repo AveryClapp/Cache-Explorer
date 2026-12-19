@@ -41,3 +41,34 @@ test('line hints belong to this input, omit partial traces, and cover middle rat
   ]);
   assert.deepEqual(lineHints({ ...result, traceCompleteness: { limitReached: true } }, 'c', 3), []);
 });
+
+test('an edit or close while connecting prevents reading or sending source', async () => {
+  const { EventEmitter } = require('node:events');
+  const { compileFunction } = require('node:vm');
+  const { readFileSync } = require('node:fs');
+  let socket;
+  class Socket extends EventEmitter {
+    constructor() { super(); socket = this; }
+    send() { assert.fail('unexpected source transmission'); }
+    close() {}
+  }
+  const api = {
+    EventEmitter, ThemeColor: class {}, ProgressLocation: {},
+    workspace: { getConfiguration: () => ({ get() {} }) },
+    window: {
+      createTextEditorDecorationType() {},
+      withProgress: (_, run) => run({ report() {} }, { onCancellationRequested() {} }),
+    },
+  };
+  const imports = { vscode: api, ws: Socket, './profileData': require('../out/profileData') };
+  const code = readFileSync(require.resolve('../out/profileCommand'), 'utf8');
+  const commands = {};
+  compileFunction(code, ['exports', 'require'])(commands, id => imports[id]);
+  for (const change of [{ version: 2 }, { isClosed: true }]) {
+    const doc = { version: 1, getText() { assert.fail('unexpected read'); } };
+    const result = commands.profileCurrentFile(doc);
+    Object.assign(doc, change);
+    socket.emit('open');
+    assert.equal(await result, null);
+  }
+});

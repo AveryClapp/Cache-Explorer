@@ -4,6 +4,10 @@ The composite action executes the selected program directly. Use only for
 code you trust, on an ephemeral runner without deployment credentials.
 Do not turn on direct execution for unreviewed pull requests.
 
+The action uploads the full JSON report for one day, including runs that
+fail the regression threshold. Reports can contain file paths and memory
+addresses. Use a repository whose artifact readers may access that data.
+
 With full checkout history, run `python3 action/changed-sources.py "$BASE_SHA" 'examples/**/*.c'`
 to get a JSON array for a job matrix. Skip an empty array. Only modified
 paths with a baseline are included. Select standalone examples with no

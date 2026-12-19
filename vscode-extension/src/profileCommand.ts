@@ -15,6 +15,8 @@ export async function profileCurrentFile(
 ): Promise<CacheResult | null> {
   const generation = ++nextRequest;
   pending.set(document, generation);
+  const version = document.version;
+  const stale = () => pending.get(document) !== generation || document.version !== version || document.isClosed;
   const config = vscode.workspace.getConfiguration('cacheExplorer');
   const serverUrl = config.get<string>('serverUrl') || 'ws://localhost:3001/ws';
   const endpoint = validatedServerUrl(serverUrl);
@@ -39,7 +41,7 @@ export async function profileCurrentFile(
       cancellable: true,
     },
     async (progress, token) => {
-      const version = document.version;
+      if (stale() || token.isCancellationRequested) return null;
       return new Promise<CacheResult | null>((resolve, reject) => {
         let ws: WebSocket | null = null;
         let resolved = false;
@@ -77,6 +79,12 @@ export async function profileCurrentFile(
           ws = new WebSocket(endpoint.toString());
 
           ws.on('open', () => {
+            if (resolved || stale() || token.isCancellationRequested) {
+              resolved = true;
+              cleanup();
+              resolve(null);
+              return;
+            }
             progress.report({ message: 'Sending code...' });
 
             const code = document.getText();
@@ -112,7 +120,7 @@ export async function profileCurrentFile(
                 case 'result':
                   cleanup();
                   if (!resolved) {
-                    if (pending.get(document) !== generation || document.version !== version || document.isClosed) {
+                    if (stale()) {
                       resolved = true;
                       resolve(null);
                       return;
