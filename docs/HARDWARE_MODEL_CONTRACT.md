@@ -84,7 +84,9 @@ metadata-only, or unsupported.
 An exclusive demand promotes a lower hit and demotes the displaced line,
 including clean victims. An inclusive L2 or L3 eviction invalidates upper
 copies. NINE (neither inclusive nor exclusive) does not impose those placement
-rules. Multicore coherence still uses its own shared lower hierarchy.
+rules. Streaming and multicore use a shared lower hierarchy without
+inclusion or exclusion guarantees. Read `profile.details.cache.effectiveInclusion`
+for actual placement. The `inclusion` field records the profile setting.
 
 For a controlled experiment with a trusted trace, run
 

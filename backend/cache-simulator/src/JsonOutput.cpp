@@ -716,7 +716,7 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
                                         const CacheHierarchyConfig& cfg,
                                         std::string_view prefetch_policy_name,
                                         int prefetch_degree,
-                                        int active_cores) {
+                                        int active_cores, bool shared_hierarchy) {
     const auto& pf = cfg.prefetch;
     const auto& latency = cfg.latency;
     const PipelineConfig pipeline_cfg{
@@ -747,6 +747,8 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
     out << "},\n";
     out << "    \"details\": {\n";
     out << "      \"cache\": {\n";
+    const auto effective = shared_hierarchy ? InclusionPolicy::NINE : cfg.inclusion_policy;
+    out << "        \"effectiveInclusion\": \"" << inclusion_policy_name(effective) << "\",\n";
     out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.inclusion_policy) << "\",\n";
     out << "        \"levels\": {\n";
     write_cache_level_detail(out, "l1d", cfg.l1_data, false);

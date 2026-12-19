@@ -521,7 +521,7 @@ static int run_simulator(int argc, char *argv[]) {
     write_fragment([&](std::ostream &out) {
       JsonOutput::write_profile_metadata(out, profile, cfg,
                                          ArgParser::prefetch_policy_name(prefetch_policy),
-                                         prefetch_degree, processor.get_num_cores());
+                                         prefetch_degree, processor.get_num_cores(), true);
       out << ",";
       write_multicore_analysis(out, opts, processor, stats, hot, false_sharing);
     });
@@ -648,7 +648,7 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "  \"config\": \"" << JsonOutput::escape(config_name) << "\",\n";
       JsonOutput::write_profile_metadata(std::cout, profile, cfg,
                                          ArgParser::prefetch_policy_name(prefetch_policy),
-                                         prefetch_degree, num_cores);
+                                         prefetch_degree, num_cores, true);
       std::cout << ",\n";
       std::cout << "  \"multicore\": true,\n";
       std::cout << "  \"cores\": " << num_cores << ",\n";

@@ -250,7 +250,7 @@ public:
                                        const CacheHierarchyConfig& cfg,
                                        std::string_view prefetch_policy_name,
                                        int prefetch_degree,
-                                       int active_cores);
+                                       int active_cores, bool shared_hierarchy = false);
 
     // ========== Coherence Statistics ==========
 

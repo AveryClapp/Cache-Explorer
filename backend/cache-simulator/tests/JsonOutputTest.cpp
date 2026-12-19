@@ -402,6 +402,11 @@ void test_write_profile_metadata() {
   assert(json.find("\"dtlb\"") != std::string::npos);
   assert(json.find("\"l1HitCycles\"") != std::string::npos);
   assert(json.find("\"activeCores\": 1") != std::string::npos);
+  cfg.inclusion_policy = InclusionPolicy::Exclusive;
+  std::ostringstream streamed;
+  JsonOutput::write_profile_metadata(streamed, profile, cfg, "none", 0, 1, true);
+  assert(streamed.str().find("\"inclusion\": \"exclusive\"") != std::string::npos);
+  assert(streamed.str().find("\"effectiveInclusion\": \"non-inclusive-non-exclusive\"") != std::string::npos);
   std::cout << "[PASS] test_write_profile_metadata\n";
 }
 

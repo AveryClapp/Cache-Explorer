@@ -158,6 +158,7 @@ export interface HardwareProfileCacheLevel {
 export interface HardwareProfileDetails {
   cache: {
     inclusion: string
+    effectiveInclusion?: string
     levels: {
       l1d: HardwareProfileCacheLevel
       l1i: HardwareProfileCacheLevel
