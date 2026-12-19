@@ -585,9 +585,9 @@ void JsonOutput::write_binary_attribution(
             << ",\"l1dMisses\":" << hotspot.l1d_misses
             << ",\"l1dMissRate\":" << std::fixed << std::setprecision(4)
             << hotspot.l1d_miss_rate()
-            << ",\"l2Hits\":" << hotspot.l2_hits
-            << ",\"victimHits\":" << hotspot.victim_hits
-            << ",\"l3Hits\":" << hotspot.l3_hits
+            << ",\"l2Hits\":" << hotspot.l2_hits;
+        if (hotspot.victim_hits) out << ",\"victimHits\":" << hotspot.victim_hits;
+        out << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses
             << ",\"estimatedMemoryStallCycles\":"
             << estimated_memory_stall_cycles(hotspot, config) << "}}";
