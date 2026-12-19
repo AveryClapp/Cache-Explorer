@@ -39,15 +39,31 @@ try {
   for (const [width, height] of [[1280, 720], [390, 844]]) {
     await page.setViewportSize({ width, height })
     await page.evaluate(() => document.fonts.ready)
-    await page.mouse.move(width / 2, height / 2)
-    await page.mouse.wheel(0, 5000)
-    await page.waitForFunction(() => {
-      const button = document.querySelector('.lab-run button')
-      const { x, y, width, height, bottom } = button.getBoundingClientRect()
-      return y >= 0 && bottom <= innerHeight && button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
-    }, null, { timeout: 5000 })
-    await page.mouse.wheel(0, -5000)
-    await page.waitForFunction(() => document.querySelector('.hardware-lab').scrollTop === 0, null, { timeout: 5000 })
+    // The results follow the form on mobile. Scrolling to the very bottom
+    // can pass the action entirely. Aim at its center using real wheel input.
+    const lab = page.locator('.hardware-lab')
+    const action = page.locator('.lab-run button')
+    for (const returning of [false, true]) {
+      for (let attempt = 0; attempt < 12; ++attempt) {
+        const state = await action.evaluate(async (button, returning) => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const lab = button.closest('.hardware-lab')
+          const { top, left, width, height } = lab.getBoundingClientRect()
+          const rect = button.getBoundingClientRect()
+          const center = rect.y + rect.height / 2
+          const visible = rect.y >= top && rect.bottom <= Math.min(innerHeight, top + height)
+            && button.contains(document.elementFromPoint(rect.x + rect.width / 2, center))
+          return { done: returning ? lab.scrollTop === 0 : visible,
+            delta: returning ? -lab.scrollTop : center - (top + height / 2),
+            x: left + 6, y: top + height / 2 }
+        }, returning)
+        if (state.done) break
+        assert.ok(attempt < 11, `Wheel navigation failed at ${width}×${height}: ${JSON.stringify(state)}`)
+        await page.mouse.move(state.x, state.y)
+        await page.mouse.wheel(0, state.delta)
+      }
+      if (returning) assert.equal(await lab.evaluate(el => el.scrollTop), 0)
+    }
   }
   await page.setViewportSize({ width: 1440, height: 1000 })
   assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => /monaco|EditorPanel|editor\.api/.test(entry.name))), false, 'Lab must not load the editor')
