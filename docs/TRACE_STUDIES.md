@@ -35,15 +35,17 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
   additional misses. These fills do not establish page ownership.
 
 The model rejects known truncation and stops at two million events or line
-accesses, 262,144 pages or 65,536 thread IDs. A legacy input with no trailer
-has unknown coverage. Keep the original capture metadata with each run.
+accesses, 262,144 pages or 65,536 thread IDs. A matching end marker (`completeTrailer`) only verifies
+event counts after sampling. Without v2 capture metadata, `samplingCoverage`
+is unknown. Keep the original capture metadata with each run.
 
 ### Time and energy assumptions
 
 `coreTypes` totals demand accesses and misses for each core class. To study
 a specific elapsed interval, pass `--elapsed-ns N` (up to four billion ns).
 Use a matching, unsampled trace. Each home socket reports demand fill bytes
-divided by that duration in decimal GB/s. No duration means no reported rate.
+divided by that duration in decimal GB/s. Rates and power require a duration,
+a matching end marker and capture metadata declaring a sample rate of one.
 
 Optionally supply **both** `--p-pj` and `--e-pj` with your assumed picojoules
 per demand line access. Counts times those coefficients give access energy

@@ -49,7 +49,15 @@ for op in ("L", "S"):
     assert separated["cores"][0]["fullLines"] == 0 and separated["cores"][0]["flushes"] == 2
 study("C 0x1000 8 a.c:1 T1\n", error=True)
 study(trace, "--p-pj", "9", error=True)
-costed = study(trace, "--layout", "P,E", "--p-pj", "9", "--e-pj", "3", "--elapsed-ns", "128")
+closed = trace + "# hardware-explorer-end 5 5\n"
+legacy = study(closed, "--elapsed-ns", "128", "--p-pj", "9", "--e-pj", "3")
+assert legacy["completeTrailer"] and legacy["samplingCoverage"] == "unknown"
+assert "demandGBps" not in legacy["sockets"][0] and "accessPowerMw" not in legacy["coreTypes"][0]
+header = "# hardware-explorer-trace 2\n# capture clang-cl i686-pc-windows-msvc 32 1 2000000 false\n"
+study(header.replace("32 1 ", "32 4 ") + closed, error=True)
+assert "demandGBps" not in study(header + trace, "--elapsed-ns", "128")["sockets"][0]
+costed = study(header + closed, "--layout", "P,E", "--p-pj", "9", "--e-pj", "3", "--elapsed-ns", "128")
+assert costed["samplingCoverage"] == "unsampled"
 assert costed["sockets"][0]["demandGBps"] == 1
 assert [c["accessEnergyPj"] for c in costed["coreTypes"]] == [18, 6]
 assert costed["coreTypes"][0]["accessPowerMw"] == 18/128

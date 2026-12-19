@@ -181,10 +181,11 @@ public:
     access(event.address, event.is_write || event.is_memcpy || event.is_memset || event.is_memmove);
   }
 
-  void report(bool verified) {
+  void report(bool matched_end, bool unsampled) {
     if (!lines) throw std::invalid_argument("expected data accesses");
     std::cout << "{\"experimental\":true,\"model\":\"private L1 to first-touch memory\","
-              << "\"completeTrailer\":" << (verified ? "true" : "false")
+              << "\"completeTrailer\":" << (matched_end ? "true" : "false")
+              << ",\"samplingCoverage\":\"" << (unsampled ? "unsampled" : "unknown") << "\""
               << ",\"localLatency\":" << opt.local << ",\"remoteLatency\":" << opt.remote
               << ",\"combineEntries\":" << opt.buffers
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
@@ -215,7 +216,7 @@ public:
       if (opt.p_pj) {
         const auto cost = kind == 'P' ? opt.p_pj : opt.e_pj;
         std::cout << ",\"assumedPjPerAccess\":" << cost << ",\"accessEnergyPj\":" << accesses * cost;
-        if (opt.elapsed_ns) std::cout << ",\"accessPowerMw\":" << double(accesses * cost) / opt.elapsed_ns;
+        if (opt.elapsed_ns && matched_end && unsampled) std::cout << ",\"accessPowerMw\":" << double(accesses * cost) / opt.elapsed_ns;
       }
       std::cout << '}';
     }
@@ -223,7 +224,7 @@ public:
     for (const auto &s : sockets) {
       if (&s != sockets.data()) std::cout << ',';
       std::cout << "{\"localBytes\":" << s.local*64 << ",\"crossSocketBytes\":" << s.remote*64;
-      if (opt.elapsed_ns) std::cout << ",\"intervalNs\":" << opt.elapsed_ns << ",\"demandGBps\":"
+      if (opt.elapsed_ns && matched_end && unsampled) std::cout << ",\"intervalNs\":" << opt.elapsed_ns << ",\"demandGBps\":"
                                     << (s.local + s.remote) * 64.0 / opt.elapsed_ns;
       std::cout << '}';
     }
@@ -253,7 +254,7 @@ int main(int argc, char **argv) {
     if (!count || (end && (end->events_emitted != count || end->events_observed != count)) ||
         (parser.manifest().capture && (parser.manifest().capture->truncated || parser.manifest().capture->sample_rate != 1)))
       throw std::invalid_argument("expected a nonempty, untruncated trace");
-    study.report(end.has_value());
+    study.report(end.has_value(), parser.manifest().capture.has_value());
   } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << '\n';
     return 2;
