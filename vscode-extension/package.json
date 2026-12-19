@@ -133,7 +133,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
-    "@types/vscode": "1.85.0",
+    "@types/vscode": "1.150.0",
     "@types/ws": "^8.5.10",
     "@typescript-eslint/eslint-plugin": "^8.69.0",
     "@typescript-eslint/parser": "^8.69.0",
