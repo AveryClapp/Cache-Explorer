@@ -9,7 +9,12 @@ Direct execution is for trusted local use only. A hosted deployment must set
 `HARDWARE_EXPLORER_DEPLOYMENT_MODE=hosted` and
 `HARDWARE_EXPLORER_ENABLE_SANDBOX=1`; startup is refused if the sandbox image or
 Docker daemon is unavailable. Comparison and experiment endpoints are not
-offered in hosted sandbox mode yet.
+offered in hosted sandbox mode yet. Workload verification is local only.
+Use `HARDWARE_EXPLORER_SANDBOX_IMAGE` to select an approved, locally loaded
+image by digest. The server resolves the image ID once at startup, never
+pulls during a request, and refuses new work after an unconfirmed cancellation
+until the container is gone. Inspect the logged container name on the Docker
+host and restore daemon access before retrying.
 
 ## Supported Versions
 

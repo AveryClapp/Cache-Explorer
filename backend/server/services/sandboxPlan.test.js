@@ -47,6 +47,7 @@ for (const [field, type] of [['timeout', 'timeout'], ['resourceLimit', 'resource
       throw { [field]: true };
     });
     assert.equal(calls, 2);
+    assert.deepEqual(plan.failures.map(f => Boolean(f.skipped)), [false, true]);
     assert.deepEqual(plan.failures.map(f => f.type), [type, type]);
     assert.deepEqual(Object.keys(plan.configs), ['intel']);
   });

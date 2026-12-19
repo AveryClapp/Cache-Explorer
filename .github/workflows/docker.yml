@@ -13,15 +13,14 @@ env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ${{ github.repository_owner }}/cache-explorer
 
-jobs:
-  build-and-push:
-    name: Build and Push Docker Images
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+permissions:
+  contents: read
 
-    strategy:
+jobs:
+  validate:
+    name: Validate Docker Images
+    runs-on: ubuntu-latest
+    strategy: &images
       fail-fast: false
       matrix:
         include:
@@ -38,12 +37,48 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build Docker image for verification
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: cache-explorer-${{ matrix.image }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+          provenance: false
+
+      - name: Test sandbox comparison, cancellation and resource limits
+        if: matrix.name == 'sandbox'
+        timeout-minutes: 5
+        run: node --test tests/integration/sandbox-plan.test.mjs
+
+  publish:
+    needs: validate
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    strategy: *images
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -67,7 +102,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -75,21 +110,3 @@ jobs:
           platforms: linux/amd64
           provenance: mode=max
           sbom: true
-
-      - name: Load sandbox for multi-run integration tests
-        if: github.event_name == 'pull_request' && matrix.name == 'sandbox'
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
-        with:
-          context: .
-          file: docker/Dockerfile
-          load: true
-          tags: cache-explorer-sandbox:latest
-          platforms: linux/amd64
-
-      - name: Test sandbox comparison, cancellation and resource limits
-        if: github.event_name == 'pull_request' && matrix.name == 'sandbox'
-        timeout-minutes: 5
-        run: node --test tests/integration/sandbox-plan.test.mjs
-
-      - name: Image digest
-        run: echo "Image pushed with tags - ${{ steps.meta.outputs.tags }}"

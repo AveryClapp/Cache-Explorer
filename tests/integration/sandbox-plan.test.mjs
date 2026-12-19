@@ -1,5 +1,6 @@
 // Requires the production sandbox image built by docker/build-image.sh.
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { runSandboxPlan } from '../../backend/server/services/sandboxPlan.js'
 import { runInSandbox } from '../../backend/server/sandbox.js'
@@ -37,6 +38,7 @@ test('output budget terminates a real sandbox and skips pending profiles', async
   const report = await runSandboxPlan({ code }, ['educational', 'intel'], ['one:COUNT=8'],
     null, decorate, options => runInSandbox({ ...options, maxOutputBytes: 128 }))
   assert.deepEqual(report.failures.map(f => f.type), ['resource_limit', 'resource_limit'])
+  assert.equal(report.failures[1].skipped, true)
   assert.deepEqual(report.summary, [])
 })
 
@@ -50,6 +52,8 @@ test('inner sandbox deadline rejects partial output but exit status 124 is valid
 })
 
 test('timeouts and user cancellation terminate a running container', async () => {
+  const containers = () => execFileSync('docker', ['ps', '-aq', '--filter', 'name=^/hardware-explorer-'], { encoding: 'utf8' }).trim().split('\n')
+  const before = new Set(containers())
   const options = { code: 'int main(void) { for (;;) {} }', eventLimit: 50 }
   await assert.rejects(runInSandbox({ ...options, timeout: 1500 }), err => err.timeout === true)
   const controller = new AbortController()
@@ -59,4 +63,5 @@ test('timeouts and user cancellation terminate a running container', async () =>
   } finally {
     clearTimeout(timer)
   }
+  assert.deepEqual(containers().filter(id => id && !before.has(id)), [])
 })

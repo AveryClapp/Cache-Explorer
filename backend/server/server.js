@@ -654,6 +654,9 @@ app.get('/api/workloads/history', async (req, res) => {
 });
 
 app.get('/api/workloads/verify', async (req, res) => {
+  if (deploymentSecurity.deploymentMode === 'hosted') {
+    return res.status(501).json({ type: 'unsupported', message: 'Workload verification requires a local installation.' });
+  }
   incCounter('requests', { type: 'workloads_verify' });
   req.markExecutionStarted();
   try {

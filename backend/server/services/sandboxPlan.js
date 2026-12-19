@@ -62,7 +62,7 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
       if (timeout <= 0) stopped = 'timeout';
       if (remaining <= 0) stopped = 'resource_limit';
       if (stopped) {
-        failures.push({ variant: variant.id, config, type: stopped });
+        failures.push({ variant: variant.id, config, type: stopped, skipped: true });
         continue;
       }
       let data;
