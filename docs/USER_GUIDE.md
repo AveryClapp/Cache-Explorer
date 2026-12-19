@@ -3,6 +3,14 @@
 Start with the [quick start](QUICK_START.md). The local compiler runs your
 program directly. Use a small, deterministic example that you trust.
 
+## Previously instrumented binaries
+
+Use `cache-explore run --json ./program`. Rebuild older binaries with the
+current runtime when possible. For trusted binaries linked with the older
+stdout-only runtime, use `cache-explore run --legacy-stdout --json ./program`.
+In this mode, ordinary output resembling trace records can affect results.
+The Unix Pin wrapper accepts `--max` from 1 through 2,000,000 events.
+
 ## Find a hot line
 
 1. Open **Analyze** and keep the default matrix example, or choose **Examples** in the editor tab bar.
@@ -82,6 +90,8 @@ For interpretation and examples see [How to read results](HOW_TO_READ_RESULTS.md
 
 - [CMake integration](CMAKE_INTEGRATION.md) covers projects with existing builds.
 - The [GitHub Action](../action/action.yml) executes code directly on its runner and requires `allow-direct-execution: true`. Use only trusted source. Never enable this for unreviewed pull-request code.
+  The action requires a complete trace with L1 data accesses. For regression
+  checks, supply a baseline JSON file from a complete run with the current runtime.
 - [Windows IA-32 capture](../backend/pin-tool/README.md) records an existing binary. Use **More → Binary profiles** to inspect a supported export. See the [integration guide](../integrations/README.md) for symbol and decompiler workflows.
 
 For help see [Support](../SUPPORT.md).

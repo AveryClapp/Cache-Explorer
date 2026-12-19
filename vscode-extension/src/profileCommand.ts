@@ -1,59 +1,7 @@
 import * as vscode from 'vscode';
 import WebSocket from 'ws';
 
-export interface CacheResult {
-  levels: {
-    l1d: LevelStats;
-    l1i: LevelStats;
-    l2: LevelStats;
-    l3: LevelStats;
-  };
-  hotLines: HotLine[];
-  suggestions: Suggestion[];
-  totalEvents: number;
-  config: string;
-}
-
-interface LevelStats {
-  hits: number;
-  misses: number;
-  hitRate: number;
-  writebacks: number;
-}
-
-interface HotLine {
-  file: string;
-  line: number;
-  hits: number;
-  misses: number;
-  missRate: number;
-}
-
-interface Suggestion {
-  severity: 'high' | 'medium' | 'low';
-  type: string;
-  file: string;
-  line: number;
-  message: string;
-  fix?: string;
-}
-
-function validatedServerUrl(value: string) {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error('Server URL must be a valid ws:// or wss:// URL');
-  }
-  if (url.protocol !== 'ws:' && url.protocol !== 'wss:') {
-    throw new Error('Server URL must use ws:// or wss://');
-  }
-  return url;
-}
-
-function isLoopbackServer(url: URL) {
-  return url.hostname === 'localhost' || url.hostname === '::1' || /^127\./.test(url.hostname);
-}
+import { CacheResult, isLoopbackServer, percent, validatedServerUrl } from './profileData';
 
 const LEGACY_PROFILE_ALIASES: Record<string, string> = {
   'modern-desktop': 'intel',
@@ -89,6 +37,7 @@ export async function profileCurrentFile(
       cancellable: true,
     },
     async (progress, token) => {
+      const version = document.version;
       return new Promise<CacheResult | null>((resolve, reject) => {
         let ws: WebSocket | null = null;
         let resolved = false;
@@ -151,9 +100,9 @@ export async function profileCurrentFile(
                   break;
 
                 case 'progress':
-                  if (message.events) {
+                  if (message.eventsProcessed != null || message.events != null) {
                     progress.report({
-                      message: `Processing ${message.events.toLocaleString()} events...`,
+                      message: `Processing ${(message.eventsProcessed ?? message.events).toLocaleString()} events...`,
                     });
                   }
                   break;
@@ -161,13 +110,25 @@ export async function profileCurrentFile(
                 case 'result':
                   cleanup();
                   if (!resolved) {
-                    resolved = true;
-
+                    if (document.version !== version || document.isClosed) {
+                      resolved = true;
+                      resolve(null);
+                      return;
+                    }
+                    // Multicore profiles aggregate L1 data under the l1 key.
+                    const levels = message.data?.levels;
+                    if (levels) levels.l1d ??= levels.l1;
+                    if (!levels?.l1d || !levels?.l2) {
+                      resolved = true;
+                      reject(new Error('Invalid cache analysis result'));
+                      return;
+                    }
                     // Apply inline decorations if enabled
                     if (config.get('showInlineAnnotations')) {
                       applyDecorations(document, message.data);
                     }
 
+                    resolved = true;
                     resolve(message.data as CacheResult);
                   }
                   break;
@@ -181,7 +142,11 @@ export async function profileCurrentFile(
                   break;
               }
             } catch (parseError) {
-              console.error('Failed to parse message:', parseError);
+              cleanup();
+              if (!resolved) {
+                resolved = true;
+                reject(parseError);
+              }
             }
           });
 
@@ -261,14 +226,14 @@ function applyDecorations(document: vscode.TextDocument, results: CacheResult) {
       range,
       renderOptions: {
         after: {
-          contentText: ` // ${hotLine.missRate.toFixed(1)}% miss rate (${hotLine.misses} misses)`,
+          contentText: ` // ${percent(hotLine.missRate)} miss rate (${hotLine.misses} misses)`,
         },
       },
     };
 
-    if (hotLine.missRate > 20) {
+    if (hotLine.missRate > 0.20) {
       missDecorations.push(decoration);
-    } else if (hotLine.missRate < 5) {
+    } else if (hotLine.missRate < 0.05) {
       hitDecorations.push(decoration);
     }
   }

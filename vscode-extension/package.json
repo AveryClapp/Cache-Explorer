@@ -129,7 +129,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src --ext ts",
-    "test": "node ./out/test/runTest.js"
+    "test": "node --test test/*.test.cjs"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

@@ -1,12 +1,14 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
-import { CacheResult } from './profileCommand';
+import { CacheResult, reportView } from './profileData';
 
 export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'cacheExplorer.resultsView';
 
   private _view?: vscode.WebviewView;
-  private _results?: CacheResult;
+  private _results?: ReturnType<typeof reportView>;
+  private _document?: vscode.TextDocument;
+  private _version?: number;
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
 
@@ -22,33 +24,38 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       localResourceRoots: [this._extensionUri],
     };
 
-    webviewView.webview.html = this._getHtmlForWebview();
-
     // Handle messages from the webview
     webviewView.webview.onDidReceiveMessage((data) => {
       switch (data.type) {
+        case 'ready':
+          if (this._results) webviewView.webview.postMessage({ type: 'updateResults', results: this._results });
+          break;
         case 'goToLine':
           this._goToLine(data.file, data.line);
           break;
       }
     });
+    webviewView.webview.html = this._getHtmlForWebview();
   }
 
-  public updateResults(results: CacheResult) {
-    this._results = results;
-    if (this._view) {
-      this._view.webview.postMessage({ type: 'updateResults', results });
-    }
+  public updateResults(result: CacheResult, document: vscode.TextDocument) {
+    this._document = document;
+    this._version = document.version;
+    this._results = reportView(result);
+    this._view?.webview.postMessage({ type: 'updateResults', results: this._results });
   }
 
-  private _goToLine(_file: string, line: number) {
-    const editor = vscode.window.activeTextEditor;
-    if (editor && Number.isSafeInteger(line) && line > 0) {
-      const lineIndex = Math.min(line - 1, Math.max(0, editor.document.lineCount - 1));
-      const position = new vscode.Position(lineIndex, 0);
-      editor.selection = new vscode.Selection(position, position);
-      editor.revealRange(new vscode.Range(position, position));
+  private async _goToLine(_file: string, line: number) {
+    const document = this._document;
+    if (!document || document.isClosed || document.version !== this._version) {
+      vscode.window.showInformationMessage('Profile the current file again to navigate to a source line.');
+      return;
     }
+    if (!Number.isSafeInteger(line) || line < 1 || line > document.lineCount) return;
+    const editor = await vscode.window.showTextDocument(document);
+    const position = new vscode.Position(line - 1, 0);
+    editor.selection = new vscode.Selection(position, position);
+    editor.revealRange(new vscode.Range(position, position));
   }
 
   private _getHtmlForWebview(): string {
@@ -195,26 +202,26 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       }
     });
 
+    vscode.postMessage({ type: 'ready' });
+
     function renderResults(results) {
       const content = document.getElementById('content');
       content.replaceChildren();
 
-      if (!results || !results.levels) {
+      if (!results) {
         content.append(element('div', 'no-results', 'No results available'));
         return;
       }
 
-      const l1d = results.levels.l1d || {};
-      const l2 = results.levels.l2 || {};
-      const l3 = results.levels.l3 || {};
+      if (results.warning) content.append(element('p', 'warning', results.warning));
 
       const statsSection = section('Cache Statistics');
       const statsGrid = element('div', 'stats-grid');
       statsGrid.append(
-        stat('L1 Hit Rate', percent(l1d.hitRate), 'hit-rate'),
-        stat('L2 Hit Rate', percent(l2.hitRate), 'hit-rate'),
-        stat('L1 Misses', count(l1d.misses), 'miss-rate'),
-        stat('Total Events', count(results.totalEvents)),
+        stat('L1 Hit Rate', results.l1Rate, 'hit-rate'),
+        stat('L2 Hit Rate', results.l2Rate, 'hit-rate'),
+        stat('L1 Misses', count(results.l1Misses), 'miss-rate'),
+        stat('Total Events', count(results.events)),
       );
       statsSection.append(statsGrid);
       content.append(statsSection);
@@ -222,12 +229,12 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       if (Array.isArray(results.hotLines) && results.hotLines.length > 0) {
         const hotSection = section('Hot Lines');
         const hotLines = element('div', 'hot-lines');
-        for (const line of results.hotLines.slice(0, 10)) {
+        for (const line of results.hotLines) {
           const button = element('button', 'hot-line');
           button.type = 'button';
           button.append(
             element('span', 'hot-line-location', \`Line \${safeLine(line.line)}\`),
-            element('span', 'hot-line-stats', \`\${count(line.misses)} misses (\${percent(line.missRate)})\`),
+            element('span', 'hot-line-stats', \`\${count(line.misses)} misses (\${line.rate})\`),
           );
           button.addEventListener('click', () => goToLine(line.file, line.line));
           hotLines.append(button);
@@ -278,10 +285,6 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
 
     function count(value) {
       return number(value).toLocaleString();
-    }
-
-    function percent(value) {
-      return \`\${number(value).toFixed(1)}%\`;
     }
 
     function safeLine(value) {

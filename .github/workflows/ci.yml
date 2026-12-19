@@ -76,6 +76,9 @@ jobs:
       - name: Check trace pipes, buffer boundaries and streaming output
         run: python3 tests/integration/check-trace-input.py backend/cache-simulator/build/cache-sim
 
+      - name: Check trace capture and action result gates
+        run: bash tests/integration/test-trace-contracts.sh
+
       - name: Check compiler selection in CLI wrappers
         run: bash tests/integration/test-compiler-wrappers.sh
 
@@ -247,6 +250,10 @@ jobs:
       - name: Compile extension
         working-directory: vscode-extension
         run: npm run compile
+
+      - name: Test extension
+        working-directory: vscode-extension
+        run: npm test
 
       - name: Lint extension
         working-directory: vscode-extension

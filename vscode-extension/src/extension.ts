@@ -46,7 +46,7 @@ export function activate(context: vscode.ExtensionContext) {
       try {
         const results = await profileCurrentFile(document);
         if (results && cacheExplorerProvider) {
-          cacheExplorerProvider.updateResults(results);
+          cacheExplorerProvider.updateResults(results, document);
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
@@ -69,7 +69,7 @@ export function activate(context: vscode.ExtensionContext) {
         try {
           const results = await profileCurrentFile(document, { allowRemotePrompt: false });
           if (results && cacheExplorerProvider) {
-            cacheExplorerProvider.updateResults(results);
+            cacheExplorerProvider.updateResults(results, document);
           }
         } catch (error) {
           // Silently fail for auto-profile
