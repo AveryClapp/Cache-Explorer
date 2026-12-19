@@ -17,6 +17,13 @@ Explorer name.
 [Measured examples from the simulator](docs/case-studies/README.md) ·
 [Compare tools and check Windows x86 support](docs/CHOOSING_A_PROFILER.md)
 
+<details>
+<summary>Preview the five walkthroughs</summary>
+
+[![Getting started](docs/videos/start.jpg)](docs/videos/start.mp4) [![Blocking](docs/videos/matrix.jpg)](docs/videos/matrix.mp4) [![Compare code](docs/videos/split.jpg)](docs/videos/split.mp4) [![False sharing](docs/videos/sharing.jpg)](docs/videos/sharing.mp4) [![CPU profiles](docs/videos/profiles.jpg)](docs/videos/profiles.mp4)
+
+</details>
+
 ## Run locally
 
 Install LLVM and Clang, CMake, Ninja and Node.js using the

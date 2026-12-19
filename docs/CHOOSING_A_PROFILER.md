@@ -6,6 +6,7 @@
 | Did the binary execute fewer instructions? | [Cachegrind](https://valgrind.org/docs/manual/cg-manual.html) with debug information and `cg_annotate` | Instruction counts refer to that execution. Cache and branch simulation are optional. Do not equate its last-level model with a named CPU. |
 | What did this Linux machine count during a native run? | [perf stat](https://man7.org/linux/man-pages/man1/perf-stat.1.html) with repeated runs | Use `perf list` to check available events. Verify counter scope and scaling. Generic cache misses are not automatically L1 data misses. |
 | Where does time go on a supported Intel system? | [VTune Profiler](https://www.intel.com/content/www/us/en/developer/tools/oneapi/vtune-profiler.html) for hotspot and memory analysis | Record CPU, collection mode, permissions, symbols and input. Check whether collection was sampled. |
+| Where does a supported AMD system spend time? | [AMD μProf](https://docs.amd.com/r/en-US/68658-uProf-getting-started-guide/AMD-uProf-Time-Sampling-Methods) for time sampling and call graphs | Use Hotspots to locate expensive stacks. A time sample is not a cache miss. Check event support before selecting a counter-based run. |
 
 ## A validation sequence
 

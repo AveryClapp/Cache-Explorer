@@ -1,4 +1,4 @@
-# Three experiments in locality
+# Six experiments in locality
 
 These examples use LLVM 21 on macOS with the repository's Preview simulator.
 Numbers are observations from complete traces. They do not measure wall-clock
@@ -22,8 +22,7 @@ jq '{traceCompleteness, l1: .levels.l1d}' columns.json rows.json
 | Rows | 248,164 | 9,614 | 95.3% |
 
 The event count also changed substantially. Inspect the optimized code before
-attributing all the improvement to cache locality. The shorter 100,000-event
-workload smoke test checks ordering only. Do not use those partial counts here.
+attributing all the improvement to cache locality. Check the end marker and both event counts before comparing runs.\nA shortened trace covers a different fraction of each traversal.
 
 ## Matrix traversal · isolate one change
 
@@ -46,3 +45,51 @@ Reproduce the last two checks with
 `backend/scripts/cache-explore workloads --verify --json`. Inspect
 `matrix-layout-educational` and `false-sharing-smoke-intel`. For hardware
 validation use the [profiler guide](../CHOOSING_A_PROFILER.md).
+
+## Tree traversal · change allocation order
+
+The [projected ray query](../../examples/case-studies/bvh.c) traverses the
+same bounding-volume hierarchy with nodes scattered across an array or
+allocated depth first. Adjacent rays visit many of the same subtrees. On the
+Educational profile the depth-first layout reduced modeled L3 misses from
+4,184 to 1,030. Both traces contained 200,696 events. The checksum was 524,800.
+The trace includes tree construction. Repeat with a different number of rays
+before choosing a layout for a renderer.
+
+## Physics · group particles by cell
+
+The [particle gather](../../examples/case-studies/particles.c) visits each
+force cell four times per step, either in a permutation or in groups.
+Grouping reduced modeled L1 data misses from 141,829 to 12,806 over 647,182
+events. Both outputs were 1,048,336. This isolates lookup order. A full
+simulation must pay for binning and preserve identity across updates.
+
+## Database · distinguish initialization from competing writes
+
+In the [join probe](../../examples/case-studies/join.c) two workers count
+matches against a direct-address table. Aligning their progress counters
+to separate 64-byte lines reduced flagged lines from 17 to 16 in one replay.
+Both runs processed 108,061 events and returned 8,192 matches. The remaining
+flags include writes made **before** the workers started reading the table.
+Check source locations, offsets and the synchronization order before
+attributing a cost to those flags. Repeat runs because scheduling varies.
+
+### Reproducing the three kernels
+
+From the repository root, set `name` to `bvh`, `particles` or `join`. Compare
+the two JSON files in a fresh directory. Keep the compiler and preset fixed.
+
+```bash
+name=bvh
+src="examples/case-studies/$name.c"
+out=$(mktemp -d)
+for variant in original local; do
+  args=()
+  if [[ $variant == local ]]; then args=(-D LOCAL_LAYOUT=1); fi
+  clang -O1 -pthread "${args[@]}" "$src" -o "$out/bin"
+  "$out/bin" >"$out/$variant.txt"
+  backend/scripts/cache-explore "$src" -O1 --config educational --json "${args[@]}" >"$out/$variant.json"
+  jq '{traceCompleteness, levels, coherence}' "$out/$variant.json"
+done
+cmp "$out/original.txt" "$out/local.txt"
+```

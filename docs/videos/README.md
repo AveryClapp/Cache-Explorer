@@ -5,7 +5,7 @@
 - Start the local app with ./scripts/dev.sh and open the printed URL. Run only code you trust.
 - Choose an example. Column-Major Matrix walks down columns in a row-major array.
 - Check the trace coverage first. Hot lines ranks source locations by the selected event.
-- Select a row to jump to the code. Compare the gutter count with the total L1 misses.
+- Rank by L1 misses and select a row. Compare its gutter count with total L1 data misses.
 
 ## [Matrix blocking](matrix.mp4)
 
