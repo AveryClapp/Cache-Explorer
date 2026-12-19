@@ -39,4 +39,9 @@ assert c["unused"] > 0 and c["unused"] + c["pending"] == c["speculativeFills"]
 study(trace, "--layout", "PP,,EE", error=True)
 study(trace, "--combine-stores", "9", error=True)
 study(trace+"# hardware-explorer-end 5 9\n", error=True)
+with_hint = "P1 0x103f 64 p.c:1 T4\n" + trace
+baseline = study(with_hint)
+scenario = study(with_hint, "--speculative-prefetches")
+assert scenario["threads"] == baseline["threads"]
+assert scenario["cores"][0]["speculativeFills"] == 1
 print("Trace study checks passed")

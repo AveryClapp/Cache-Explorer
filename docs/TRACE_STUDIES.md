@@ -11,7 +11,7 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
 ```
 
 - Each letter denotes a core. Commas separate sockets. Threads map to cores
-  round-robin in order of first data access. P and E select hypothetical
+  round-robin in order of first data access or prefetch record. P and E select hypothetical
   32 KiB and 16 KiB eight-way private L1 caches with 64-byte lines. A store
   invalidates peer copies. There is no migration, SMT, shared LLC, power
   model or vendor scheduler.

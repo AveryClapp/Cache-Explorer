@@ -112,12 +112,14 @@ public:
   }
 
   void observe(const TraceEvent &event) {
-    if (event.is_branch || event.is_icache || (event.is_prefetch && !opt.speculative)) return;
+    if (event.is_branch || event.is_icache) return;
     const size_t next = placement.size() % cores.size();
     auto &core = cores[placement.emplace(event.thread_id, next).first->second];
     if (placement.size() > 65536) throw std::length_error("too many threads");
+    if (event.is_prefetch && !opt.speculative) return;
     auto access = [&](uint64_t address, bool write) {
-      MemoryAccess range{address, event.size, write};
+      // The trace size is a hint for prefetch records, not a demand byte range.
+      MemoryAccess range{address, event.is_prefetch ? 1u : event.size, write};
       visit_cache_lines(range, 64, [&](const auto &part) {
         if (++lines > 2000000) throw std::length_error("too many line accesses");
         const auto base = part.line_address;
