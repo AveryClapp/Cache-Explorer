@@ -108,6 +108,17 @@ static void translation_and_memory() {
         for (auto n : w.touches) touches += n;
     }
     assert(count == 600 && touches == 16);
+    // Expiring reuse history must not reassign the first sixteen heatmap rows.
+    TraceEvent event;
+    event.size = 4; event.file = "many.c"; event.line = 1;
+    for (int i = 600; i < 65540; ++i) {
+        event.address = i * 64;
+        baseline.process(event);
+    }
+    event.address = 3 * 64;
+    baseline.process(event);
+    assert(evidence.addresses.size() == 16 && evidence.addresses[3] == event.address);
+    assert(evidence.windows[(evidence.accesses - 1) / evidence.width].touches[3] == 1);
     MultiCoreCacheSystem cores(2, cfg.l1_data, cfg.l2, cfg.l3);
     for (int i = 0; i < 100; ++i) cores.write(0x8000, i % 2);
     const auto contention = cores.contention();

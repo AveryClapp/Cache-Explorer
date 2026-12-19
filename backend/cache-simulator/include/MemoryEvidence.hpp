@@ -40,7 +40,8 @@ class MemoryEvidence {
     SourceRows<LineEvidence> lines_;
     struct Previous { uint64_t address; std::string file; uint32_t line; };
     std::unordered_map<uint64_t, Previous> sets_;
-    std::unordered_map<uint64_t, uint64_t> seen_;
+    struct Seen { uint64_t last = 0; uint8_t row = 0; };
+    std::unordered_map<uint64_t, Seen> seen_;
 public:
     // The first 16 distinct line bases remain fixed as windows merge in pairs.
     struct Window {
@@ -72,11 +73,15 @@ public:
         ++window.count;
         window.misses += !result.l1_hit;
         window.fills += result.memory_access;
-        auto index = size_t(std::find(addresses.begin(), addresses.end(), address) - addresses.begin());
-        if (index < window.touches.size()) {
-            if (index == addresses.size()) addresses.push_back(address);
-            ++window.touches[index];
+        // Reuse the history lookup instead of scanning the row list on every access.
+        auto &seen = seen_[address];
+        if (!seen.last) {
+            const auto slot = std::find(addresses.begin(), addresses.end(), address);
+            seen.row = static_cast<uint8_t>(slot - addresses.begin());
+            if (slot == addresses.end() && addresses.size() < window.touches.size())
+                addresses.push_back(address);
         }
+        if (seen.row < window.touches.size()) ++window.touches[seen.row];
         ++accesses;
         if (result.memory_access) ++dram_fills;
         const auto set = config_.l1_data.get_index(address);
@@ -106,8 +111,7 @@ public:
                     ++line.unclassified;
                     sample.miss_class = "unclassified";
                 }
-                if (auto previous = seen_.find(address); previous != seen_.end())
-                    sample.reuse_gap = accesses - previous->second - 1;
+                if (seen.last) sample.reuse_gap = accesses - seen.last - 1;
                 if (auto it = sets_.find(set); it != sets_.end() && it->second.address != address) {
                     sample.competing_address = it->second.address;
                     sample.competing_file = it->second.file;
@@ -138,8 +142,12 @@ public:
             if (!result.l1_hit) ++line.misses;
         } else ++omitted_accesses;
 
-        if (seen_.size() >= 65536) seen_.clear();
-        seen_[address] = accesses;
+        seen.last = accesses;
+        if (seen_.size() >= 65536) {
+            auto current = seen;
+            seen_.clear();
+            seen_.emplace(address, current);
+        }
         if (sets_.size() < 65536 || sets_.count(set)) {
             auto& previous = sets_[set];
             previous.address = address;
