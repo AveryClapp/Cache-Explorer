@@ -15,9 +15,10 @@ def workload(path, pattern, count, seed):
     rng = random.Random(seed)
     # Independent 1 KiB, two-way LRU reference for the educational preset.
     sets = [[] for _ in range(8)]
-    hits = 0
+    hits = accesses = 0
     with path.open("w") as stream:
         for i in range(count):
+            size = 8
             thread = 1
             op = "L"
             if pattern == "sharing":
@@ -27,23 +28,29 @@ def workload(path, pattern, count, seed):
             elif pattern == "mixed":
                 addr = rng.randrange(40) * 64 + rng.randrange(8) * 8
                 op = rng.choice("LS")
+            elif pattern == "unaligned":
+                addr = rng.randrange(40 * 64)
+                size = rng.choice((1, 2, 4, 8, 16, 32, 64, 128))
+                op = rng.choice("LS")
             elif pattern == "stride":
                 addr = i * 512 % 65536
             else:
                 addr = i * 8 % 65536
-            line = addr // 64
-            ways = sets[line % 8]
-            if line in ways:
-                hits += 1
-                ways.remove(line)
-            ways.append(line)
-            if len(ways) > 2:
-                ways.pop(0)
-            stream.write(f"{op} {4096+addr:#x} 8 ref.c:{thread} T{thread}\n")
-    return 0 if pattern == "sharing" else hits
+            for line in range(addr // 64, (addr + size - 1) // 64 + 1):
+                accesses += 1
+                ways = sets[line % 8]
+                if line in ways:
+                    hits += 1
+                    ways.remove(line)
+                ways.append(line)
+                if len(ways) > 2:
+                    ways.pop(0)
+            stream.write(f"{op} {4096+addr:#x} {size} ref.c:{thread} T{thread}\n")
+    return accesses, 0 if pattern == "sharing" else hits
 
 
-def run(binary, path, count, pattern, hits):
+def run(binary, path, count, pattern, expected):
+    accesses, hits = expected
     with path.open("rb") as trace, tempfile.TemporaryFile() as output:
         cmd = [binary, "--config", "educational", "--json", "--prefetch", "none",
                "--cores", "2" if pattern == "sharing" else "1"]
@@ -57,7 +64,7 @@ def run(binary, path, count, pattern, hits):
         output.seek(0)
         result = json.load(output)
     l1 = result["levels"].get("l1d") or result["levels"]["l1"]
-    if (result["events"], l1["hits"], l1["misses"]) != (count, hits, count - hits):
+    if (result["events"], l1["hits"], l1["misses"]) != (count, hits, accesses - hits):
         raise ValueError(f"{binary} failed {pattern} reference: {l1}, expected {hits} hits")
     if pattern == "sharing" and result["coherence"]["invalidations"] != count - 1:
         raise ValueError("alternating writers did not invalidate each other's lines")
@@ -79,7 +86,7 @@ def main():
         binaries["base"] = args.base.resolve()
     report = {"seed": args.seed, "binary_bytes": {k: b.stat().st_size for k, b in binaries.items()}, "cases": []}
     failed = False
-    cases = [(name, 10000) for name in ("sequential", "mixed", "sharing", "stride")]
+    cases = [(name, 10000) for name in ("sequential", "mixed", "unaligned", "sharing", "stride")]
     cases.append(("mixed", 1000000))
     if args.long:
         cases.append(("mixed", 100000000))
@@ -87,7 +94,7 @@ def main():
         for pattern, count in cases:
             path = Path(tmp) / "replay.trace"
             chunk = min(count, 1000000)
-            hits = workload(path, pattern, chunk, args.seed)
+            expected = workload(path, pattern, chunk, args.seed)
             trials = {k: [] for k in binaries}
             repeats = 1 if count > chunk else args.runs
             invalid = None
@@ -96,7 +103,7 @@ def main():
                     if key == "base" and invalid:
                         continue
                     try:
-                        samples = [run(binaries[key], path, chunk, pattern, hits)
+                        samples = [run(binaries[key], path, chunk, pattern, expected)
                                    for _ in range(count // chunk if trial else 1)]
                     except (ValueError, KeyError, RuntimeError) as error:
                         if key != "base":

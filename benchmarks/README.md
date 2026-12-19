@@ -65,7 +65,8 @@ tests/integration/test-workload-snapshots.sh
 
 Run `python3 benchmarks/regression.py path/to/cache-sim --base path/to/previous`
 on Linux or macOS. The educational preset must agree exactly with a separate
-LRU model for aligned loads and stores. Alternating writers must invalidate
+LRU model for aligned and unaligned loads and stores, including accesses
+that cross multiple lines. Alternating writers must invalidate
 on every handoff. Vary `--seed` to repeat a specific mixed trace.
 
 The PR check fails above 1.20 times the base median for one million events.
