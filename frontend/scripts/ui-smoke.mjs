@@ -1876,6 +1876,10 @@ async function verifyInlineSplit(url) {
   }
   await assertVisible(page.getByRole('navigation', { name: 'Product' }).locator('.header-more > summary'), 'More navigation menu')
   await page.getByRole('button', { name: 'Split', exact: true }).click()
+  // This test mocks /compile. Repeated failed real WebSocket connections
+  // trigger Chromium's reconnect backoff before that HTTP mock is reached.
+  // The socket close and retry path is tested separately on a fresh page.
+  await page.evaluate(() => { window.WebSocket = class { constructor() { throw new Error('HTTP fixture') } } })
   const pair = page.locator('.workspace.split')
   const run = page.getByRole('button', { name: 'Run both' })
   const rows = pair.locator('.pair-results tbody')
