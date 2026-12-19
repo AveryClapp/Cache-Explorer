@@ -32,6 +32,8 @@ class CalibrationGates(unittest.TestCase):
         fixtures = ROOT / "benchmarks/calibration/evidence"
         packet = json.loads(next(fixtures.glob("intel-image-blur-*.json")).read_text())
         packet["workload"]["eventLimit"] = 2000000
+        command = packet["workload"]["command"].replace("--limit 100000", "--limit 2000000")
+        packet["workload"]["command"] = command
         packet["packetId"] = "synthetic-validation-case"
         packet["benchmarkControls"] = "test only"
         packet["machine"]["cpu"] = "Intel Core i9-12900K"
@@ -64,7 +66,19 @@ class CalibrationGates(unittest.TestCase):
                 return proc.returncode
 
             self.assertEqual(check(), 0)
+            alias = Path(directory) / "alias.json"
+            alias.write_text(json.dumps({**packet, "profileId": "intel12",
+                                         "packetId": "synthetic-alias"}).replace("levels.l1d.", "l1d."))
+            merged = json.loads(subprocess.check_output([CHECK, "--json", path, alias]))
+            self.assertEqual([row["packets"] for row in merged["coverage"]], [2])
+            self.assertEqual([row["count"] for row in merged["errorsByProfile"]], [4])
             for obj, key, wrong in (
+                (packet["workload"], "command", command.replace("2000000", "100000")),
+                (packet["workload"], "command", command + " --limit=1"),
+                (packet["workload"], "command", command + " --sample 2"),
+                (packet["workload"], "command", command.replace("-O2", "-O3")),
+                (packet["workload"], "command", command.replace("intel", "amd")),
+                (packet["workload"], "command", command.replace("image_blur", "other")),
                 (packet["machine"], "cpu", "Apple M3"),
                 (packet["machine"], "powerMode", ""),
                 (packet["measurements"][0]["trace"], "sampleRate", 2),

@@ -165,6 +165,7 @@ async function verifyMeasurement(packet, errors) {
   requireString(errors, packet, 'machine.powerMode')
   requireString(errors, packet, 'benchmarkControls')
   const profile = getHardwareProfile(packet.profileId)
+  if (profile) packet.profileId = profile.id
   const generations = {
     intel: /\b12(th|\d{3})/i, intel14: /\b14(th|\d{3})/i,
     amd: /\bZen\s*4\b/i, zen3: /\bZen\s*3\b/i,
@@ -185,6 +186,22 @@ async function verifyMeasurement(packet, errors) {
   if (!/^examples\/[\w.-]+\.(c|cc|cpp|zig|rs)$/.test(manifest.example) ||
       sha(await readFile(join(projectRoot(), manifest.example))) !== workload.sourceSha256) {
     errors.push('Workload source digest mismatch')
+  }
+  // Inspect the recorded argv only. Never run commands from evidence packets.
+  const args = workload.command.trim().split(/\s+/).flatMap(arg =>
+    arg.startsWith('--') ? arg.split(/=(.*)/s, 2) : [arg])
+  const values = (...names) => args.flatMap((arg, i) => names.includes(arg) ? [args[i + 1]] : [])
+  const limits = values('--limit')
+  const samples = values('--sample')
+  const configs = values('--configs', '--hardware')
+  const opts = args.filter(arg => arg.startsWith('-O'))
+  const sources = args.filter(arg => /\.(c|cc|cpp|zig|rs)$/.test(arg))
+  if (limits.length !== 1 || limits[0] !== String(manifest.limit) ||
+      samples.length > 1 || (samples.length && samples[0] !== '1') ||
+      configs.length !== 1 || getHardwareProfile(configs[0])?.id !== profile?.id ||
+      opts.length !== 1 || opts[0] !== manifest.optLevel ||
+      sources.length !== 1 || sources[0] !== manifest.example) {
+    errors.push('Recorded command does not match workload settings')
   }
   const variants = new Map(manifest.variants.map(v => [v.id, v]))
   const metrics = new Set()
@@ -341,7 +358,8 @@ async function main() {
         deviations: errors.length || fixture || !packet.subsystems.some(s => s.level >= 2) ? [] : packet.measurements.flatMap(m => {
           const metric = m.relationship.metric
           const delta = m.simulator[metric] - m.hardwareCounters[metric]
-          return Number.isFinite(delta) ? [{ metric, variant: m.variant, delta }] : []
+          const name = metric.replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
+          return Number.isFinite(delta) ? [{ metric: name, variant: m.variant, delta }] : []
         }),
         measurements: Array.isArray(packet.measurements) ? packet.measurements.length : 0,
         errors,
