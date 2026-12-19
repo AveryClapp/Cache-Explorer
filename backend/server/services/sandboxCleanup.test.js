@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateCacheKey } from '../cache.js';
-import { cleanupPending, confirmRemoval, runInSandbox, verifyRunnerIdle } from '../sandbox.js';
+import { checkSandboxAvailable, cleanupPending, confirmRemoval, runInSandbox, verifyRunnerIdle } from '../sandbox.js';
 
 test('cleanup retries when a container is still present and accepts verified absence', async () => {
   let calls = 0;
@@ -43,4 +43,15 @@ test('cache identity includes the resolved sandbox image', () => {
   const key = sandboxImageId => generateCacheKey({ files: [], executor: 'sandbox', sandboxImageId });
   assert.notEqual(key('one'), key('two'));
   assert.notEqual(key('one'), key(undefined));
+});
+
+test('concurrent sandbox availability checks share a single bounded probe', async () => {
+  let calls = 0;
+  const inspect = async () => {
+    ++calls;
+    return { stdout: 'sha256:' + 'a'.repeat(64) };
+  };
+  const checks = await Promise.all([checkSandboxAvailable(inspect), checkSandboxAvailable(inspect)]);
+  assert.deepEqual(checks, [true, true]);
+  assert.equal(calls, 1);
 });

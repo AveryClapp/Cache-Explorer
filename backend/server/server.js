@@ -294,15 +294,17 @@ async function initializeExecutionMode() {
   throw new Error('Sandbox requested but unavailable. Check the cache-explorer-sandbox:latest image and Docker daemon.');
 }
 
-function sandboxStatusSnapshot() {
+async function sandboxStatusSnapshot() {
+  // Do not change execution mode on loss of the daemon or pinned image.
+  const reachable = sandboxAvailable && await checkSandboxAvailable();
   const blocked = sandboxConfigured && cleanupPending();
   return {
     configured: sandboxConfigured,
-    available: sandboxAvailable && !blocked,
+    available: reachable && !blocked,
     mode: sandboxAvailable ? 'sandbox' : 'direct',
     publicMode: deploymentSecurity.deploymentMode,
     runner: sandboxAvailable ? 'docker' : 'direct',
-    message: blocked ? 'Sandbox cleanup pending.' : sandboxAvailable
+    message: blocked ? 'Sandbox cleanup pending.' : reachable
       ? 'Docker sandbox is enabled and available.'
       : sandboxConfigured
         ? 'Docker sandbox was requested but is unavailable.'
@@ -562,9 +564,9 @@ app.post(['/compare', '/experiment'], async (req, res) => {
   }
 });
 
-app.get('/health', (req, res) => {
+app.get('/health', async (req, res) => {
   const health = getHealthStatus();
-  const sandboxStatus = sandboxStatusSnapshot();
+  const sandboxStatus = await sandboxStatusSnapshot();
   const blocked = sandboxConfigured && !sandboxStatus.available;
   if (blocked) retryCleanup();
   res.status(blocked ? 503 : 200).json({
@@ -580,8 +582,8 @@ app.get('/health', (req, res) => {
   });
 });
 
-app.get('/sandbox-status', (req, res) => {
-  res.json(sandboxStatusSnapshot());
+app.get('/sandbox-status', async (req, res) => {
+  res.json(await sandboxStatusSnapshot());
 });
 
 // Prometheus metrics endpoint

@@ -29,10 +29,11 @@ const exec = promisify(execFile);
 const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
 let imageId;
 const pendingCleanup = new Set();
+const stopping = new Set();
 const runnerId = process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default';
 const ownerLabel = 'org.hardware-explorer.sandbox=' + runnerId;
 export const sandboxImageId = () => imageId;
-export const cleanupPending = () => pendingCleanup.size > 0;
+export const cleanupPending = () => stopping.size > 0 || pendingCleanup.size > 0;
 const unavailable = message => Object.assign(new Error(message), { statusCode: 503, type: 'sandbox_unavailable' });
 
 // Fail closed on a previous instance's live containers. Never remove a sibling
@@ -84,9 +85,20 @@ async function removeContainer(name, run) {
   throw unavailable('Sandbox cleanup unavailable');
 }
 
-export async function checkSandboxAvailable() {
+// A bounded probe is shared across concurrent health and execution requests.
+let probe;
+let nextProbe = 0;
+export function checkSandboxAvailable(run = docker) {
+  if (!probe || performance.now() >= nextProbe) {
+    nextProbe = Infinity;
+    probe = inspectImage(run).finally(() => { nextProbe = performance.now() + 2000; });
+  }
+  return probe;
+}
+
+async function inspectImage(run) {
   try {
-    const { stdout } = await docker(['image', 'inspect', '--format', '{{.Id}}',
+    const { stdout } = await run(['image', 'inspect', '--format', '{{.Id}}',
       imageId ?? process.env.HARDWARE_EXPLORER_SANDBOX_IMAGE ?? SANDBOX_CONFIG.image]);
     if (!/^sha256:[a-f0-9]{64}$/.test(stdout.trim())) return false;
     imageId ??= stdout.trim(); // Never follow a retagged image while serving.
@@ -144,7 +156,7 @@ export async function runInSandbox(options) {
     return remaining;
   }
   budget();
-  if (!imageId && !await checkSandboxAvailable()) throw unavailable('Sandbox image unavailable');
+  if (!await checkSandboxAvailable()) throw unavailable('Sandbox image unavailable');
   budget();
   let interrupted = false;
   // Create temp directory for this execution
@@ -227,6 +239,9 @@ export async function runInSandbox(options) {
       const stopContainer = () => {
         if (interrupted) return;
         interrupted = true;
+        // Block admission now, but do not try removal while docker run is
+        // still starting. A premature absence check could miss a late start.
+        stopping.add(containerName);
         proc.kill('SIGKILL');
       };
       const timeoutHandle = setTimeout(() => {
@@ -277,7 +292,10 @@ export async function runInSandbox(options) {
       });
 
       proc.on('close', (exitCode) => {
-        if (exitCode !== 0) interrupted = true;
+        if (exitCode !== 0) {
+          interrupted = true;
+          stopping.add(containerName);
+        }
         clearTimeout(timeoutHandle);
         signal?.removeEventListener('abort', abortHandler);
         const stdout = Buffer.concat(stdoutChunks).toString();
@@ -319,7 +337,10 @@ export async function runInSandbox(options) {
   } finally {
     // Cleanup temp directory
     await rm(tempDir, { recursive: true, force: true }).catch(() => {});
-    if (interrupted) await confirmRemoval(containerName);
+    if (interrupted) {
+      stopping.delete(containerName);
+      await confirmRemoval(containerName);
+    }
   }
 }
 

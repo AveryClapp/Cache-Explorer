@@ -3,7 +3,7 @@ import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { runSandboxPlan } from '../../backend/server/services/sandboxPlan.js'
-import { runInSandbox, verifyRunnerIdle } from '../../backend/server/sandbox.js'
+import { checkAdmission, cleanupPending, runInSandbox, verifyRunnerIdle } from '../../backend/server/sandbox.js'
 
 const code = `
 #include <stdio.h>
@@ -78,11 +78,18 @@ test('timeouts and user cancellation terminate a running container', async () =>
   const options = { code: 'int main(void) { for (;;) {} }', eventLimit: 50 }
   await assert.rejects(runInSandbox({ ...options, timeout: 1500 }), err => err.timeout === true)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 1500)
+  let blocked = false
+  const timer = setTimeout(() => {
+    controller.abort()
+    blocked = cleanupPending()
+    assert.throws(checkAdmission, { statusCode: 503 })
+  }, 1500)
   try {
     await assert.rejects(runInSandbox({ ...options, signal: controller.signal }), err => err.cancelled === true)
   } finally {
     clearTimeout(timer)
   }
+  assert.ok(blocked)
+  assert.equal(cleanupPending(), false)
   assert.deepEqual(containers().filter(id => id && !before.has(id)), [])
 })

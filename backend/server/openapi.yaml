@@ -310,6 +310,23 @@ paths:
                   rateLimit:
                     maxRequestsPerMinute: 30
 
+        '503':
+          description: Sandbox cleanup pending or the pinned Docker image is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: degraded
+                sandbox: unavailable
+                mode: hosted
+                sandboxStatus:
+                  configured: true
+                  available: false
+                  mode: sandbox
+                  publicMode: hosted
+                  runner: docker
+
   /sandbox-status:
     get:
       tags:
@@ -2031,12 +2048,12 @@ components:
           example: connected
         sandbox:
           type: string
-          enum: [enabled, disabled]
+          enum: [enabled, disabled, unavailable]
           description: Docker sandbox status
           example: enabled
         mode:
           type: string
-          enum: [production, development]
+          enum: [hosted, local, production, development]
           description: Server running mode
           example: production
         sandboxStatus:
@@ -2081,7 +2098,7 @@ components:
           example: sandbox
         publicMode:
           type: string
-          enum: [production, development]
+          enum: [hosted, local, production, development]
           description: Product-facing mode label derived from sandbox availability.
           example: production
         runner:
