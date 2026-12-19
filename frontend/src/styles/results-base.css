@@ -117,6 +117,7 @@
 .run-report p { margin: var(--space-3) 0; color: var(--text-secondary); }
 .run-report a { color: var(--accent); }
 .report-scroll { overflow-x: auto; }
+.report-scroll:focus-visible { outline: 2px solid var(--accent); }
 .run-report table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
 .run-report :is(th, td) {
   text-align: right;

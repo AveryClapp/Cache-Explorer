@@ -42,7 +42,7 @@ function Sheet({ runs }: { runs: Snapshot[] }) {
   return <article>
     <h2>Run comparison</h2>
     <p>Simulator estimates. Changes in parentheses are relative to {runs[0].label}. Rate changes use percentage points.</p>
-    <div className="report-scroll"><table><tbody>
+    <div className="report-scroll" role="region" tabIndex={0} aria-label="Run metrics"><table><tbody>
       {table(runs).map(([metric, ...cells], i) => <tr key={metric}>
         <th scope="row">{metric}</th>
         {cells.map((text, j) => i === 0 ? <th key={j} scope="col">{text}</th> : <td key={j}>{text}

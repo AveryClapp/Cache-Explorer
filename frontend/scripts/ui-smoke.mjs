@@ -1905,6 +1905,8 @@ async function verifyInlineSplit(url) {
     await viewer.goto(link)
     await assertVisible(viewer.getByText('First trial', { exact: true }), 'read-only report link')
     assert(!await viewer.locator('.monaco-editor').count(), 'summary never loads an editor')
+    await viewer.goto(link.split('#')[0] + '#report=invalid')
+    await assertVisible(viewer.getByText('Invalid or expired report format.'), 'same-tab link replacement')
   } finally {
     await viewer.close()
   }

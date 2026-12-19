@@ -6,7 +6,14 @@ export type Snapshot = { label: string; setup: string; quality: string; values: 
 export function snapshot(result: CacheResult, label: string, setup: string): Snapshot {
   const cycles = estimatedCycles(result)
   const engine = executionMetrics(result)
-  const rate = (result.levels.l1d ?? result.levels.l1)?.hitRate
+  const l1 = result.levels.l1d ?? result.levels.l1
+  const rate = l1 && l1.hits + l1.misses > 0 ? l1.hitRate : null
+  const fidelity = result.provenance?.fidelity
+  if (fidelity?.prefetch) setup += ' · ' + fidelity.prefetch + (fidelity.prefetchDegree ? ' ×' + fidelity.prefetchDegree : '')
+  if (result.cacheConfig && setup.startsWith('custom ')) {
+    const { l1d, l2, l3 } = result.cacheConfig
+    setup += ' · ' + [l1d, l2, l3].map(c => c?.sizeKB ? `${c.sizeKB}KiB/${c.assoc}w/${c.lineSize}B` : 'off').join(' · ')
+  }
   const quality = coverageIssue(result) || (canCompare(result, cycles) ? 'Modeled' : 'No estimate')
   return { label, setup, quality, values: [cycles, rate == null ? null : rate * 100,
     l1Misses(result), memoryMisses(result), engine.ipc ?? null, engine.mispredicts ?? null] }
