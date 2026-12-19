@@ -82,6 +82,20 @@ void CacheLevel::classify_miss(uint64_t address) {
   }
 }
 
+std::optional<bool> CacheLevel::take(uint64_t address, bool demand) {
+  if (auto *line = lookup(address)) {
+    if (demand) ++stats.hits;
+    const bool dirty = line->dirty;
+    line->reset();
+    return dirty;
+  }
+  if (demand) {
+    ++stats.misses;
+    classify_miss(address);
+  }
+  return std::nullopt;
+}
+
 AccessInfo CacheLevel::access(uint64_t address, bool is_write) {
   return update(address, is_write, true);
 }

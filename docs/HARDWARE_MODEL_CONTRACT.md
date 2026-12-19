@@ -78,3 +78,23 @@ Hardware Explorer should stay honest if a profile is only partially calibrated: 
 profile can expose calibrated cache geometry while keeping branch prediction,
 pipeline timing, memory bandwidth, SIMD, topology, or NUMA as estimated,
 metadata-only, or unsupported.
+
+## Single-core placement and victim experiments
+
+An exclusive demand promotes a lower hit and demotes the displaced line,
+including clean victims. An inclusive L2 or L3 eviction invalidates upper
+copies. NINE (neither inclusive nor exclusive) does not impose those placement
+rules. Multicore coherence still uses its own shared lower hierarchy.
+
+For a controlled experiment with a trusted trace, run
+
+```bash
+backend/cache-simulator/build/cache-sim --config custom --json --prefetch none --victim-lines 4 < events.trace
+```
+
+This optional fully associative L1 data buffer holds 1–16 displaced lines.
+The default is off. A hit swaps the resident line back, preserving dirty
+state. It counts as an L1 miss and uses the L2 timing class without an L2
+request. Inspect `victimCache.hits` and `victimCache.misses` separately.
+Use a single-thread trace without segment caching or hardware overrides.
+No vendor profile assumes a physical buffer size.

@@ -87,6 +87,8 @@ public:
   [[nodiscard]] bool is_tracking_3c_misses() const { return track_3c_misses_; }
 
   AccessInfo access(uint64_t address, bool is_write);
+  // Exclusive lower levels promote on hit and never allocate on demand misses.
+  std::optional<bool> take(uint64_t address, bool demand);
   AccessInfo install(uint64_t address, bool is_dirty = false);
   AccessInfo install_with_state(uint64_t address, CoherenceState state);
   bool is_present(uint64_t address) const;

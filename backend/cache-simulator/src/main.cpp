@@ -591,6 +591,7 @@ static int run_simulator(int argc, char *argv[]) {
     return 2;
   }
   bool multicore = threads.size() > 1;
+  if (multicore && opts.victim_lines) throw std::invalid_argument("Victim cache requires a single-thread trace");
   if (multicore && !opts.lab.empty()) {
     std::cerr << "Hardware Lab sensitivity does not support multithreaded traces yet; no overrides were silently ignored.\n";
     return 2;
@@ -884,6 +885,11 @@ static int run_simulator(int argc, char *argv[]) {
       const auto& cache_sys = processor.get_cache_system();
       JsonOutput::write_cache_state(std::cout, cache_sys.get_l1d(), 0, true, false);  // false = single-core mode
       std::cout << "]}";
+      if (opts.victim_lines)
+        std::cout << ",\"victimCache\":{\"lines\":" << opts.victim_lines
+                  << ",\"hits\":" << cache_sys.get_victim_hits()
+                  << ",\"misses\":" << cache_sys.get_victim_misses()
+                  << ",\"timingClass\":\"L2\"}";
 
       std::cout << "\n}\n";
     } else {

@@ -292,4 +292,5 @@ struct CacheHierarchyConfig {
   int assumed_mlp = 1; // Scenario assumption, not inferred independence.
   int bandwidth_bytes_per_cycle = 16; // Hypothetical service capacity, not measured GB/s.
   std::map<std::string, std::string> lab_overrides;
+  size_t victim_lines = 0;
 };
