@@ -24,7 +24,7 @@ interface LevelStats {
 interface HotLine {
   file: string;
   line: number;
-  accesses?: number;
+  hits: number;
   misses: number;
   missRate: number;
 }
@@ -85,6 +85,7 @@ export function lineHints(result: CacheResult, language: string, lineCount: numb
       (path === name || path === '/workspace/input.' + ext || /\/cache-explorer-[^/]+\/[^/]+$/.test(path)) &&
       Number.isInteger(row.line) && row.line > 0 && row.line <= lineCount &&
       Number.isFinite(row.missRate) && row.missRate >= 0 && row.missRate <= 1 &&
+      Number.isSafeInteger(row.hits) && row.hits >= 0 && row.hits + row.misses > 0 &&
       Number.isSafeInteger(row.misses) && row.misses >= 0;
   }).map(row => ({
     index: row.line - 1,

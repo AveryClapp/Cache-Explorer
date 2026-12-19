@@ -159,7 +159,7 @@ runs:
 
         # Calculate L1 hit rate
         if [ "$L1_HITS" -gt 0 ] || [ "$L1_MISSES" -gt 0 ]; then
-          L1_HIT_RATE=$(echo "scale=4; $L1_HITS / ($L1_HITS + $L1_MISSES)" | bc)
+          L1_HIT_RATE=$(echo "scale=12; $L1_HITS / ($L1_HITS + $L1_MISSES)" | bc)
         else
           L1_HIT_RATE="0"
         fi
@@ -188,7 +188,7 @@ runs:
             exit 1
           fi
           THRESHOLD="$INPUT_THRESHOLD"
-          if (( $(echo "$L1_HIT_RATE < $THRESHOLD" | bc -l) )); then
+          if (( $(echo "$L1_HITS < $THRESHOLD * ($L1_HITS + $L1_MISSES)" | bc -l) )); then
             echo ""
             echo "::error::L1 hit rate ($L1_HIT_RATE) is below threshold ($THRESHOLD)"
             gate=fail
@@ -201,11 +201,13 @@ runs:
             echo "::error::Regression checks require a baseline file from a complete run."
             exit 1
           fi
-          BASELINE_L1=$(jq -er '(.levels.l1d // .levels.l1) | (.hits / (.hits + .misses) * 10000 | floor) / 10000' "$INPUT_BASELINE_FILE")
+          read -r H N < <(jq -r '(.levels.l1d // .levels.l1) | [.hits, (.hits + .misses)] | @tsv' "$INPUT_BASELINE_FILE")
+          BASELINE_L1=$(echo "scale=12; $H / $N" | bc)
+          TOTAL=$((L1_HITS + L1_MISSES))
           comparison=$(awk -v old="$BASELINE_L1" -v new="$L1_HIT_RATE" 'BEGIN {printf "L1 hit rate %.2f%% → %.2f%% (%+.2f percentage points)", old*100,new*100,(new-old)*100}')
           echo "$comparison" >> "$GITHUB_STEP_SUMMARY"
           echo "comparison=$comparison" >> "$GITHUB_OUTPUT"
-          if [[ "$INPUT_FAIL_ON_REGRESSION" == true ]] && (( $(echo "$L1_HIT_RATE < $BASELINE_L1 - 0.01" | bc -l) )); then
+          if [[ "$INPUT_FAIL_ON_REGRESSION" == true ]] && (( $(echo "100 * ($H * $TOTAL - $L1_HITS * $N) > $N * $TOTAL" | bc -l) )); then
             echo "::error::$comparison"
             gate=fail
           fi
@@ -258,9 +260,10 @@ runs:
         # Get hot lines
         HOT_LINES=$(jq -r '.hotLines[:5] | map("| \(.line) | \(.misses) | \((.missRate * 100) | floor)% |") | join("\n")' "$RESULT_FILE")
 
+        REPORT_ID=$(printf '%s\0%s' "$INPUT_SOURCE" "$INPUT_CONFIG" | sha256sum | cut -d' ' -f1)
         # Build comment body
         COMMENT_BODY=$(cat << EOF
-        <!-- hardware-explorer-analysis -->
+        <!-- hardware-explorer-analysis-$REPORT_ID -->
         ## Hardware Explorer CPU Analysis — Preview
 
         **Status:** ${STATUS} ${STATUS_TEXT}
@@ -298,7 +301,7 @@ runs:
         EXISTING_COMMENT_ID=$(gh api \
           -H "Accept: application/vnd.github+json" \
           "/repos/${REPO}/issues/${PR_NUMBER}/comments" \
-          --jq '.[] | select(.user.login == "github-actions[bot]") | select(.body | contains("hardware-explorer-analysis") or contains("Cache Explorer Analysis")) | .id' \
+          --jq '.[] | select(.user.login == "github-actions[bot]") | select(.body | contains("hardware-explorer-analysis-'"$REPORT_ID"'")) | .id' \
           | head -1)
 
         if [ -n "$EXISTING_COMMENT_ID" ]; then
