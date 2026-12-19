@@ -283,3 +283,24 @@ same-workload directional comparisons. See [VALIDATION.md](VALIDATION.md) and
 - [Cache Optimization Patterns](OPTIMIZATION_PATTERNS.md) - Specific techniques
 - [Quick Start Guide](QUICK_START.md) - Getting started
 - [Hardware Validation](VALIDATION.md) - Accuracy methodology
+
+### Reading trace order
+
+Under **Memory behavior → Access timeline**, each column covers a consecutive
+range of demand data accesses. Windows merge in pairs up to 32 columns.
+The upper bars count L1 misses as a fraction of all demand accesses in each
+interval. The heatmap tracks the first 16 distinct cache lines, including
+stack traffic. Brightness uses the square root of the touch count relative
+to the hottest cell. Select a column to read the counts. The axis represents
+trace order, not wall time. SVG exports contain line addresses.
+
+Per-source transitions compare successive cache-line bases for that source.
+Forward and reverse move exactly one line. Repeated stride requires two
+matching non-unit strides. Other changes do not establish random access.
+
+**Topology & coherence** ranks retained lines by stores that invalidated at
+least one other core. Dividing that count by accesses gives the displayed
+share. The per-core counts describe the retained tracking window. Inspect
+offsets before inferring false sharing. Small local runs can also inspect the
+final L1 grid by core under **Cache and timing**. Grids larger than 4,096
+entries, bulk comparisons and sandbox responses omit that snapshot.

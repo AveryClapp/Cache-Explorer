@@ -109,7 +109,7 @@ export function CacheGrid({
       {cacheState.length > 1 && (
         <div className="core-selector">
           <label>Core:</label>
-          <select
+          <select aria-label="L1 data cache core"
             value={selectedCore}
             onChange={(e) => onCoreChange?.(parseInt(e.target.value))}
           >

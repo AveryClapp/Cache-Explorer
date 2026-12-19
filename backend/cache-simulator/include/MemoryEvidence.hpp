@@ -2,6 +2,7 @@
 #include "CacheSystem.hpp"
 #include "TraceEvent.hpp"
 #include <algorithm>
+#include <array>
 #include "SourceRows.hpp"
 #include <tuple>
 #include <unordered_map>
@@ -24,6 +25,9 @@ struct LineEvidence {
     uint64_t accesses = 0, misses = 0, dram_fills = 0, tlb_misses = 0;
     uint64_t compulsory = 0, capacity = 0, conflict = 0, unclassified = 0;
     uint64_t previous_address = 0;
+    // Adjacent equal lines, sequential, reverse, repeated stride, other.
+    std::array<uint64_t, 5> transitions{};
+    int64_t last_stride = 0;
     AccessEvidence sample;
 };
 
@@ -38,12 +42,41 @@ class MemoryEvidence {
     std::unordered_map<uint64_t, Previous> sets_;
     std::unordered_map<uint64_t, uint64_t> seen_;
 public:
+    // The first 16 distinct line bases remain fixed as windows merge in pairs.
+    struct Window {
+        uint64_t count = 0, misses = 0, fills = 0;
+        std::array<uint64_t, 16> touches{};
+        void merge(const Window &other) {
+            count += other.count; misses += other.misses; fills += other.fills;
+            for (size_t i = 0; i < touches.size(); ++i) touches[i] += other.touches[i];
+        }
+    };
+    std::array<Window, 32> windows{};
+    std::vector<uint64_t> addresses;
+    uint64_t width = 16;
     uint64_t accesses = 0, dram_fills = 0, omitted_accesses = 0;
     explicit MemoryEvidence(const CacheHierarchyConfig& config) : config_(config) {}
     const CacheHierarchyConfig& config() const { return config_; }
-    void reset() { lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = omitted_accesses = 0; }
+    void reset() { windows = {}; width = 16; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = omitted_accesses = 0; }
     void record(const TraceEvent& event, uint64_t address, const SystemAccessResult& result,
                 const CacheStats& before, const CacheStats& after, bool prefetched) {
+        if (accesses == windows.size() * width) {
+            for (size_t i = 0; i < windows.size() / 2; ++i) {
+                windows[i] = windows[2*i];
+                windows[i].merge(windows[2*i + 1]);
+            }
+            std::fill(windows.begin() + windows.size()/2, windows.end(), Window{});
+            width *= 2;
+        }
+        auto &window = windows[accesses / width];
+        ++window.count;
+        window.misses += !result.l1_hit;
+        window.fills += result.memory_access;
+        auto index = size_t(std::find(addresses.begin(), addresses.end(), address) - addresses.begin());
+        if (index < window.touches.size()) {
+            if (index == addresses.size()) addresses.push_back(address);
+            ++window.touches[index];
+        }
         ++accesses;
         if (result.memory_access) ++dram_fills;
         const auto set = config_.l1_data.get_index(address);
@@ -85,6 +118,18 @@ public:
                     const auto distance = address > prev ? address - prev : prev - address;
                     if (distance <= INT64_MAX) sample.stride_bytes = address >= prev ? int64_t(distance) : -int64_t(distance);
                 }
+            }
+            if (line.accesses) {
+                // Normalized line bases lie within the supported trace address range.
+                const auto previous = line.previous_address;
+                const auto distance = address > previous ? address - previous : previous - address;
+                const int64_t stride = distance > INT64_MAX ? 0 :
+                    (address >= previous ? int64_t(distance) : -int64_t(distance));
+                const int64_t size = config_.l1_data.line_size;
+                const auto kind = distance > INT64_MAX ? 4 : stride == 0 ? 0 :
+                    stride == size ? 1 : stride == -size ? 2 : stride == line.last_stride ? 3 : 4;
+                ++line.transitions[kind];
+                line.last_stride = stride;
             }
             line.previous_address = address;
             ++line.accesses;

@@ -1,6 +1,7 @@
 #include "include/MultiCoreCacheSystem.hpp"
 #include <iostream>
 #include <utility>
+#include <algorithm>
 
 MultiCoreCacheSystem::MultiCoreCacheSystem(int cores, const CacheConfig &l1_cfg,
                                            const CacheConfig &l2_cfg,
@@ -122,7 +123,7 @@ void MultiCoreCacheSystem::LineHistory::record(
   samples.push_back({thread, offset, write, 1, line, std::string(file)});
 }
 
-void MultiCoreCacheSystem::track_access_for_false_sharing(
+MultiCoreCacheSystem::LineHistory *MultiCoreCacheSystem::track_access_for_false_sharing(
     uint64_t addr, uint32_t thread_id, bool is_write, std::string_view file,
     uint32_t line) {
   uint64_t line_addr = get_line_address(addr);
@@ -136,7 +137,7 @@ void MultiCoreCacheSystem::track_access_for_false_sharing(
       false_sharing_limited = true;
       while (!history_order.empty() && false_sharing_lines.count(history_order.front()))
         history_order.pop_front();
-      if (history_order.empty()) return;
+      if (history_order.empty()) return nullptr;
       line_accesses.erase(history_order.front());
       history_order.pop_front();
     }
@@ -151,6 +152,31 @@ void MultiCoreCacheSystem::track_access_for_false_sharing(
       false_sharing_count++;
     }
   }
+  return &history;
+}
+
+std::vector<MultiCoreCacheSystem::Contention> MultiCoreCacheSystem::contention() const {
+  std::vector<Contention> rows;
+  for (const auto &[address, h] : line_accesses) {
+    if (!h.invalidating_writes) continue;
+    rows.push_back({address, h.invalidating_writes, h.total_accesses, {}});
+  }
+  const auto limit = std::min<size_t>(12, rows.size());
+  std::partial_sort(rows.begin(), rows.begin() + limit, rows.end(), [](const auto &a, const auto &b) {
+    return a.writes == b.writes ? a.address < b.address : a.writes > b.writes;
+  });
+  rows.resize(limit);
+  for (auto &row : rows) {
+    row.by_core.resize(num_cores);
+    const auto &h = line_accesses.at(row.address);
+    auto count = [&](uint32_t thread, uint64_t n) {
+      auto it = thread_to_core.find(thread);
+      row.by_core[it == thread_to_core.end() ? thread % num_cores : it->second] += n;
+    };
+    for (const auto &a : h.samples) count(a.thread_id, a.repeats);
+    if (h.overflow) for (const auto &[tid, item] : *h.overflow) count(tid, item.repeats);
+  }
+  return rows;
 }
 
 MultiCoreAccessResult MultiCoreCacheSystem::read(uint64_t address,
@@ -170,13 +196,16 @@ MultiCoreAccessResult MultiCoreCacheSystem::write(uint64_t address,
 MultiCoreAccessResult MultiCoreCacheSystem::access(
     uint64_t address, uint32_t thread, bool write, std::string_view file, uint32_t line) {
   const int core = get_core_for_thread(thread);
-  track_access_for_false_sharing(address, thread, write, file, line);
+  auto *history = track_access_for_false_sharing(address, thread, write, file, line);
   dtlbs[core]->access(address);
 
   const auto addr = get_line_address(address);
   auto &l1 = *l1_caches[core];
   // Writes invalidate peer copies even on a local hit. Reads snoop only on misses.
-  if (write && coherence.request_exclusive(core, addr).found) ++coherence_invalidations;
+  if (write && coherence.request_exclusive(core, addr).found) {
+    ++coherence_invalidations;
+    if (history) ++history->invalidating_writes;
+  }
   if (l1.access(addr, write).result == AccessResult::Hit) {
     if (write) l1.set_coherence_state(addr, CoherenceState::Modified);
     else if (prefetched_addresses_per_core[core].erase(addr))

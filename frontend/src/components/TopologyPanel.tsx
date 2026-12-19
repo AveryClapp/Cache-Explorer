@@ -8,6 +8,16 @@ export function TopologyPanel({ topology }: { topology?: TopologyEvidence }) {
       {!topology.available ? <p>{topology.reason}</p> : <>
         <p>{topology.activeCores} modeled core(s). L1: {topology.l1Scope}; L2: {topology.l2Scope}; L3: {topology.l3Scope}.</p>
         <p>Thread assignment: {topology.threadMapping}.</p>
+        {!!topology.contention?.length && <details>
+          <summary>Contended lines · ranked by invalidating writes</summary>
+          <p>Up to 12 retained lines. A store that invalidates several peer copies counts once. This can include true sharing.</p>
+          {topology.contention.map(row => <details key={row.address}>
+            <summary><code>{row.address}</code> · {row.invalidatingWrites} / {row.accesses} accesses
+              <meter aria-label="Invalidating write share" min={0} max={row.accesses} value={row.invalidatingWrites} />
+            </summary>
+            <p>{row.byCore.map((n, i) => n ? `Core ${i} · ${n}` : null).filter(Boolean).join(' / ')}</p>
+          </details>)}
+        </details>}
         <details><summary>Coherence timeline · {topology.observedEvents || 0} observed cross-core events</summary>
           {topology.events?.length ? <ol className="coherence-timeline">{topology.events.map(event => <li key={event.sequence}>
             #{event.sequence} · Core {event.sourceCore} → core {event.targetCore} · {event.type} · <code>{event.address}</code>

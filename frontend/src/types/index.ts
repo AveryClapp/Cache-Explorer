@@ -314,6 +314,7 @@ export interface MemorySystemEvidence {
   saturationWarning?: boolean; classification?: string; caveats?: string[]
 }
 export interface CacheEvidenceLine {
+  transitions?: number[]
   file: string; line: number; accesses: number; misses: number; dramFills: number; tlbMisses: number
   compulsory: number; capacity: number; conflict: number; unclassified: number
   sample: { address: string; set: number; tag: string; hitLevel: number; missClass: string; prefetched: boolean
@@ -321,10 +322,13 @@ export interface CacheEvidenceLine {
     competitor: { address: string; file: string; line: number } | null }
 }
 export interface CacheEvidence {
+  windows?: { accesses: number; misses: number; fills: number; touches: number[] }[]
+  addresses?: string[]
   available: boolean; reason?: string; model?: string; lineSize?: number
   omittedSourceAccesses?: number; coverage?: string; caveats?: string[]; lines?: CacheEvidenceLine[]
 }
 export interface TopologyEvidence {
+  contention?: { address: string; invalidatingWrites: number; accesses: number; byCore: number[] }[]
   available: boolean; reason?: string; activeCores?: number; l1Scope?: string; l2Scope?: string; l3Scope?: string
   threadMapping?: string; caveats?: string[]; observedEvents?: number; omittedEvents?: number
   events?: { sequence: number; type: string; address: string; sourceCore: number; targetCore: number }[]

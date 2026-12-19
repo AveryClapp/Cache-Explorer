@@ -374,6 +374,18 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out.precision(saved_precision);
     out << ",\"cacheEvidence\":{\"available\":true,\"model\":\"modeled-with-heuristics\",\"lineSize\":" << cfg.l1_data.line_size
         << ",\"omittedSourceAccesses\":" << evidence.omitted_accesses
+        << ",\"addresses\":[";
+    for (size_t i = 0; i < evidence.addresses.size(); ++i)
+        out << (i ? "," : "") << '"' << hex_address(evidence.addresses[i]) << '"';
+    out << "],\"windows\":[";
+    for (const auto &w : evidence.windows) {
+        if (!w.count) break;
+        if (&w != evidence.windows.data()) out << ',';
+        out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
+        for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
+        out << "]}";
+    }
+    out << "]"
         << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
         << "\"caveats\":[\"Capacity/conflict classes are the existing simulator heuristic, not counterfactual proof.\","
         << "\"Reuse gap counts intervening demand accesses, not unique-line stack distance; history is bounded.\","
@@ -386,6 +398,8 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         const auto& sample = row.sample;
         out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"accesses\":" << row.accesses
             << ",\"misses\":" << row.misses << ",\"dramFills\":" << row.dram_fills << ",\"tlbMisses\":" << row.tlb_misses
+            << ",\"transitions\":[" << row.transitions[0] << ',' << row.transitions[1] << ',' << row.transitions[2]
+            << ',' << row.transitions[3] << ',' << row.transitions[4] << ']'
             << ",\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
             << ",\"unclassified\":" << row.unclassified << ",\"sample\":{\"address\":\"" << hex_address(sample.address)
             << "\",\"set\":" << sample.set << ",\"tag\":\"" << hex_address(sample.tag) << "\",\"hitLevel\":" << sample.hit_level
@@ -437,6 +451,16 @@ void JsonOutput::write_topology(std::ostream& out, const MultiCoreCacheSystem* c
         const char* type = event.type == CoherenceEvent::Invalidate ? "invalidate-for-write" : event.type == CoherenceEvent::Writeback ? "modified-data-forward" : "read-shared";
         out << "{\"sequence\":" << event.sequence << ",\"type\":\"" << type << "\",\"address\":\"" << hex_address(event.address)
             << "\",\"sourceCore\":" << event.source_core << ",\"targetCore\":" << event.target_core << '}';
+    }
+    out << "],\"contention\":[";
+    first = true;
+    if (cache) for (const auto &r : cache->contention()) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"address\":\"" << hex_address(r.address) << "\",\"invalidatingWrites\":" << r.writes
+            << ",\"accesses\":" << r.accesses << ",\"byCore\":[";
+        for (size_t i = 0; i < r.by_core.size(); ++i) out << (i ? "," : "") << r.by_core[i];
+        out << "]}";
     }
     out << "]}";
 }
