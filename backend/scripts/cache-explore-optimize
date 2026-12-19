@@ -92,17 +92,28 @@ def verify(files, config):
                 raise ValueError("program output exceeds 1 MiB")
             capture.seek(0)
             outputs.append(capture.read())
-        raw = subprocess.check_output([CLI, path, "--json", "--config", config, "-O0"], timeout=60)
+        raw = subprocess.check_output([CLI, path, "--json", "--config", config, "-O0", "--sample", "1"],
+                                      env=dict(os.environ, HARDWARE_EXPLORER_CC=CLANG, HARDWARE_EXPLORER_SAMPLE_RATE="1"),
+                                      timeout=60)
         result = json.loads(raw)
         trace = result["traceCompleteness"]
-        if (not trace["endMarker"] or trace["limitReached"] or trace.get("countMismatch")
+        provenance = result.get("provenance", {})
+        fidelity = provenance.get("fidelity", {})
+        compiler = provenance.get("toolchain", {}).get("compiler", {})
+        if (fidelity.get("trace") != "full" or fidelity.get("sampleRate") != 1 or fidelity.get("cacheSegments")
+                or compiler.get("optLevel") != "-O0" or not compiler.get("path")
+                or not Path(compiler["path"]).samefile(CLANG)
+                or result["events"] != trace["eventsEmitted"] or result["events"] != trace["eventsObserved"]
+                or not trace["endMarker"] or trace["limitReached"] or trace.get("countMismatch")
                 or not result["events"] or not result.get("summary", {}).get("estimatedCycles")):
             raise ValueError("neither comparison nor ranking is valid without complete execution estimates")
         reports.append({"l1DataMisses": result["levels"]["l1d"]["misses"],
                         "estimatedCycles": result["summary"]["estimatedCycles"]})
     if not outputs[0] or outputs[0] != outputs[1]:
         raise ValueError("expected identical, nonempty program output")
-    print(json.dumps({"stdoutMatched": True, "original": reports[0], "candidate": reports[1]}))
+    print(json.dumps({"stdoutMatched": True, "compiler": compiler["version"], "sampleRate": 1,
+                      "original": reports[0], "candidate": reports[1],
+                      "change": {key: reports[1][key] - value for key, value in reports[0].items()}}))
 
 
 def main():

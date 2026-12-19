@@ -18,3 +18,7 @@ command reports L1 misses and estimated cycles only for complete traces.
 A matching checksum is evidence for one test input, never a proof of
 equivalence. Review the diff, run your full correctness suite, and measure
 the release build on the target machine before adopting the change.
+
+The launcher selects one upstream Clang for syntax analysis, reference builds
+and instrumentation. Verification forces unsampled capture and checks compiler
+identity and both trace counts. Changes are candidate minus original.

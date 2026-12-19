@@ -165,6 +165,12 @@ COMPILER_PATH=""
 # Compiler wrappers and comparisons dispatch before single-file parsing.
 case "$1" in
   doctor) select_toolchain || unset CACHE_EXPLORER_CC ;;
+  optimize)
+    if [[ "$2" != --help && "$2" != -h ]]; then
+      select_toolchain
+      export HARDWARE_EXPLORER_CC="$CACHE_EXPLORER_CC"
+    fi
+    ;;
   compare|experiment|cc|c++|make|cmake)
     if [[ "$1" == compare || "$1" == experiment ]]; then
       previous=""
