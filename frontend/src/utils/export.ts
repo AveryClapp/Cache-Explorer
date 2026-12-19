@@ -1,4 +1,4 @@
-import { coverageIssue } from './resultQuality'
+import { coverageIssue, executionMetrics } from './resultQuality'
 import type { CacheResult, HardwareExperimentResult, HardwareProfile } from '../types'
 
 interface BatchExportResult {
@@ -149,6 +149,11 @@ export function exportBatchResultsAsJSON(results: BatchExportResult[]) {
   })
 }
 
+function executionColumns(result?: CacheResult) {
+  const { ipc, mispredicts } = executionMetrics(result)
+  return [ipc, mispredicts]
+}
+
 export function exportBatchResultsAsCSV(results: BatchExportResult[]) {
   const rows = [
     csvRow([
@@ -165,6 +170,8 @@ export function exportBatchResultsAsCSV(results: BatchExportResult[]) {
       'Events',
       'Model Confidence',
       'Trace',
+      'IPC',
+      'Branch mispredictions',
     ]),
   ]
 
@@ -183,6 +190,7 @@ export function exportBatchResultsAsCSV(results: BatchExportResult[]) {
       result.events,
       result.profile?.modelConfidence,
       coverageIssue(result) ?? result.provenance?.fidelity.trace,
+      ...executionColumns(result),
     ]))
   }
 
@@ -215,10 +223,13 @@ export function exportExperimentAsCSV(result: HardwareExperimentResult) {
       'Events',
       'Confidence',
       'Trace',
+      'IPC',
+      'Branch mispredictions',
     ]),
   ]
 
   for (const row of result.summary) {
+    const run = result.variants[row.variant]?.configs[row.config]
     rows.push(csvRow([
       row.variant,
       row.variantSpec,
@@ -235,7 +246,8 @@ export function exportExperimentAsCSV(result: HardwareExperimentResult) {
       row.topSource ? `${row.topSource.file}:${row.topSource.line}` : '',
       row.events,
       row.confidence,
-      coverageIssue(result.variants[row.variant]?.configs[row.config]) ?? result.variants[row.variant]?.configs[row.config]?.provenance?.fidelity.trace,
+      coverageIssue(run) ?? run?.provenance?.fidelity.trace,
+      ...executionColumns(run),
     ]))
   }
 

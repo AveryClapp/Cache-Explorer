@@ -1,39 +1,15 @@
-/* ══════════════════════════════════════════════════════════════════════════
-   ANIMATIONS - Entrance
-   ══════════════════════════════════════════════════════════════════════════ */
-@keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
+/* Make new data visible together, without moving the rows under the pointer. */
+@media (prefers-reduced-motion: no-preference) {
+  .result-detail-sections, .sidebar, .settings-toolbar-advanced {
+    animation: reveal 120ms var(--ease-out);
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+
+  .hotspot-track span {
+    transition: width 140ms var(--ease-out);
   }
 }
 
-@keyframes fadeIn {
+@keyframes reveal {
   from { opacity: 0; }
   to { opacity: 1; }
-}
-
-.metric-card {
-  animation: none;
-}
-
-.metric-card:nth-child(1) { animation-delay: 0.05s; }
-.metric-card:nth-child(2) { animation-delay: 0.1s; }
-.metric-card:nth-child(3) { animation-delay: 0.15s; }
-
-.cache-level {
-  animation: fadeInUp 0.4s var(--ease-out) backwards;
-}
-
-.cache-level:nth-child(1) { animation-delay: 0.1s; }
-.cache-level:nth-child(2) { animation-delay: 0.15s; }
-.cache-level:nth-child(3) { animation-delay: 0.2s; }
-.cache-level:nth-child(4) { animation-delay: 0.25s; }
-
-.panel {
-  animation: fadeIn 0.3s var(--ease-out) backwards;
 }

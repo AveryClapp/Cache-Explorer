@@ -149,7 +149,7 @@ COPY examples/ ./examples/
 # or if the workload catalog cannot be loaded from the production filesystem.
 RUN chmod +x ./backend/scripts/* \
     && test -s ./backend/server/server.js \
-    && test -s ./examples/conv2d_kernel.c \
+    && test -s ./examples/image_blur.c \
     && node ./backend/scripts/cache-explore-workloads --ids >/dev/null
 
 # Copy production Node.js dependencies built with the required native toolchain.

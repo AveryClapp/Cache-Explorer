@@ -91,11 +91,10 @@ export function parseCompileErrors(stderr, tempFile) {
     const line = lines[i];
 
     // Match clang error/warning format: file:line:col: error: message
-    const errorMatch = line.match(/^[^:]+:(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/);
+    const errorMatch = line.match(/^((?:[A-Za-z]:)?[^:]+):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/);
 
     if (errorMatch) {
-      const severity = errorMatch[3];
-      const message = errorMatch[4];
+      const [, file, lineNumber, column, severity, message] = errorMatch;
 
       if (severity === 'note' && currentError) {
         if (!currentError.notes) currentError.notes = [];
@@ -110,8 +109,9 @@ export function parseCompileErrors(stderr, tempFile) {
         }
 
         currentError = {
-          line: parseInt(errorMatch[1]),
-          column: parseInt(errorMatch[2]),
+          file: file.split(/[/\\]/).pop(),
+          line: Number(lineNumber),
+          column: Number(column),
           severity,
           message,
           suggestion

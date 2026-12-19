@@ -1,3 +1,5 @@
+import type { CacheResult } from '../types'
+import { executionMetrics } from '../utils/resultQuality'
 import { HARDWARE_OPTIONS, hardwareLabel } from '../constants'
 
 interface Props {
@@ -27,5 +29,24 @@ export function ComparisonProfiles({ selected, onToggle, running }: Props) {
         })}
       </fieldset>
     </details>
+  )
+}
+
+export function ExecutionHeaders() {
+  return (
+    <>
+      <th className="numeric" title="Modeled instructions per cycle">IPC</th>
+      <th className="numeric">Branch mispredicts</th>
+    </>
+  )
+}
+
+export function ExecutionCells({ result }: { result?: CacheResult }) {
+  const { ipc, mispredicts } = executionMetrics(result)
+  return (
+    <>
+      <td data-label="IPC">{ipc?.toFixed(2) ?? '—'}</td>
+      <td data-label="Branch mispredicts">{mispredicts?.toLocaleString() ?? '—'}</td>
+    </>
   )
 }

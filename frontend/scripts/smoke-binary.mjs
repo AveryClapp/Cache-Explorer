@@ -44,7 +44,7 @@ try {
     assert((await page.getByRole('alert').textContent()).includes('previous profile is still open'))
     assert.equal(uploads.length, 0, `Unexpected upload: ${uploads}`)
     assert.deepEqual(errors, [])
-    await page.getByRole('link', { name: 'Compare', exact: true }).click()
+    await page.getByRole('link', { name: 'Analyze', exact: true }).click()
     await page.locator('.header-more > summary').click()
     await page.getByRole('link', { name: 'Binary profiles', exact: true }).click()
     await page.getByText('Event limit reached', { exact: true }).waitFor()

@@ -1,19 +1,62 @@
 /* ─── Hot Lines / Hotspots ─── */
 
-/* One row per line: location, source, count. The editor gutter carries the detail. */
-.hotspots {
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-1) 0;
+.hotlines-panel {
+  container-type: inline-size;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  margin-bottom: var(--space-4);
 }
 
+.hotline-caption {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  margin-block: var(--space-1) var(--space-2);
+}
+
+.hotlines-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.hotlines-heading > span {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.hotlines-heading h3 {
+  color: var(--text-bright);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+/* The bar and editor gutter encode the same share across reported lines. */
+.hotspot-track {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--surface);
+}
+
+.hotspot-track span {
+  display: block;
+  height: 100%;
+  background: var(--accent-dim);
+}
+
+.hotspot-track .bad { background: var(--signal-critical); }
+.hotspot-track .warn { background: var(--signal-warning); }
+
 .hotspot {
+  position: relative;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: fit-content(30%) minmax(0, 1fr) fit-content(47%);
   align-items: baseline;
-  gap: var(--space-3);
+  gap: var(--space-2);
   width: 100%;
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-3) 0;
   background: none;
   border: 0;
   border-inline-start: 2px solid transparent;
@@ -23,8 +66,31 @@
   cursor: pointer;
 }
 
-.hotspot + .hotspot {
-  border-block-start: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+@supports (grid-template-columns: subgrid) {
+  .hotspots {
+    display: grid;
+    grid-template-columns: fit-content(30%) minmax(0, 1fr) fit-content(47%);
+    column-gap: var(--space-2);
+  }
+
+  .hotspot {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+}
+
+/* Keep the source readable when there is little room between the two counts. */
+@container (max-width: 445px) {
+  .hotspot {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+    padding-block: var(--space-2);
+  }
+
+  .hotspot-code {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
 }
 
 .hotspot:hover:not(:disabled) {
@@ -41,8 +107,10 @@
 }
 
 .hotspot-location {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-code);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--signal-info);
   white-space: nowrap;
 }
@@ -50,18 +118,30 @@
 .hotspot-code {
   overflow: hidden;
   font-family: var(--font-code);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .hotspot-stats {
-  color: var(--text-primary);
-  font-size: var(--text-xs);
+  color: var(--text-bright);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
+
+.hotspot-share {
+  display: inline-block;
+  min-width: 4.8em;
+  padding-left: var(--space-2);
+  color: var(--text-secondary);
+}
+
+.dominant .hotspot-share { color: var(--signal-critical); font-weight: 600; }
+.dominant .hotspot-code { color: var(--text-bright); }
+.dominant .hotspot-track { height: 3px; }
 
 .hotspot-new {
   border-inline-start-color: var(--signal-warning);
@@ -139,33 +219,27 @@
   opacity: 0.7;
 }
 
-/* ─── Toggle Buttons ─── */
-
-/* Hot lines: metric selector and file filter */
-.hotlines-panel .panel-header {
-  justify-content: flex-start;
-  gap: var(--space-2);
-}
-
 .hotline-metric {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   margin-inline-start: auto;
   color: var(--text-muted);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
 }
 
 .hotline-metric select,
 .file-filter select {
-  padding: 2px var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  min-height: 30px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text-primary);
   font: inherit;
-  font-size: var(--text-xs);
 }
+
+.file-filter select { min-width: 0; }
 
 .file-filter {
   display: flex;

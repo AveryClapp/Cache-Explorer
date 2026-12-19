@@ -6,7 +6,12 @@ const source = await readFile(new URL('../src/utils/resultQuality.ts', import.me
 const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 }).outputText
-const { assessExperiment, canCompare } = await import('data:text/javascript,' + encodeURIComponent(js))
+const { assessExperiment, canCompare, executionMetrics } = await import('data:text/javascript,' + encodeURIComponent(js))
+
+const engine = { available: true, pipeline: { ipc: 1.25 }, branchPrediction: { mispredictions: 0 } }
+assert.deepEqual(executionMetrics({ subsystems: { execution: engine } }), { ipc: 1.25, mispredicts: 0 })
+assert.equal(executionMetrics({ execution: engine }).ipc, 1.25)
+assert.equal(executionMetrics({ execution: { ...engine, available: false } }).mispredicts, undefined)
 
 const configs = ['intel', 'amd']
 const baseline = { events: 25, traceCompleteness: { endMarker: true } }

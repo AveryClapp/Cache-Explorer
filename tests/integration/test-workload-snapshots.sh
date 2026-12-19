@@ -45,15 +45,15 @@ else
   exit 1
 fi
 
-echo -n "Test: conv2d-intel14 relationship checks remain covered... "
+echo -n "Test: image blur includes source, manifest and simulator hashes... "
 if echo "$OUTPUT" | jq -e '
-  any(.workloads[]; .id == "conv2d-intel14"
+  any(.workloads[]; .id == "image-blur-stencil-intel"
     and .identity.manifestSha256
-    and .identity.sourceFiles["examples/conv2d_kernel.c"].sha256
+    and .identity.sourceFiles["examples/image_blur.c"].sha256
     and (.checks | length) >= 2
     and all(.checks[]; .passed == true)
-    and .variants.direct.provenance.toolchain.simulator.sha256
-    and .variants.tiled.provenance.toolchain.simulator.sha256)
+    and .variants.row.provenance.toolchain.simulator.sha256
+    and .variants.column.provenance.toolchain.simulator.sha256)
 ' > /dev/null; then
   echo "PASS"
 else

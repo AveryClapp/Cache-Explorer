@@ -1,5 +1,13 @@
 import type { CacheResult, HardwareExperimentResult, ExperimentSummaryRow } from '../types'
 
+export function executionMetrics(result?: CacheResult) {
+  const engine = result?.subsystems?.execution ?? result?.execution
+  return {
+    ipc: engine?.available ? engine.pipeline?.ipc : undefined,
+    mispredicts: engine?.available ? engine.branchPrediction?.mispredictions : undefined,
+  }
+}
+
 export function coverageIssue(result?: CacheResult | null) {
   if (!result || 'error' in result) return 'Failed'
   const trace = result.traceCompleteness
@@ -37,4 +45,21 @@ export function assessExperiment(result: HardwareExperimentResult, configs: stri
   const overall = complete && ranked.length > 1 && ranked[0][1] !== ranked[1][1]
     ? { variant: ranked[0][0], cycles: ranked[0][1] } : null
   return { winners, overall, comparable, complete }
+}
+
+// The same "estimated cycles" number the bottleneck card shows, so the two
+// panels never disagree.
+export function estimatedCycles(result: CacheResult): number | null {
+  return result.summary?.estimatedCycles
+    ?? (result.subsystems?.execution ?? result.execution)?.pipeline?.cycles
+    ?? null
+}
+
+export function l1Misses(result: CacheResult) {
+  return (result.levels.l1d || result.levels.l1)?.misses ?? 0
+}
+
+export function memoryMisses(result: CacheResult) {
+  const l3 = result.levels.l3
+  return (result.cacheConfig?.l3?.sizeKB ?? 0) > 0 && l3 ? l3.misses : result.levels.l2.misses
 }

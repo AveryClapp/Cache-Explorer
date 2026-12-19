@@ -1,0 +1,64 @@
+.cache-stack {
+  background-color: var(--void);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--border-strong) 46%, transparent) .8px, transparent .9px);
+  background-size: 16px 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  container-type: inline-size;
+}
+
+.stack-body {
+  position: relative;
+  max-width: 454px;
+  margin: var(--space-4) auto;
+}
+
+.stack-art { display: block; width: 100%; }
+.stack-art > g { opacity: .78; cursor: pointer; transition: opacity var(--duration-fast); }
+.stack-art > :is(g:hover, .selected) { opacity: 1; }
+.stack-art .selected use { filter: drop-shadow(0 2px 9px color-mix(in srgb, currentColor 22%, transparent)); }
+
+.stack-label {
+  position: absolute;
+  left: 65%;
+  transform: translateY(-50%);
+  display: grid;
+  justify-items: start;
+  width: 33%;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-md);
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+
+.stack-label strong { font-weight: 600; }
+.stack-label span { color: var(--text-primary); font: var(--text-sm)/1.6 var(--font-code); }
+.stack-label small { font-size: var(--text-xs); color: var(--text-secondary); }
+.stack-label[aria-pressed="true"] { background: color-mix(in srgb, currentColor 9%, transparent); }
+.stack-label:hover { background: var(--surface); }
+
+.cache-stack figcaption {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  background: var(--surface);
+  color: var(--text-primary);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  padding: var(--space-3) var(--space-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.tier-count { display: none; }
+
+@container (width < 400px) {
+  .stack-label small { display: none; }
+  .tier-count { display: block; width: 100%; text-align: center; }
+}
+
+@container (width < 340px) {
+  .stack-label { font-size: var(--text-sm); }
+  .cache-stack figcaption, .stack-label span { font-size: var(--text-xs); }
+}

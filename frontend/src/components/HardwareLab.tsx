@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CacheResult, FileTab } from '../types'
-import { API_BASE } from '../constants/config'
-import { HARDWARE_OPTIONS } from '../constants/options'
+import { API_BASE, hardwareLabel } from '../constants/config'
+import { CoreModel } from './CoreModel'
+import { CacheStack } from './CacheStack'
+import { HARDWARE_OPTIONS, presetLevels } from '../constants/options'
 import { captureScenario, fields, MAX_SCENARIO_BYTES, parseScenario, projectRun, sourceDeltas, validateOverrides } from '../lab/scenario'
 import type { LabRun, LabScenario } from '../lab/scenario'
 import { formatRelativeChange } from '../utils/formatting'
@@ -21,6 +23,26 @@ const presets = [
   { name: '100-cycle DRAM', overrides: { 'memory.dramCycles': '100' } },
   { name: 'More independent misses', overrides: { 'memory.assumedMlp': '4' } },
 ] as const
+function ScenarioPreview({ scenario }: { scenario: LabScenario }) {
+  const { config, overrides } = scenario
+  return (
+    <div className="lab-preview">
+      <div>
+        <h3>{hardwareLabel(config)} baseline</h3>
+        <CoreModel config={config} />
+        <CacheStack levels={presetLevels(config)} />
+      </div>
+      <div>
+        <h3>Scenario changes</h3>
+        <dl>{fields.filter(field => field.key in overrides).map(field =>
+          <div key={field.key}><dt>{field.label}</dt><dd>{overrides[field.key] || 'Unset'}</dd></div>
+        )}</dl>
+        <p>Run both models to compare estimated cycles, branch prediction and memory behavior for the same source.</p>
+      </div>
+    </div>
+  )
+}
+
 const format = (value: number | null | undefined) => value == null ? 'Unavailable' : value.toLocaleString(undefined, { maximumFractionDigits: 3 })
 const delta = (before: number | null | undefined, after: number | null | undefined) => before == null || after == null ? 'Not comparable' : `${after - before > 0 ? '+' : ''}${format(after - before)}`
 
@@ -201,9 +223,9 @@ export function HardwareLab({ files, config, payload, scenario, onChange, onOpen
         </fieldset>
         <div className="lab-run">{running ? <button className="btn" onClick={() => abortRef.current?.abort()}>Cancel comparison</button> : <button className="btn btn-primary" disabled={hosted} onClick={() => void run()}>Run baseline &amp; scenario</button>}</div>
       </aside>
-      <section ref={resultsRef} className="lab-results" aria-label="Scenario evidence"><h2>Results</h2>
-        {current.report ? <><p className="lab-note">Run <time dateTime={current.report.generatedAt}>{new Date(current.report.generatedAt).toLocaleString()}</time></p><Comparison baseline={current.report.baseline} variant={current.report.variant} /></>
-          : <div className="lab-empty"><p>Pick a change, then run. You'll see how cache misses, TLB misses and estimated cycles move, and which source lines changed.</p></div>}
+      <section ref={resultsRef} className="lab-results" aria-label="Scenario evidence">
+        {current.report ? <><h2>Results</h2><p className="lab-note">Run <time dateTime={current.report.generatedAt}>{new Date(current.report.generatedAt).toLocaleString()}</time></p><Comparison baseline={current.report.baseline} variant={current.report.variant} /></>
+          : <ScenarioPreview scenario={current} />}
       </section>
     </div>}
   </section>

@@ -63,8 +63,8 @@ try {
   const exported = parseScenario(await readFile(path, 'utf8'))
   assert(exported.report && exported.files[0].code.includes('matrix'))
   await page.getByRole('link', { name: 'CPU profiles', exact: true }).click()
-  // Compare returns to the view used last.
-  await page.getByRole('link', { name: 'Compare', exact: true }).click()
+  await page.locator('.header-more > summary').click()
+  await page.getByRole('link', { name: 'Hardware Lab' }).click()
   await page.getByRole('heading', { name: 'Source lines that changed' }).waitFor()
   const input = page.getByLabel('Import Hardware Lab scenario', { exact: true })
   await input.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{"schemaVersion":999}') })

@@ -27,7 +27,7 @@ export function ExamplesSidebar({
 }: ExamplesSidebarProps) {
   return (
     <aside id="examples-sidebar" className="sidebar" aria-label="Examples">
-      <div className="sidebar-section" style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+      <div className="sidebar-section">
         <div className="sidebar-title">
           Examples
           <button type="button" className="sidebar-close" onClick={onClose} aria-label="Close examples" title="Close examples">×</button>
@@ -43,7 +43,7 @@ export function ExamplesSidebar({
             >{label}</button>
           ))}
         </div>
-        <div className="example-list" style={{ flex: 1, overflowY: 'auto' }}>
+        <div className="example-list">
           {Object.entries(EXAMPLES)
             .filter(([, ex]) => langFilter === 'all' || ex.language === langFilter)
             .map(([key, ex]) => (
@@ -52,7 +52,7 @@ export function ExamplesSidebar({
               className={`example-item${currentCode === ex.code ? ' active' : ''}`}
               onClick={() => onLoadExample(key)}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div>
                 <span className="example-name">{ex.name}</span>
                 {langFilter === 'all' && ex.language !== 'c' && (
                   <span className={`example-lang ${ex.language}`}>

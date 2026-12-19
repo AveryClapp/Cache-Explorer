@@ -1,12 +1,16 @@
-/* ═══════════════════════════════════════════════════════════════════════════
-   CACHE EXPLORER - QUIET ENGINEERING WORKSPACE
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-weight: 100 700;
+  font-display: swap;
+  src: url("@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2") format("woff2");
+}
 
-   Aesthetic: mature code workbench, calm hardware evidence, dense but human.
-   ═══════════════════════════════════════════════════════════════════════════ */
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-display: swap;
+  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+}
 
-/* ══════════════════════════════════════════════════════════════════════════
-   RESET & BASE
-   ══════════════════════════════════════════════════════════════════════════ */
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;

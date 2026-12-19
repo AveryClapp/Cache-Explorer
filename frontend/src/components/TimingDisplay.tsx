@@ -23,7 +23,7 @@ export function TimingDisplay({ timing, baselineTiming, diffMode }: TimingDispla
   return (
     <div className="timing-display">
       <div className="timing-header">
-        <span className="timing-label">Memory access latency</span>
+        <span className="timing-label">Summed access latency</span>
         <span className="timing-value">
           {totalCycles.toLocaleString()}
           {cyclesDelta && (
@@ -32,7 +32,7 @@ export function TimingDisplay({ timing, baselineTiming, diffMode }: TimingDispla
             </span>
           )}
         </span>
-        <span className="timing-unit" title="Latency of every access added up, before out-of-order overlap. Not the estimated run time.">cycles summed, {avgLatency.toFixed(1)} per access</span>
+        <span className="timing-unit" title="Latency of every access added up, before out-of-order overlap. Not the estimated run time.">cycles before overlap · {avgLatency.toFixed(1)} per access</span>
       </div>
       <div className="timing-bar">
         {segments.map(({ key, label, cycles }) => (

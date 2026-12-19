@@ -28,17 +28,17 @@ class CalibrationGates(unittest.TestCase):
 
     def test_measured_claim_requires_matching_artifacts_and_counters(self):
         fixtures = ROOT / "benchmarks/calibration/evidence"
-        packet = json.loads(next(fixtures.glob("intel14-*.json")).read_text())
+        packet = json.loads(next(fixtures.glob("intel-image-blur-*.json")).read_text())
         packet["packetId"] = "synthetic-validation-case"
-        packet["machine"]["cpu"] = "Intel Core i9-14900K"
+        packet["machine"]["cpu"] = "Intel Core i9-12900K"
         packet["toolchain"]["cacheExplorerCommit"] = "1234567"
-        for key, name in (("manifestSha256", "benchmarks/workloads/conv2d-intel14.json"),
-                          ("sourceSha256", "examples/conv2d_kernel.c")):
+        for key, name in (("manifestSha256", "benchmarks/workloads/image-blur-stencil-intel.json"),
+                          ("sourceSha256", "examples/image_blur.c")):
             packet["workload"][key] = sha256((ROOT / name).read_bytes()).hexdigest()
         for measurement in packet["measurements"]:
-            measurement["relationship"]["metric"] = "levels.l2.hitRate"
+            measurement["relationship"]["metric"] = "levels.l1d.hitRate"
             for source in ("hardwareCounters", "simulator"):
-                measurement[source] = {"levels.l2.hitRate": measurement[source]["l1dHitRate"]}
+                measurement[source] = {"levels.l1d.hitRate": measurement[source]["l1dHitRate"]}
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test.json"
@@ -60,7 +60,7 @@ class CalibrationGates(unittest.TestCase):
                 self.assertNotEqual(check(), 0)
                 obj[key] = original
             for measurement in packet["measurements"]:
-                measurement["hardwareCounters"] = {"hitRate": measurement["simulator"]["levels.l2.hitRate"]}
+                measurement["hardwareCounters"] = {"hitRate": measurement["simulator"]["levels.l1d.hitRate"]}
             self.assertNotEqual(check(), 0)
 
     def test_baseline_fails_closed(self):

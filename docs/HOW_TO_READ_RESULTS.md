@@ -25,6 +25,10 @@ L3:  89.0% hit rate (329 hits / 41 misses)
 
 **Hits/Misses**: Raw counts. More misses = more latency.
 
+In **Cache traffic**, each hit rate uses only the accesses that reached that
+level. Select **Show hierarchy** to check the modeled capacity and layout.
+The diagram uses the same colors as the table for each cache level.
+
 In the web UI a lower level's hit rate is only highlighted when its misses reach
 2% of all memory accesses; a 0% L2 hit rate on a few hundred accesses is noise.
 
@@ -74,8 +78,9 @@ Line    Misses   Miss Rate
 Results open with a one-sentence summary of the estimated execution, for example:
 
 ```
-Memory stalls account for 19% of estimated cycles. Most memory stall cycles came from conv2d_kernel.c:36.
-Memory · medium confidence · 651,742 estimated cycles
+651,742 estimated cycles                      Medium confidence
+Memory stalls account for 19% of estimated cycles.
+Top memory stall source image_blur.c:36
 ```
 
 **Primary bottleneck** points at the dominant estimated stall source:
@@ -88,8 +93,20 @@ Memory · medium confidence · 651,742 estimated cycles
 
 **The top source line** (`summary.topSource`) is the source line with the largest attributed share of the primary bottleneck. It is repeated in `sourceAnnotations`.
 
+The cycle breakdown separates base execution from front-end, memory and
+branch stalls. Its values are modeled cycles. IPC is the modeled number
+of instructions per cycle. Open **CPU execution** to see the underlying
+instruction count and branch prediction errors. **Cache and timing** shows
+summed access latency before overlap, which can exceed the execution estimate.
+
 Hot lines initially rank by estimated stall cycles when available. The gutter
-follows the selected metric. Total stalls include all modeled stall sources,
+follows the selected metric. The bar under each line shows its share of that
+metric across all reported hot lines. Filtering by file keeps the same scale.
+The colors match the editor gutter. Amber starts at 5% and red at 25%.
+When comparing complete runs, the bars and gutter use neutral colors.
+The change column shows the current value relative to the baseline.
+Green indicates a reduction and red indicates an increase.
+Total stalls include all modeled stall sources,
 so a different line can lead the list for a specific bottleneck.
 
 **Limited**, **Incomplete** and **Sampled** describe trace coverage. These
@@ -124,7 +141,7 @@ assumptions, especially when comparing variants under the same profile.
 Use comparison mode to see how the same trace behaves under different modeled profiles:
 
 ```bash
-./backend/scripts/cache-explore compare examples/conv2d_kernel.c -O2 --configs educational,intel14,zen4,m3
+./backend/scripts/cache-explore compare examples/image_blur.c -O2 --configs educational,intel14,zen4,m3
 ```
 
 The command compiles and runs the instrumented program once, then replays the captured trace through each profile. The human output starts with a Hardware Summary table and follows with cache hit rates; `--json` keeps the full per-profile results under `configs` and adds a compact top-level `summary` array.

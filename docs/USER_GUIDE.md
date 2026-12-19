@@ -5,12 +5,23 @@ program directly. Use a small, deterministic example that you trust.
 
 ## Find a hot line
 
-1. Open **Analyze** and keep the default matrix example, or choose **Examples** in the editor tab bar on desktop.
-2. Open the profile button beside **Run analysis**. Choose a CPU profile, optimization level, prefetch policy, sample rate and event limit. For a first comparison keep the inputs and all settings fixed.
+1. Open **Analyze** and keep the default matrix example, or choose **Examples** in the editor tab bar.
+2. Select the profile beside **Run analysis**. **Run setup** opens in the analysis pane. Choose a CPU profile, optimization level, prefetch policy, sample rate and event limit. Select **Done** or press Escape to return. Your choices take effect immediately.
 3. Select **Run analysis** or press Ctrl+Enter (⌘Enter on macOS). On phones the results pane opens automatically.
 4. Read the summary. Check for partial traces, sampling and missing evidence before interpreting a change.
 5. Under **Hot lines**, change **Rank by**. The gutter follows the selected metric. Select a row to jump to the source. A missing metric means this run did not provide it.
-6. Open **More detail** for cache hierarchy, timing and model details. Open **Run details** for provenance and reproduction settings.
+6. Select **Show hierarchy** under **Cache traffic** to inspect each level. Expand **CPU execution**, **Source attribution**, **Memory behavior**, **Cache and timing** or **Hardware model** for supporting evidence when available. Open **Run details** for provenance and reproduction settings.
+
+Before running, inspect the issue width, reorder window, branch predictor and DRAM latency in **Processor model**. Select a cache level to see its set
+count, associativity and line size. The drawing is schematic. For custom
+caches, the capacity divided by the line size and number of ways must be
+a power of two.
+
+On desktop, drag the divider between the editor and results or focus it and
+use the left and right arrow keys. Double-click it or press Enter to reset.
+
+If compilation fails, select the filename and line number in the diagnostic
+to jump to the relevant source tab. Expand **Compiler output** for the raw log.
 
 Press Ctrl+K (⌘K on macOS) for commands and examples. If optimized code has
 unexpected source attribution, check compiler flags and try a lower optimization
@@ -21,22 +32,25 @@ level to investigate. Recheck the final version with production flags.
 | Goal | Steps |
 | --- | --- |
 | Compare an edit | Use the arrow next to **Run analysis** to set the current result as baseline. Edit and rerun. Use the same menu to stop comparing, replace the baseline or clear it. |
-| Compare CPU models | Open **Compare → Across CPUs**, choose **Edit CPUs**, select profiles, then run the comparison. Changing the selection invalidates the displayed results. |
-| Compare implementations | Open **Compare → Code variants**. Apply a template or open a workload from **More → Workloads**. **Edit CPUs** controls the same set as Across CPUs. |
-| Change a hardware parameter | Open [Hardware Lab](HARDWARE_LAB.md) under Compare. Run a baseline and scenario from the same source and change one parameter at a time. |
-| Check measured timings | Use [Compare → Latency](LATENCY.md) with paired event timings from repeated runs. Use **Try example** for synthetic input. |
+| Compare CPU models | Open **More → Across CPUs**, choose **Edit CPUs**, select profiles, then run the comparison. Changing the selection invalidates the displayed results. |
+| Compare implementations | Choose **Split** in the Analyze editor. Both panes start with your files. Edit either copy, select the CPU and optimization level above each pane, then choose **Run both**. |
+| Change a hardware parameter | Open [Hardware Lab](HARDWARE_LAB.md) under **More**. Run a baseline and scenario from the same source and change one parameter at a time. |
+| Check measured timings | Use [More → Latency](LATENCY.md) with paired event timings from repeated runs. Use **Try example** for synthetic input. |
 
-For editable variants, enter one per line. The first is the baseline. For
-example, with source that uses `#ifdef RUN_TILED`, enter
+**Split** keeps your current source and settings in A and clones them into B.
+For example, reverse the loop order in B and press Ctrl+Enter or ⌘+Enter.
+Both runs use the same prefetch, compiler, trace and simulation settings.
+You can select a different CPU or optimization level above each editor.
 
-```text
-direct
-tiled:RUN_TILED=1
-```
+The table shows B minus A. Focus either editor or select **Report A** or
+**Report B** to inspect the corresponding source lines and full report. Cycle counts are model
+estimates. Verify that both programs still produce equivalent output.
 
-Each variant has a name and optional comma-separated preprocessor definitions
-after the colon. Workloads with per-variant source or settings keep their own
-read-only variant list. **Change template** lets you replace the workload.
+On small screens choose **A** or **B** above the editor to switch sources.
+**Close split** keeps A. Copy any B edits you want to keep before closing.
+
+**Compare workload** in the workload catalog keeps each workload’s saved
+builds together. Shared build definitions reopen under **More → Saved builds**.
 
 ## Interpret and reproduce a result
 

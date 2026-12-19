@@ -32,8 +32,8 @@ usage() {
   echo "  --help             Show this help"
   echo ""
   echo "Examples:"
-  echo "  cache-explore experiment conv2d.c -O2 --variant direct --variant tiled:RUN_TILED=1"
-  echo "  cache-explore experiment conv2d.c -O2 --configs educational,intel14 --limit 200000"
+  echo "  cache-explore experiment examples/image_blur.c -O2 --variant row --variant column:RUN_COLUMN_MAJOR=1"
+  echo "  cache-explore experiment examples/image_blur.c -O2 --configs educational,intel14 --limit 200000"
 }
 
 CONFIGS="educational,intel14,amd,apple"

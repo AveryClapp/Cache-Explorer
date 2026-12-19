@@ -2,6 +2,7 @@
    MAIN WORKSPACE
    ══════════════════════════════════════════════════════════════════════════ */
 .workspace {
+  position: relative;
   display: flex;
   flex: 1;
   overflow: hidden;
@@ -11,14 +12,16 @@
    SIDEBAR - Configuration Panel
    ══════════════════════════════════════════════════════════════════════════ */
 .sidebar {
-  width: var(--sidebar-width);
+  width: min(100%, var(--sidebar-width));
+  inset: var(--toolbar-height) auto 0 0;
+  box-shadow: var(--shadow-panel);
+  z-index: 50;
   background: color-mix(in srgb, var(--panel) 96%, var(--void));
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  flex-shrink: 0;
-  position: relative;
+  position: absolute;
 }
 
 .sidebar-section {
@@ -99,6 +102,12 @@
   text-align: left;
   width: 100%;
   transition-property: background-color, border-color, color, box-shadow, transform;
+}
+
+.example-item > div {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .example-item:hover {

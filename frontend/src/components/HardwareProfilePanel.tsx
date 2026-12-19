@@ -1,3 +1,4 @@
+import { capacity } from '../constants/options'
 import type { HardwareProfile, CacheConfig, HardwareProfileCacheLevel } from '../types'
 import { humanizeKey } from '../utils/formatting'
 
@@ -25,16 +26,10 @@ const contractLabels: Record<string, string> = {
   numa: 'NUMA',
 }
 
-function formatCache(level?: HardwareProfileCacheLevel) {
+function formatCache(level?: HardwareProfileCacheLevel | { sizeKB: number; assoc: number; lineSize: number }) {
   if (!level) return 'Unknown'
-  const size = level.sizeKB >= 1024 ? `${level.sizeKB / 1024} MB` : `${level.sizeKB} KB`
-  return `${size}, ${level.associativity}-way, ${level.lineSize} B`
-}
-
-function formatLegacyCache(level?: { sizeKB: number; assoc: number; lineSize: number }) {
-  if (!level) return 'Unknown'
-  const size = level.sizeKB >= 1024 ? `${level.sizeKB / 1024} MB` : `${level.sizeKB} KB`
-  return `${size}, ${level.assoc}-way, ${level.lineSize} B`
+  const ways = 'assoc' in level ? level.assoc : level.associativity
+  return `${capacity(level.sizeKB)}, ${ways}-way, ${level.lineSize} B`
 }
 
 function formatToken(value?: string) {
@@ -84,7 +79,36 @@ function DetailSection({ title, rows }: { title: string; rows: DetailRow[] }) {
   )
 }
 
-export function HardwareProfilePanel({ profile, cacheConfig }: HardwareProfilePanelProps) {
+export function ProfileHeading({ profile }: { profile: HardwareProfile }) {
+  const confidence = formatToken(profile.modelConfidence)
+  return (
+    <div className="profile-summary">
+      <div>
+        <h2 title={profile.id}>{profile.displayName}</h2>
+        <div className="profile-meta">
+          {uniqueTokens([profile.vendor, profile.architecture, profile.class]).join(' · ')}
+        </div>
+      </div>
+      {confidence.toLowerCase() !== profile.displayName.toLowerCase() && (
+        <span className={`profile-confidence ${profile.modelConfidence}`}>{confidence}</span>
+      )}
+    </div>
+  )
+}
+
+export function HardwareProfilePanel(props: HardwareProfilePanelProps) {
+  return (
+    <div className="panel">
+      <div className="panel-header"><span className="panel-title">CPU profile</span></div>
+      <div className="panel-content">
+        <ProfileHeading profile={props.profile} />
+        <ProfileDetails {...props} />
+      </div>
+    </div>
+  )
+}
+
+export function ProfileDetails({ profile, cacheConfig }: HardwareProfilePanelProps) {
   const details = profile.details
   const cacheRows: DetailRow[] = details
     ? [
@@ -96,11 +120,11 @@ export function HardwareProfilePanel({ profile, cacheConfig }: HardwareProfilePa
       ]
     : cacheConfig
       ? [
-          ['L1D', formatLegacyCache(cacheConfig.l1d)],
-          ['L1I', formatLegacyCache(cacheConfig.l1i)],
-          ['L2', formatLegacyCache(cacheConfig.l2)],
+          ['L1D', formatCache(cacheConfig.l1d)],
+          ['L1I', formatCache(cacheConfig.l1i)],
+          ['L2', formatCache(cacheConfig.l2)],
           ...((cacheConfig.l3?.sizeKB ?? 0) > 0
-            ? ([['L3', formatLegacyCache(cacheConfig.l3)]] as DetailRow[])
+            ? ([['L3', formatCache(cacheConfig.l3)]] as DetailRow[])
             : []),
         ]
       : []
@@ -173,35 +197,19 @@ export function HardwareProfilePanel({ profile, cacheConfig }: HardwareProfilePa
     : []
 
   return (
-    <div className="panel hardware-profile-panel">
-      <div className="panel-header">
-        <span className="panel-title">CPU profile</span>
-        <span className={`profile-confidence ${profile.modelConfidence}`}>
-          {profile.modelConfidence}
-        </span>
-      </div>
-      <div className="panel-content">
-        <div className="profile-summary">
-          <div>
-            <div className="profile-name" title={profile.id}>{profile.displayName}</div>
-            <div className="profile-meta">
-              {uniqueTokens([profile.vendor, profile.architecture, profile.class]).join(' · ')}
-            </div>
-          </div>
+    <div className="profile-details">
+      {cacheRows.length > 0 && <DetailSection title="Cache" rows={cacheRows} />}
+      {details && (
+        <div className="profile-detail-columns">
+          <DetailSection title="TLB" rows={tlbRows} />
+          <DetailSection title="Prefetch" rows={prefetchRows} />
+          <DetailSection title="Execution" rows={executionRows} />
+          <DetailSection title="Memory" rows={memoryRows} />
+          <DetailSection title="Topology" rows={topologyRows} />
+          {contractRows.length > 0 && <DetailSection title="Model Contract" rows={contractRows} />}
+          {validationRows.length > 0 && <DetailSection title="Validation" rows={validationRows} />}
         </div>
-        {cacheRows.length > 0 && <DetailSection title="Cache" rows={cacheRows} />}
-        {details && (
-          <div className="profile-detail-columns">
-            <DetailSection title="TLB" rows={tlbRows} />
-            <DetailSection title="Prefetch" rows={prefetchRows} />
-            <DetailSection title="Execution" rows={executionRows} />
-            <DetailSection title="Memory" rows={memoryRows} />
-            <DetailSection title="Topology" rows={topologyRows} />
-            {contractRows.length > 0 && <DetailSection title="Model Contract" rows={contractRows} />}
-            {validationRows.length > 0 && <DetailSection title="Validation" rows={validationRows} />}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   )
 }

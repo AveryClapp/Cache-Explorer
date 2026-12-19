@@ -1,18 +1,22 @@
+import { RUN_SHORTCUT_LABEL } from "../constants/options";
+import { Icon } from "./Icon";
 import { useDismissableDetails } from "../hooks/useDismissableDetails";
 import type { ReactNode } from "react";
 import type { CacheResult, EnvironmentHealth, Stage } from "../types";
 import { EnvironmentStatus } from "./EnvironmentStatus";
 import { STAGE_TEXT } from "../constants";
-import { isCompareArea, productHref, type ProductArea } from "../utils/productArea";
+import { productHref, type ProductArea } from "../utils/productArea";
 
 interface HeaderProps {
   activeProductArea: ProductArea;
-  compareArea: ProductArea;
+  split: boolean;
+  hasBuilds: boolean;
   theme: "dark" | "light";
   diffMode: boolean;
   baselineResult: CacheResult | null;
   result: CacheResult | null;
   isLoading: boolean;
+  runIssue: string;
   stage: Stage;
   environmentHealth: EnvironmentHealth | null;
   environmentHealthError: string | null;
@@ -136,12 +140,14 @@ function RunMenu({
 
 export function Header({
   activeProductArea,
-  compareArea,
+  split,
+  hasBuilds,
   theme,
   diffMode,
   baselineResult,
   result,
   isLoading,
+  runIssue,
   stage,
   environmentHealth,
   environmentHealthError,
@@ -160,32 +166,26 @@ export function Header({
   onCancel,
   runSetup,
 }: HeaderProps) {
-  // Compare groups the cross-CPU, code-variant and what-if views; its link
-  // returns to whichever of them was used last.
   const productLinks = [
     { area: "analyze" as ProductArea, label: "Analyze", open: onOpenAnalyze, active: activeProductArea === "analyze" },
-    { area: compareArea, label: "Compare", open: () => onNavigate(compareArea), active: isCompareArea(activeProductArea) },
     { area: "profiles" as ProductArea, label: "CPU profiles", open: onExploreHardware, active: activeProductArea === "profiles" },
   ];
   const moreLinks = [
+    { area: "comparisons" as const, label: "Across CPUs", open: () => onNavigate("comparisons") },
+    { area: "lab" as const, label: "Hardware Lab", open: () => onNavigate("lab") },
+    { area: "latency" as const, label: "Latency", open: () => onNavigate("latency") },
+    ...(hasBuilds ? [{ area: "experiments" as const, label: "Saved builds", open: () => onNavigate("experiments") }] : []),
     { area: "workloads" as ProductArea, label: "Workloads", open: onOpenWorkloads },
     { area: "binary" as ProductArea, label: "Binary profiles", open: () => onNavigate("binary") },
   ];
 
   return (
-    <header className="header">
+    <header className="header" data-view={activeProductArea} aria-label="Hardware Explorer Preview">
       <div className="header-left">
         <div className="logo">
-          <div className="logo-mark">
-            <div className="logo-layer l3"></div>
-            <div className="logo-layer l2"></div>
-            <div className="logo-layer l1"></div>
-          </div>
-          <span className="logo-copy">
-            <span className="logo-title-row">
-              <span className="logo-title">Hardware Explorer</span>
-              <span className="preview-badge">Preview</span>
-            </span>
+          <img src="/favicon.svg" width="29" height="29" alt="" />
+          <span className="logo-copy"><span className="logo-title">Hardware Explorer</span>
+            <span className="preview-badge">Preview</span>
           </span>
         </div>
       </div>
@@ -204,6 +204,7 @@ export function Header({
             onFocus={() => onPreloadProductArea(area)}
             aria-current={active ? "page" : undefined}
           >
+            <Icon name={area === "profiles" ? "cpu" : "analyze"} />
             {label}
           </a>
         ))}
@@ -247,10 +248,14 @@ export function Header({
             {STAGE_TEXT[stage]}
             <span className="cancel-x">×</span>
           </button>
+        ) : split ? (
+          <button onClick={onRun} className="btn-primary" disabled={!!runIssue} title={runIssue || `Run both (${RUN_SHORTCUT_LABEL})`}>
+            <Icon name="play" />Run both
+          </button>
         ) : (
           <div className="run-split">
-            <button onClick={onRun} className="btn-primary">
-              Run analysis
+            <button onClick={onRun} className="btn-primary" disabled={!!runIssue} title={runIssue || `Run analysis (${RUN_SHORTCUT_LABEL})`}>
+              <Icon name="play" />Run analysis
             </button>
             <RunMenu
               result={result}
@@ -269,7 +274,14 @@ export function Header({
           title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
           aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
         >
-          {theme === "dark" ? "☀" : "☾"}
+          <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+            {theme === "dark" ? (
+              <>
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+              </>
+            ) : <path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z" />}
+          </svg>
         </button>
       </div>
     </header>

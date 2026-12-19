@@ -190,9 +190,9 @@ if (!prefetchOk) {
   process.exit(1)
 }
 
-const conv2d = readFileSync('examples/conv2d_kernel.c', 'utf8')
+const blur = readFileSync('examples/image_blur.c', 'utf8')
 const defaultData = await postExperiment({
-  code: conv2d,
+  code: blur,
   language: 'c',
   optLevel: '-O2',
   configs: ['educational', 'intel', 'amd', 'apple'],
@@ -200,21 +200,21 @@ const defaultData = await postExperiment({
   limit: 100000,
   fast: true,
   cacheSegments: false,
-  variants: ['direct', 'tiled:RUN_TILED=1'],
+  variants: ['row', 'column:RUN_COLUMN_MAJOR=1'],
 })
 
 const defaultConfigs = ['educational', 'intel', 'amd', 'apple']
-const tiledSummary = defaultData.summary?.find(item => item.variant === 'tiled')
-const defaultOk = defaultData.baselineVariant === 'direct'
+const blurColumnSummary = defaultData.summary?.find(item => item.variant === 'column')
+const defaultOk = defaultData.baselineVariant === 'row'
   && defaultData.summary?.length === 8
-  && tiledSummary?.variantSpec === 'tiled:RUN_TILED=1'
-  && defaultData.provenance?.source?.variants?.includes('tiled:RUN_TILED=1')
-  && defaultConfigs.every(config => defaultData.variants?.direct?.configs?.[config])
-  && defaultConfigs.every(config => defaultData.variants?.tiled?.configs?.[config])
+  && blurColumnSummary?.variantSpec === 'column:RUN_COLUMN_MAJOR=1'
+  && defaultData.provenance?.source?.variants?.includes('column:RUN_COLUMN_MAJOR=1')
+  && defaultConfigs.every(config => defaultData.variants?.row?.configs?.[config])
+  && defaultConfigs.every(config => defaultData.variants?.column?.configs?.[config])
   && defaultConfigs.some(config => {
-    const direct = defaultData.summary.find(item => item.variant === 'direct' && item.config === config)
-    const tiled = defaultData.summary.find(item => item.variant === 'tiled' && item.config === config)
-    return direct?.estimatedCycles !== tiled?.estimatedCycles
+    const row = defaultData.summary.find(item => item.variant === 'row' && item.config === config)
+    const column = defaultData.summary.find(item => item.variant === 'column' && item.config === config)
+    return row?.estimatedCycles !== column?.estimatedCycles
   })
 
 if (!defaultOk) {
@@ -227,8 +227,8 @@ console.log(JSON.stringify({
     baseline: data.baselineVariant,
     rows: data.summary.length,
     rowCycles: rowSummary.estimatedCycles,
-    columnCycles: columnSummary.estimatedCycles,
-    columnDelta: columnSummary.cycleDelta,
+    columnCycles: blurColumnSummary.estimatedCycles,
+    columnDelta: blurColumnSummary.cycleDelta,
   },
   prefetchVariants: {
     baseline: prefetchData.baselineVariant,

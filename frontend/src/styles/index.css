@@ -12,7 +12,6 @@
 /* Results */
 @import './results-base.css';
 @import './metrics.css';
-@import './cache-viz.css';
 @import './results-panels.css';
 @import './stats.css';
 @import './details.css';

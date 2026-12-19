@@ -13,32 +13,13 @@ export const WS_URL = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`
   : import.meta.env.VITE_WS_URL || `${DEV_WS_PROTOCOL}//${DEV_HOST}:3001/ws`
 
-// Default prefetch policies for hardware presets (based on real hardware behavior)
+// Match the named profiles' active policies. An explicit run setting still wins.
 export const PREFETCH_DEFAULTS: Record<string, PrefetchPolicy> = {
-  // Intel uses aggressive stream prefetchers + adjacent line prefetcher
-  intel: 'stream',
-  intel14: 'stream',
-  xeon: 'stream',
-  xeon8488c: 'stream',
-  // AMD Zen uses stride + stream detection
-  amd: 'adaptive',
-  zen3: 'adaptive',
-  zen4: 'adaptive',
-  epyc: 'adaptive',
-  // Apple Silicon has very aggressive stream prefetchers
-  apple: 'stream',
-  m1: 'stream',
-  m2: 'stream',
-  m3: 'stream',
-  // ARM uses stream prefetching
-  graviton: 'stream',
-  rpi4: 'next',
-  // Embedded preset keeps prefetching disabled for simple cores
-  embedded: 'none',
-  // Educational - no prefetch to show raw behavior
-  educational: 'none',
-  // Custom - user decides
-  custom: 'none',
+  intel: 'adaptive', intel14: 'adaptive', xeon: 'adaptive', xeon8488c: 'adaptive',
+  amd: 'adaptive', zen3: 'adaptive', zen4: 'adaptive', epyc: 'adaptive',
+  apple: 'adaptive', m1: 'adaptive', m2: 'adaptive', m3: 'adaptive',
+  graviton: 'adaptive', rpi4: 'adaptive',
+  embedded: 'none', educational: 'none', custom: 'none',
 }
 
 // Config display names

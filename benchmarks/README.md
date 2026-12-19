@@ -51,8 +51,8 @@ Useful commands:
 ```bash
 backend/scripts/cache-explore workloads
 backend/scripts/cache-explore workloads --ids
-backend/scripts/cache-explore workloads conv2d-intel14 --json
-backend/scripts/cache-explore workloads conv2d-intel14 --commands
+backend/scripts/cache-explore workloads image-blur-stencil-intel --json
+backend/scripts/cache-explore workloads image-blur-stencil-intel --commands
 backend/scripts/cache-explore workloads --verify
 backend/scripts/cache-explore workloads --verify --include-stress
 backend/scripts/cache-explore workloads --verify --json

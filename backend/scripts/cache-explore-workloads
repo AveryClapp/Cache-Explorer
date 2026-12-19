@@ -34,9 +34,9 @@ Options:
 Examples:
   cache-explore workloads
   cache-explore workloads --ids
-  cache-explore workloads conv2d-intel14 --json
-  cache-explore workloads conv2d-intel14 --commands
-  cache-explore workloads conv2d-intel14 --verify
+  cache-explore workloads image-blur-stencil-intel --json
+  cache-explore workloads image-blur-stencil-intel --commands
+  cache-explore workloads image-blur-stencil-intel --verify
   cache-explore workloads --verify --json
   cache-explore workloads --verify --history reports/workloads/history.json
   cache-explore workloads --history-summary reports/workloads/history.json

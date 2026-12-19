@@ -145,7 +145,7 @@ main_usage() {
   echo "  cache-explore run ./my_program --json"
   echo "  cache-explore cmake /path/to/project -DCMAKE_BUILD_TYPE=Release"
   echo "  cache-explore compare matrix.c --configs intel,amd,apple"
-  echo "  cache-explore experiment conv2d.c -O2 --variant direct --variant tiled:RUN_TILED=1"
+  echo "  cache-explore experiment examples/image_blur.c -O2 --variant row --variant column:RUN_COLUMN_MAJOR=1"
   echo "  cache-explore profiles --ids"
   echo "  cache-explore workloads --ids"
   echo "  cache-explore calibration"

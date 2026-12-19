@@ -29,7 +29,7 @@ The exact trust boundary is documented in [Hardware Model Contract](docs/HARDWAR
 
 The UI includes starter templates for:
 
-- Conv2D direct versus tiled traversal.
+- Row-major versus column-major image blur.
 - Matrix multiply direct versus blocked traversal.
 - Predictable versus alternating branch paths.
 

@@ -28,8 +28,8 @@ export function TraceCompletenessNotice({ completeness }: TraceCompletenessNotic
         <div className="trace-completeness-notice info">
           <span className="trace-completeness-icon" aria-hidden="true">i</span>
           <span>
-            Event limit reached: analyzed the first {completeness.eventsEmitted.toLocaleString()} of{' '}
-            {completeness.eventsObserved.toLocaleString()} events.
+            Event limit reached. {completeness.eventsEmitted != null && completeness.eventsObserved != null &&
+              `Analyzed the first ${completeness.eventsEmitted.toLocaleString()} of ${completeness.eventsObserved.toLocaleString()} events.`}
           </span>
         </div>
       )}

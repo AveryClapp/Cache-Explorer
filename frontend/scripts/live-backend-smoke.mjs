@@ -91,32 +91,72 @@ try {
   await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
   await visible(page.getByText('Run details', { exact: true }), 'default analysis result', 90000)
 
+  await visible(page.locator('.cycle-breakdown'), 'cycle breakdown')
+  const cpu = page.locator('.report-section').filter({ hasText: 'CPU execution' })
+  await cpu.locator('summary').click()
+  await visible(cpu.getByText('Branch prediction', { exact: true }), 'branch prediction')
+  await cpu.locator('summary').click()
+  await page.getByRole('button', { name: 'Show hierarchy' }).click()
+  await visible(page.locator('.cache-stack .stack-label').first().getByText(/misses/), 'annotated cache levels')
   const nav = page.getByRole('navigation', { name: 'Product' })
   await nav.getByRole('link', { name: 'CPU profiles', exact: true }).click()
   await visible(page.getByRole('heading', { name: 'CPU profiles', exact: true }), 'profiles workspace')
   assert(new URL(page.url()).searchParams.get('view') === 'profiles', 'Profiles did not produce a durable URL')
 
-  await nav.getByRole('link', { name: 'Compare', exact: true }).click()
+  await nav.locator('.header-more > summary').click()
+  await page.getByRole('link', { name: 'Across CPUs' }).click()
   await visible(page.getByText('Compare across CPUs', { exact: true }), 'comparison workspace')
+  await visible(page.locator('.core-comparison').getByText('Issue width', { exact: true }), 'execution core comparison')
 
   await nav.locator('.header-more > summary').click()
   await nav.getByRole('link', { name: 'Workloads', exact: true }).click()
   await visible(page.getByText('Verified workloads', { exact: true }), 'workload workspace')
-  await visible(page.getByText('conv2d-intel14', { exact: true }).first(), 'default verified workload')
+  await visible(page.getByText('image-blur-stencil-intel', { exact: true }).first(), 'default verified workload')
 
-  await nav.getByRole('link', { name: 'Compare', exact: true }).click()
-  await page.getByRole('navigation', { name: 'Compare' }).getByRole('link', { name: 'Code variants', exact: true }).click()
-  const experiment = page.locator('.experiment-modal')
-  await visible(experiment.getByText('Compare code variants', { exact: true }), 'experiment workspace')
-  await experiment.getByRole('button', { name: 'Apply', exact: true }).click()
-  await experiment.getByRole('button', { name: 'Run', exact: true }).click()
-  await visible(experiment.locator('.experiment-results-table tbody tr').first(), 'default experiment result', 120000)
-  const resultRows = await experiment.locator('.experiment-results-table tbody tr').count()
-  const limited = await experiment.getByText('Limited', { exact: true }).count()
-  if (limited) {
-    await visible(experiment.getByText(/No overall ranking/), 'limited runs should suppress winner')
+  await nav.getByRole('link', { name: 'Analyze', exact: true }).click()
+  await page.getByRole('button', { name: 'Split', exact: true }).click()
+  const pair = page.locator('.pair-results')
+  await page.getByLabel('Optimization B').selectOption('-O2')
+  await page.getByRole('button', { name: 'Run both' }).click()
+  await visible(pair, 'side-by-side result', 120000)
+  const counts = await pair.getByRole('row', { name: /Mispredictions/ }).locator('td').allTextContents()
+  assert(counts.length === 3 && counts.slice(0, 2).every(value => /[0-9]/.test(value)), 'both sides report branch mispredictions')
+  const resultRows = await pair.locator('tbody tr').count()
+  assert(resultRows === 5, `expected 5 comparison metrics, saw ${resultRows}`)
+
+  // Check presets independently of the displayed results, including two-level CPUs.
+  const { profiles } = await (await fetch(`${apiUrl}/profiles`)).json()
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
+  const setup = page.locator('.run-setup-button')
+  for (const profile of profiles) {
+    const { cache, prefetch } = profile.details
+    await setup.click()
+    const chooser = page.getByRole('combobox', { name: 'CPU profile' })
+    await chooser.click()
+    await chooser.locator(`[data-value="${profile.id}"]`).click()
+    await setup.click()
+    const policy = (await setup.getAttribute('title')).toLowerCase()
+    assert(policy.includes(`prefetch: ${prefetch.activePolicy}`), `Prefetch mismatch for ${profile.id}`)
+    const core = page.locator('.core-model')
+    await visible(core.getByText(profile.details.executionCore.branchPredictor, { exact: true }), 'profile predictor')
+    const values = await core.locator('dd').allTextContents()
+    assert(values[0] === profile.details.executionCore.issueWidth + ' per cycle'
+      && values[1] === profile.details.executionCore.robSize + ' instructions'
+      && values[3] === profile.details.memory.dramCycles + ' cycles', `Processor mismatch for ${profile.id}`)
+    const labels = page.locator('.cache-stack .stack-label')
+    const levels = [cache.levels.l1d, cache.levels.l2, cache.levels.l3].filter(l => l.sizeKB)
+    await labels.first().waitFor()
+    assert(await labels.count() === levels.length, `Level count mismatch for ${profile.id}`)
+    for (const [i, level] of levels.entries()) {
+      await labels.nth(i).click()
+      const expected = level.sizeKB >= 1024 ? `${level.sizeKB / 1024} MiB` : `${level.sizeKB} KiB`
+      const caption = await page.locator('.cache-stack figcaption').innerText()
+      assert((await labels.nth(i).innerText()).includes(expected)
+        && caption.includes(`${level.associativity}-way`) && caption.includes(`${level.lineSize} B lines`),
+        `Cache mismatch for ${profile.id} level ${i+1}`)
+    }
   }
-  assert(resultRows === 8, `default experiment should produce 8 rows, saw ${resultRows}`)
+  console.log(`Checked ${profiles.length} cache hierarchies and prefetch defaults`)
 
   const mobileStartedAt = Date.now()
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } })
@@ -137,7 +177,7 @@ try {
   assert(pageErrors.length === 0, `browser page errors: ${pageErrors.join('; ')}`)
 
   console.log(`Live backend smoke passed (${baseUrl})`)
-  console.log(`root visible=${rootVisibleMs}ms mobile workloads visible=${mobileVisibleMs}ms experiment rows=${resultRows}`)
+  console.log(`root visible=${rootVisibleMs}ms mobile workloads visible=${mobileVisibleMs}ms comparison metrics=${resultRows}`)
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)
   process.exitCode = 1

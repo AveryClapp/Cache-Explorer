@@ -1,6 +1,6 @@
 # Paired latency analysis
 
-Use **Compare → Latency** or `hardware-explore latency` to compare timings from two builds running the same ordered events. The CPU simulator helps investigate a slowdown separately. A change in modeled cycles cannot establish a change in measured latency.
+Use **More → Latency** or `hardware-explore latency` to compare timings from two builds running the same ordered events. The CPU simulator helps investigate a slowdown separately. A change in modeled cycles cannot establish a change in measured latency.
 
 ## Run a local example
 

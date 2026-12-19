@@ -2,7 +2,7 @@
 .lab-heading { display: flex; justify-content: space-between; gap: var(--space-6); align-items: start; margin-bottom: var(--space-6); }
 .lab-heading h1 { font-size: var(--text-xl); font-weight: 600; margin: 0 0 6px; color: var(--text-bright); }
 .lab-heading p { margin: 0; max-width: 70ch; }
-.lab-heading p, .lab-note, .lab-card p, .lab-empty p { color: var(--text-secondary); line-height: 1.6; }
+.lab-heading p, .lab-note, .lab-card p, .lab-preview p { color: var(--text-secondary); line-height: 1.6; }
 .lab-actions, .lab-presets { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .lab-actions { flex-shrink: 0; }
 .lab-layout { display: grid; grid-template-columns: minmax(280px, 350px) minmax(0, 1fr); gap: var(--space-8); align-items: start; }
@@ -20,9 +20,22 @@
 .lab-results { min-width: 0; }
 .lab-results h2 { margin: 0 0 var(--space-4); font-size: var(--text-lg); color: var(--text-bright); }
 .lab-results h3 { margin: var(--space-6) 0 var(--space-2); font-size: var(--text-lg); color: var(--text-bright); }
-.lab-empty { padding: var(--space-6); border: 1px solid var(--border); border-radius: 8px; }
-.lab-empty p { margin: 0; }
-.lab-empty h3 { margin-top: 0; }
+.lab-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(305px, 100%), 1fr));
+  gap: var(--space-6);
+  padding-block: var(--space-2);
+}
+.lab-preview h3 { margin-top: 0; }
+.lab-preview dl:not(.core-model) div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border-block: 1px solid var(--border);
+  padding: var(--space-3) 0;
+}
+.lab-preview dl:not(.core-model) dd { color: var(--accent); font-family: var(--font-code); }
+.lab-preview p { margin-top: var(--space-3); }
 .lab-table-scroll { overflow-x: auto; }
 .lab-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: left; }
 .lab-table caption { text-align: left; font-size: var(--text-sm); color: var(--text-secondary); padding: var(--space-2) 0 var(--space-4); }
@@ -41,7 +54,7 @@
 .lab-error { color: var(--signal-critical); }
 .lab-status { color: var(--text-primary); }
 @media (max-width: 1000px) { .lab-heading { flex-direction: column; } .lab-layout { gap: var(--space-5); grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); } }
-@media (max-width: 720px) { .hardware-lab { padding: 18px 14px; } .lab-layout { grid-template-columns: minmax(0, 1fr); } .lab-heading h1 { font-size: var(--text-xl); } .lab-empty { padding: var(--space-5); } .lab-table th, .lab-table td { padding: 10px 6px; font-size: var(--text-sm); } }
+@media (max-width: 720px) { .hardware-lab { padding: 18px 14px; } .lab-layout { grid-template-columns: minmax(0, 1fr); } .lab-heading h1 { font-size: var(--text-xl); } .lab-table th, .lab-table td { padding: 10px 6px; font-size: var(--text-sm); } }
 .lab-run { padding: var(--space-3) 0; background: var(--void); border-top: 1px solid var(--border); }
 .lab-run .btn { width: 100%; }
 .lab-change { font-weight: 500; }

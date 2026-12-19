@@ -53,7 +53,7 @@ function stream(body: string, signal: AbortSignal, update: (stage: Stage, progre
   })
 }
 
-export function useAnalysis(inputs: string) {
+export function useAnalysis(currentInputs: string) {
   const [completed, setCompleted] = useState<{ inputs: string; value: Outcome } | null>(null)
   const [stage, setStage] = useState<Stage>('idle')
   const [longRunning, setLongRunning] = useState(false)
@@ -70,7 +70,7 @@ export function useAnalysis(inputs: string) {
 
   useEffect(() => cancelAnalysis, [cancelAnalysis])
 
-  const submit = useCallback(async (files: FileTab[], payload: Record<string, unknown>) => {
+  const submit = useCallback(async (files: FileTab[], payload: Record<string, unknown>, inputs: string) => {
     cancelAnalysis()
     const invalid = files.every(file => !file.code.trim()) ? 'No code to analyze'
       : files.reduce((n, file) => n + file.code.length, 0) > 100000 ? 'Code too long (max 100KB total)' : null
@@ -109,9 +109,9 @@ export function useAnalysis(inputs: string) {
       clearTimeout(timer)
       if (active.current === controller) cancelAnalysis()
     }
-  }, [cancelAnalysis, clearProgress, inputs, queueProgress])
+  }, [cancelAnalysis, clearProgress, queueProgress])
 
-  const outdated = Boolean(completed && completed.inputs !== inputs)
+  const outdated = Boolean(completed && completed.inputs !== currentInputs)
   const current = outdated ? null : completed?.value
   return { result: current?.result ?? null, error: current?.error ?? null, outdated, stage, progress, longRunning, submit, cancelAnalysis }
 }

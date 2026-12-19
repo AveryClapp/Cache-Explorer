@@ -242,13 +242,13 @@ paths:
             example:
               code: |
                 #include <stdio.h>
-                #ifndef RUN_TILED
-                #define RUN_TILED 0
+                #ifndef RUN_COLUMN_MAJOR
+                #define RUN_COLUMN_MAJOR 0
                 #endif
-                int main() { printf("%d\n", RUN_TILED); return 0; }
+                int main() { printf("%d\n", RUN_COLUMN_MAJOR); return 0; }
               language: c
               optLevel: "-O2"
-              variants: [direct, "tiled:RUN_TILED=1"]
+              variants: [row, "column:RUN_COLUMN_MAJOR=1"]
               configs: [educational, intel14]
               limit: 200000
       responses:
@@ -998,10 +998,10 @@ components:
       properties:
         id:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         description:
           type: string
-          example: Direct vs tiled 3x3 convolution on the Intel 14th Gen profile.
+          example: Row-major versus column-major image blur on Intel.
         identity:
           $ref: '#/components/schemas/WorkloadIdentity'
         stress:
@@ -1016,7 +1016,7 @@ components:
           example: [threaded, coherence]
         example:
           type: string
-          example: examples/conv2d_kernel.c
+          example: examples/image_blur.c
         language:
           type: string
           example: c
@@ -1025,7 +1025,7 @@ components:
           example: "-O2"
         config:
           type: string
-          example: intel14
+          example: intel
         limit:
           type: integer
           example: 200000
@@ -1046,16 +1046,16 @@ components:
       properties:
         id:
           type: string
-          example: tiled
+          example: column
         example:
           type: string
-          example: examples/conv2d_kernel.c
+          example: examples/image_blur.c
         optLevel:
           type: string
           example: "-O2"
         config:
           type: string
-          example: intel14
+          example: intel
         limit:
           type: integer
           example: 200000
@@ -1066,7 +1066,7 @@ components:
           type: array
           items:
             type: string
-          example: [RUN_TILED=1]
+          example: [RUN_COLUMN_MAJOR=1]
 
     WorkloadRelationship:
       type: object
@@ -1076,7 +1076,7 @@ components:
           example: levels.l2.hitRate
         relationship:
           type: string
-          example: tiled > direct
+          example: row > column
         missingValue:
           type: number
           nullable: true
@@ -1091,7 +1091,7 @@ components:
       properties:
         manifestPath:
           type: string
-          example: benchmarks/workloads/conv2d-intel14.json
+          example: benchmarks/workloads/image-blur-stencil-intel.json
         manifestSha256:
           type: string
           example: 3d8cf6f9a07c2785b8af423e98e7d846f7f0bd65fef0b826d0a24d51dcb1357f
@@ -1105,7 +1105,7 @@ components:
       properties:
         path:
           type: string
-          example: examples/conv2d_kernel.c
+          example: examples/image_blur.c
         exists:
           type: boolean
           example: true
@@ -1239,13 +1239,13 @@ components:
       properties:
         workload:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         metric:
           type: string
           example: levels.l2.hitRate
         relationship:
           type: string
-          example: tiled > direct
+          example: row > column
         leftValue:
           type: number
           nullable: true
@@ -1277,7 +1277,7 @@ components:
       properties:
         id:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         durationMs:
           type: integer
           example: 4821
@@ -1316,7 +1316,7 @@ components:
       properties:
         id:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         description:
           type: string
         identity:
@@ -1364,13 +1364,13 @@ components:
           example: levels.l2.hitRate
         relationship:
           type: string
-          example: tiled > direct
+          example: row > column
         leftVariant:
           type: string
-          example: tiled
+          example: column
         rightVariant:
           type: string
-          example: direct
+          example: row
         operator:
           type: string
           example: ">"
@@ -1515,7 +1515,7 @@ components:
               items:
                 type: string
               default: [baseline]
-              example: [direct, "tiled:RUN_TILED=1"]
+              example: [row, "column:RUN_COLUMN_MAJOR=1"]
 
     SourceFile:
       type: object
@@ -1706,7 +1706,7 @@ components:
         baselineVariant:
           type: string
           description: First variant, used as the per-profile delta baseline
-          example: direct
+          example: row
         summary:
           type: array
           description: Flattened variant/profile experiment summary
@@ -1725,10 +1725,10 @@ components:
           properties:
             variant:
               type: string
-              example: tiled
+              example: column
             variantSpec:
               type: string
-              example: "tiled:RUN_TILED=1"
+              example: "column:RUN_COLUMN_MAJOR=1"
             cycleDelta:
               type: integer
               description: Estimated-cycle delta from the baseline variant on the same hardware profile
@@ -1776,7 +1776,7 @@ components:
           type: array
           items:
             type: string
-          example: [direct, "tiled:RUN_TILED=1"]
+          example: [row, "column:RUN_COLUMN_MAJOR=1"]
         fidelity:
           type: object
           properties:
@@ -1975,6 +1975,9 @@ components:
     CompileErrorDetail:
       type: object
       properties:
+        file:
+          type: string
+          description: Source filename without its temporary directory
         line:
           type: integer
           description: Line number of the error

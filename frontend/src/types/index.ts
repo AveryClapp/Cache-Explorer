@@ -789,6 +789,7 @@ export interface OptimizationSuggestion {
 // =============================================================================
 
 export interface CompileError {
+  file?: string
   line: number
   column: number
   severity: 'error' | 'warning'

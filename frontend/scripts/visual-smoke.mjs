@@ -241,7 +241,7 @@ function mockResult() {
       estimatedCycles: 120000,
       confidence: 'medium',
       topSource: {
-        file: 'examples/conv2d_kernel.c',
+        file: 'examples/image_blur.c',
         line: 42,
         subsystem: 'memory',
         cycles: 48000,
@@ -291,18 +291,18 @@ function mockWorkloads() {
   return {
     workloads: [
       {
-        id: 'conv2d-intel14',
-        description: 'Direct versus tiled Conv2D locality on Intel 14th Gen.',
-        example: 'examples/conv2d_kernel.c',
+        id: 'image-blur-stencil-intel',
+        description: 'Row-major versus column-major image blur on Intel.',
+        example: 'examples/image_blur.c',
         optLevel: '-O2',
-        config: 'intel14',
+        config: 'intel',
         limit: 200000,
-        variants: [{ id: 'direct' }, { id: 'tiled', defines: ['RUN_TILED=1'] }],
-        expectedRelationships: [{ metric: 'l2.hitRate', relationship: 'tiled > direct' }],
+        variants: [{ id: 'row' }, { id: 'column', defines: ['RUN_COLUMN_MAJOR=1'] }],
+        expectedRelationships: [{ metric: 'l1d.hitRate', relationship: 'row > column' }],
         identity: {
           manifestSha256: 'visual-smoke-manifest',
           sourceFiles: {
-            'examples/conv2d_kernel.c': { sha256: 'visual-smoke-source' },
+            'examples/image_blur.c': { sha256: 'visual-smoke-source' },
           },
         },
       },
@@ -331,7 +331,7 @@ function mockWorkloadHistory() {
       summary: { ok: true, workloads: 2, passed: 2, failed: 0, durationMs: 5200 },
     },
     failures: [],
-    slowestWorkloads: [{ id: 'conv2d-intel14', ok: true, durationMs: 3200, checks: 1, variants: 2 }],
+    slowestWorkloads: [{ id: 'image-blur-stencil-intel', ok: true, durationMs: 3200, checks: 1, variants: 2 }],
     durationDeltas: [],
   }
 }
@@ -539,18 +539,23 @@ async function openProductArea(name) {
     await nav.getByRole('link', { name: 'Workloads', exact: true }).click()
     return
   }
-  await nav.getByRole('link', { name: name === 'Explore' ? 'CPU profiles' : 'Compare', exact: true }).click()
-  if (name === 'Experiments') {
-    await page.getByRole('navigation', { name: 'Compare' }).getByRole('link', { name: 'Code variants', exact: true }).click()
-  }
+  await nav.getByRole('link', { name: 'CPU profiles', exact: true }).click()
 }
 
 async function verifyLineMetricSelector() {
   const panel = page.locator('.hotlines-panel')
   const select = panel.getByLabel('Rank hot lines by')
   const firstLocation = () => panel.locator('.hotspot-location').first().innerText()
+  const checkBar = async expected => {
+    const first = panel.locator('.hotspot').first()
+    const width = await first.locator('.hotspot-track span').evaluate(el => parseFloat(el.style.width))
+    if (Math.abs(width - expected) > 0.01 || !Number.isFinite(width)) throw new Error(`Unexpected share ${width}%`)
+    if (!(await first.getAttribute('aria-description'))?.includes('reported lines')) throw new Error('Missing share description')
+  }
+  await checkBar(30000 / 41000 * 100)
   if (await select.inputValue() !== 'stallCycles') throw new Error('Expected stall cycles at launch')
   await select.selectOption('l1Misses')
+  await checkBar(4000 / 4900 * 100)
   if ((await firstLocation()).trim() !== 'main.c:6') throw new Error('L1 misses should rank main.c:6 first')
   await select.selectOption('stallCycles')
   if ((await firstLocation()).trim() !== 'main.c:9') throw new Error('Stall cycles should rank main.c:9 first')
@@ -573,6 +578,12 @@ async function runVisualFlow(url, outputDir) {
   await page.getByText('Read +56', { exact: true }).waitFor({ state: 'visible' })
   await verifyLineMetricSelector()
 
+  await page.getByRole('button', { name: 'Split', exact: true }).click()
+  await assertVisible('.workspace.split .modified .view-lines', 'split editor')
+  await assertVisible('.hotspot.dominant', 'split keeps report A')
+  await capture(outputDir, 'split-editor')
+  await page.getByRole('button', { name: 'Close split' }).click()
+
   await openProductArea('Explore')
   await page.getByRole('heading', { name: 'CPU profiles', exact: true }).waitFor({ state: 'visible', timeout: 8000 })
   await capture(outputDir, 'hardware-explorer')
@@ -580,7 +591,7 @@ async function runVisualFlow(url, outputDir) {
 
   await openProductArea('Workloads')
   await page.getByText('Verified workloads', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
-  await page.locator('.workload-name').filter({ hasText: 'conv2d-intel14' }).waitFor({ state: 'visible', timeout: 8000 })
+  await page.locator('.workload-name').filter({ hasText: 'image-blur-stencil-intel' }).waitFor({ state: 'visible', timeout: 8000 })
   await capture(outputDir, 'workload-catalog')
   await closeModal()
 

@@ -1,5 +1,5 @@
 import { useComparison, compareProfiles, postAnalysis, readApiFailureMessage, type ComparisonRow } from './hooks/useComparison'
-import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { lazy, Suspense, useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
 import './styles/index.css'
@@ -11,11 +11,13 @@ import {
 import type { CommandItem } from './components/CommandPalette'
 import type { ExampleLangFilter } from './components/ExamplesSidebar'
 import { Header } from './components/Header'
-import { isCompareArea, type ProductArea } from './utils/productArea'
-import { CompareTabs } from './components/CompareTabs'
+import type { ProductArea } from './utils/productArea'
 import { RunSetupButton, SettingsToolbar } from './components/SettingsToolbar'
 import { EnvironmentStatus } from './components/EnvironmentStatus'
 import { ExamplesSidebar } from './components/ExamplesSidebar'
+import { ExportMenu } from './components/ExportMenu'
+import { invalidCache, isApple, RUN_SHORTCUT_LABEL } from './constants/options'
+import { Icon } from './components/Icon'
 import { ResultsPanel } from './components/ResultsPanel'
 import type { HotspotBundle } from './binary/hotspots'
 import type { LatencySession } from './components/Latency'
@@ -44,7 +46,6 @@ import type {
 import {
   DEFAULT_EXAMPLE,
   EXAMPLES,
-  EXPERIMENT_TEMPLATES,
   API_BASE,
   PREFETCH_DEFAULTS,
   CONFIG_NAMES,
@@ -57,7 +58,8 @@ import {
   useBaseline,
   useAnalysis,
 } from './hooks'
-import { createFileTab, getFileExtension } from './utils/file'
+import { PairResults, SplitSettings } from './components/SideBySide'
+import { createFileTab, getFileExtension, sourcePayload } from './utils/file'
 
 // Utilities
 import { decodeState } from './utils/state'
@@ -69,6 +71,8 @@ import {
   isLineMetric,
   lineMetricInfo,
   lineMetricValue,
+  lineHeat,
+  reportedTotal,
   type LineMetric,
 } from './utils/lineMetrics'
 import {
@@ -112,8 +116,6 @@ function preloadProductArea(area: ProductArea) {
   if (area === 'lab') void loadHardwareLab()
 }
 
-const isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
-const RUN_SHORTCUT_LABEL = isApple ? '⌘↵' : 'Ctrl+↵'
 
 function compactCount(value: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
@@ -136,7 +138,7 @@ function setMissGutterRules(css: string) {
     style.id = id
     document.head.appendChild(style)
   }
-  style.textContent = css
+  if (style.textContent !== css) style.textContent = css
 }
 
 const BATCH_HARDWARE_CONFIGS = ['educational', 'intel', 'amd', 'apple']
@@ -238,6 +240,13 @@ function App() {
   const [files, setFiles] = useState<FileTab[]>(() => [
     createFileTab('main.c', DEFAULT_EXAMPLE, 'c')
   ])
+  // A remains the open project. B shares the file list but owns a snapshot of the text.
+  const [copy, setCopy] = useState<{
+    config: string; optLevel: string; source: Record<string, string>; dirty: boolean
+  } | null>(() => !isEmbedMode && urlParams.get('view') === 'experiments' && !urlParams.has('s')
+    ? { config: 'educational', optLevel: '-O0', source: { [files[0].id]: files[0].code }, dirty: false }
+    : null)
+  const [side, setSide] = useState<'A' | 'B'>('A')
   const [activeFileId, setActiveFileId] = useState<string>(() => files[0]?.id || '')
   const [mainFileId, setMainFileId] = useState<string>(() => files[0]?.id || '')
 
@@ -254,10 +263,10 @@ function App() {
     setFiles(prev => prev.map(f =>
       f.id === activeFileId ? { ...f, code: newCode } : f
     ))
-    if (experimentVariantSources) setExperimentTemplatePending(true)
+    setExperimentVariants(null)
     setExperimentVariantSources(null)
     setExperimentVariantSourceLabel(null)
-  }, [activeFileId, experimentVariantSources])
+  }, [activeFileId])
 
   const updateActiveLanguage = useCallback((newLang: Language) => {
     setFiles(prev => prev.map(f => {
@@ -271,6 +280,7 @@ function App() {
 
   const closeFile = useCallback((id: string) => {
     if (files.length <= 1) return // Don't close last file
+    if (copy?.dirty && copy.source[id] !== files.find(f => f.id === id)?.code && !window.confirm('Also discard this file in B?')) return
     const idx = files.findIndex(f => f.id === id)
     setFiles(prev => prev.filter(f => f.id !== id))
     // If closing active file, switch to adjacent
@@ -279,7 +289,7 @@ function App() {
       const newActive = files.filter(f => f.id !== id)[newIdx]
       if (newActive) setActiveFileId(newActive.id)
     }
-  }, [files, activeFileId])
+  }, [files, activeFileId, copy])
 
   const renameFile = useCallback((id: string, name: string) => {
     setFiles(prev => prev.map(f =>
@@ -291,6 +301,7 @@ function App() {
   const createFile = useCallback((name: string, language: Language) => {
     const newFile = createFileTab(name, '', language)
     setFiles(prev => [...prev, newFile])
+    setCopy(prev => prev && { ...prev, source: { ...prev.source, [newFile.id]: '' } })
     setActiveFileId(newFile.id)
   }, [])
 
@@ -298,9 +309,11 @@ function App() {
   const loadExampleByKey = useCallback((exampleKey: string) => {
     const example = EXAMPLES[exampleKey]
     if (!example) return false
-    if (files !== originalFiles.current && !window.confirm('Replace your open files with this example? Unsaved edits will be lost.')) return false
+    if ((copy?.dirty || files !== originalFiles.current) && !window.confirm('Replace your open files with this example? Unsaved edits will be lost.')) return false
+    setCopy(null)
+    setSide('A')
     setExamplesOpen(false)
-    if (experimentVariantSources) setExperimentTemplatePending(true)
+    setExperimentVariants(null)
     setExperimentVariantSources(null)
     setExperimentVariantSourceLabel(null)
 
@@ -324,7 +337,7 @@ function App() {
     setActiveFileId(newFile.id)
     setMainFileId(newFile.id)
     return true
-  }, [experimentVariantSources, files])
+  }, [files, copy?.dirty])
 
   // Convert files to ProjectFile format for FileManager
   const projectFiles: ProjectFile[] = useMemo(() =>
@@ -347,11 +360,8 @@ function App() {
   const [environmentHealth, setEnvironmentHealth] = useState<EnvironmentHealth | null>(null)
   const [environmentHealthError, setEnvironmentHealthError] = useState<string | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('cache-explorer-theme')
-      if (saved === 'light' || saved === 'dark') return saved
-    }
-    return 'dark'
+    try { return localStorage.getItem('cache-explorer-theme') === 'light' ? 'light' : 'dark' }
+    catch { return 'dark' }
   })
   const [customConfig, setCustomConfig] = useState<CustomCacheConfig>(defaultCustomConfig)
   const [defines, setDefines] = useState<DefineEntry[]>([])
@@ -359,24 +369,29 @@ function App() {
   // Examples are a picker, not a pane: closed until asked for.
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [runSetupOpen, setRunSetupOpen] = useState(false)
-  // A custom cache needs its size controls in view.
-  useEffect(() => {
-    if (config === 'custom') setRunSetupOpen(true)
-  }, [config])
   const [copied, setCopied] = useState(false)
-  const [showDetails, setShowDetails] = useState(false)
   const [sampleRate, setSampleRate] = useState(1)  // 1 = no sampling
   const [fastMode, setFastMode] = useState(false)  // false = full 3C tracking
   const [cacheSegments, setCacheSegments] = useState(false)
   const [requestedLimit, setEventLimit] = useState(1000000)  // Default 1M events
   const eventLimit = Math.min(requestedLimit || 2000000, 2000000)
-  const runInputs = useMemo(() => JSON.stringify([
-    files, config, optLevel, prefetchPolicy, selectedCompiler, customConfig,
+  const runKey = useCallback((files: FileTab[], cpu = config, opt = optLevel) => JSON.stringify([
+    files, cpu, opt, prefetchPolicy, selectedCompiler, customConfig,
     defines, sampleRate, fastMode, cacheSegments, eventLimit,
-  ]), [files, config, optLevel, prefetchPolicy, selectedCompiler, customConfig,
+  ]), [config, optLevel, prefetchPolicy, selectedCompiler, customConfig,
     defines, sampleRate, fastMode, cacheSegments, eventLimit])
-  const { result, error, outdated, stage, progress, longRunning, submit, cancelAnalysis } = useAnalysis(runInputs)
+  const runInputs = useMemo(() => runKey(files), [files, runKey])
+  const primary = useAnalysis(runInputs)
+  const otherFiles = useMemo(() => copy ? files.map(file => ({
+    ...file, code: copy.source[file.id] ?? file.code,
+  })) : files, [copy, files])
+  const otherInputs = useMemo(() => copy ? runKey(otherFiles, copy.config, copy.optLevel) : '', [copy, otherFiles, runKey])
+  const secondary = useAnalysis(otherInputs)
+  const showB = !!copy && side === 'B'
+  const { result, error, outdated, longRunning } = showB ? secondary : primary
+  const { stage, progress } = !copy || primary.stage !== 'idle' ? primary : secondary
   const isLoading = stage !== 'idle'
+  const cancelAnalysis = () => { primary.cancelAnalysis(); secondary.cancelAnalysis() }
 
   // Use baseline hook for persistent comparison mode
   const {
@@ -391,26 +406,33 @@ function App() {
   const [baselineFiles, setBaselineFiles] = useState<FileTab[]>([])
   const baselineCode = baselineFiles.find(file => file.name === activeFile.name)?.code ?? null
   // A fresh result while a baseline exists is a comparison: show it as one.
-  const comparedResultRef = useRef<CacheResult | null>(null)
+  const comparedResults = useRef(new WeakSet<CacheResult>())
   useEffect(() => {
-    if (!result || !baselineResult || result === baselineResult) return
-    if (comparedResultRef.current === result) return
-    comparedResultRef.current = result
+    if (copy || !result || !baselineResult || result === baselineResult) return
+    if (comparedResults.current.has(result)) return
+    comparedResults.current.add(result)
     setDiffMode(true)
-  }, [result, baselineResult, setDiffMode])
+  }, [copy, result, baselineResult, setDiffMode])
   const [vimMode, setVimMode] = useState(false)  // Vim keybindings toggle
   const [showCommandPalette, setShowCommandPalette] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0)
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 768)
   const [mobilePane, setMobilePane] = useState<'editor' | 'results'>('editor')
+  const runningOnMobile = useRef(false)
   // On phones the results pane is hidden behind a toggle; show it when a run finishes.
   useEffect(() => {
-    if (isMobile && (result || error)) {
+    if (isLoading) {
+      runningOnMobile.current = true
+      return
+    }
+    if (isMobile && runningOnMobile.current && (result || error)) {
       setRunSetupOpen(false)
+      setExamplesOpen(false)
       setMobilePane('results')
     }
-  }, [isMobile, result, error])
+    runningOnMobile.current = false
+  }, [isMobile, result, error, isLoading])
   const [selectedHotLineFile, setSelectedHotLineFile] = useState<string>('')  // File filter for hot lines
   // One per-line metric drives both the hot-lines list and the editor gutter.
   const [preferredLineMetric, setPreferredLineMetric] = useState<LineMetric>(() => {
@@ -428,13 +450,12 @@ function App() {
     setPreferredLineMetric(metric)
     try { localStorage.setItem(LINE_METRIC_STORAGE_KEY, metric) } catch { /* per-viewer convenience only */ }
   }, [])
-  const [activeProductArea, setActiveProductArea] = useState<ProductArea>(productAreaFromLocation)
+  const [requestedArea, setActiveProductArea] = useState<ProductArea>(productAreaFromLocation)
   const [binaryProfile, setBinaryProfile] = useState<HotspotBundle | null>(null)
   const [latency, setLatency] = useState<LatencySession | null>(null)
   const [labScenario, setLabScenario] = useState<LabScenario | null>(null)
-  const [experimentVariants, setExperimentVariants] = useState('direct\ntiled:RUN_TILED=1')
-  const [selectedExperimentTemplateId, setSelectedExperimentTemplateId] = useState(EXPERIMENT_TEMPLATES[0]?.id || '')
-  const [experimentTemplatePending, setExperimentTemplatePending] = useState(true)
+  const [experimentVariants, setExperimentVariants] = useState<string | null>(null)
+  const activeProductArea = requestedArea === 'experiments' && experimentVariants === null ? 'analyze' : requestedArea
   const [hardwareProfiles, setHardwareProfiles] = useState<HardwareProfile[]>([])
   const [hardwareProfilesLoading, setHardwareProfilesLoading] = useState(false)
   const [hardwareProfilesError, setHardwareProfilesError] = useState<string | null>(null)
@@ -453,24 +474,24 @@ function App() {
   // serializing the full project again for each comparison mode.
   const batchKey = runInputs + '\n' + useMemo(() => JSON.stringify(runHardwareConfigIds), [runHardwareConfigIds])
   const experimentKey = batchKey + '\n' + useMemo(() => JSON.stringify([
-    experimentVariants, experimentVariantSources, selectedExperimentTemplateId,
-  ]), [experimentVariants, experimentVariantSources, selectedExperimentTemplateId])
+    experimentVariants, experimentVariantSources,
+  ]), [experimentVariants, experimentVariantSources])
   const { run: compare, value: batchResults = [], running: batchRunning, error: batchError } = useComparison<ComparisonRow[]>(batchKey)
   const { run: experiment, reset: resetExperiment, value: experimentResult, running: experimentRunning, error: experimentError } =
     useComparison<HardwareExperimentResult>(experimentKey)
   const commandInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
+  const otherEditor = useRef<editor.IStandaloneCodeEditor | null>(null)
+  const reportEditor = showB ? otherEditor : editorRef
   const monacoRef = useRef<Monaco | null>(null)
-  const decorationsRef = useRef<string[]>([])  // For hover/miss decorations
   const vimStatusRef = useRef<HTMLDivElement>(null)
   const vimModeRef = useRef<{ dispose: () => void } | null>(null)
 
-  const [compareArea, setCompareArea] = useState<ProductArea>(() => {
-    const initial = productAreaFromLocation()
-    return isCompareArea(initial) ? initial : 'comparisons'
-  })
   useEffect(() => {
-    if (isCompareArea(activeProductArea)) setCompareArea(activeProductArea)
+    if (activeProductArea !== 'analyze') {
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+    }
   }, [activeProductArea])
 
   const navigateProductArea = useCallback((area: ProductArea, historyMode: 'push' | 'replace' = 'push') => {
@@ -510,7 +531,7 @@ function App() {
     cacheSegments,
     customConfig: config === 'custom' ? customConfig : undefined,
     runHardwareConfigIds,
-    experimentVariants,
+    experimentVariants: experimentVariants ?? undefined,
     experimentVariantSources: experimentVariantSources ?? undefined,
     experimentVariantSourceLabel: experimentVariantSourceLabel ?? undefined,
   }), [
@@ -536,23 +557,26 @@ function App() {
   ])
 
   // Theme sync
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
-    localStorage.setItem('cache-explorer-theme', theme)
+    try { localStorage.setItem('cache-explorer-theme', theme) } catch { /* storage is optional */ }
   }, [theme])
 
   useEffect(() => {
-    localStorage.setItem(HARDWARE_RUN_SET_STORAGE_KEY, JSON.stringify(runHardwareConfigIds))
+    try { localStorage.setItem(HARDWARE_RUN_SET_STORAGE_KEY, JSON.stringify(runHardwareConfigIds)) } catch { /* storage is optional */ }
   }, [runHardwareConfigIds])
 
   const addEnvironmentNotice = useCallback((notice: string) => {
     setEnvironmentNotices(prev => prev.includes(notice) ? prev : [...prev, notice])
   }, [])
 
-  const runSettings = [
-    optLevel, `${prefetchPolicy === 'none' ? 'no' : prefetchPolicy} prefetch`, `${formatCompactCount(eventLimit)} events`,
-  ].join(' · ')
-  const targetSummary = `${CONFIG_NAMES[config] || config} · ${runSettings}`
+  const traceSettings = [
+    `${prefetchPolicy === 'none' ? 'no' : prefetchPolicy} prefetch`, `${formatCompactCount(eventLimit)} events`,
+  ].join(', ')
+  const runSettings = `${optLevel}, ${traceSettings}`
+  const reportConfig = showB ? copy.config : config
+  const reportOpt = showB ? copy.optLevel : optLevel
+  const targetSummary = `${CONFIG_NAMES[reportConfig] || reportConfig} at ${reportOpt}, ${traceSettings}`
 
   // Fetch default compiler on mount
   useEffect(() => {
@@ -624,9 +648,9 @@ function App() {
   const [editorVersion, setEditorVersion] = useState(0)
   const [jump, setJump] = useState<{ id: string; line: number } | null>(null)
   useEffect(() => {
-    if (!jump || jump.id !== activeFileId || !editorRef.current) return
+    if (!jump || jump.id !== activeFileId || !reportEditor.current) return
     const frame = requestAnimationFrame(() => {
-      const editor = editorRef.current
+      const editor = reportEditor.current
       if (!editor?.getModel()) return
       editor.layout()
       editor.setPosition({ lineNumber: jump.line, column: 1 })
@@ -635,7 +659,14 @@ function App() {
       setJump(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [activeFileId, jump, editorVersion])
+  }, [activeFileId, jump, editorVersion, reportEditor])
+
+  const mountB = (editor: editor.IStandaloneCodeEditor, api: Monaco) => {
+    otherEditor.current = editor
+    monacoRef.current = api
+    setEditorVersion(v => v + 1)
+    editor.onDidDispose(() => { if (otherEditor.current === editor) otherEditor.current = null })
+  }
 
   const handleEditorMount = (editor: editor.IStandaloneCodeEditor, monaco: Monaco) => {
     editorRef.current = editor
@@ -644,8 +675,6 @@ function App() {
     editor.onDidDispose(() => {
       if (editorRef.current !== editor) return
       editorRef.current = null
-      monacoRef.current = null
-      decorationsRef.current = []
       vimModeRef.current?.dispose()
       vimModeRef.current = null
     })
@@ -687,38 +716,52 @@ function App() {
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    // Capture before Monaco handles its chord prefix. One listener covers
-    // both editors and avoids registering a global command on every mount.
-    const openPalette = (e: KeyboardEvent) => {
-      const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-      if (primary && !e.altKey && !e.shiftKey && e.code === 'KeyK') {
-        e.preventDefault()
-        e.stopPropagation()
-        setShowCommandPalette(true)
-        setCommandQuery('')
-        setSelectedCommandIndex(0)
-      }
-    }
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Ctrl/Cmd + Enter to run
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault()
-        if (stage === 'idle' && activeProductArea === 'analyze') runAnalysis()
-      }
-      // Escape to close command palette
-      if (e.key === 'Escape') {
-        setShowCommandPalette(false)
-      }
-    }
-    window.addEventListener('keydown', openPalette, true)
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      window.removeEventListener('keydown', openPalette, true)
-      window.removeEventListener('keydown', handleKeyDown)
-    }
+  // Capture the exact shortcuts before Monaco consumes them as editor commands.
+  const shortcut = useEffectEvent((e: KeyboardEvent) => {
+    const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+    if (!primary || e.isComposing || e.altKey || e.shiftKey || isEmbedMode) return
+    if (e.code === 'KeyK') {
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+      setShowCommandPalette(true)
+      setCommandQuery('')
+      setSelectedCommandIndex(0)
+    } else if (e.key === 'Enter' && activeProductArea === 'analyze' && !showCommandPalette
+      && !(e.target instanceof Element && e.target.closest('[role="dialog"], dialog'))) {
+      if (!isLoading && !e.repeat) runAnalysis()
+    } else return
+    e.preventDefault()
+    e.stopPropagation()
   })
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => shortcut(e)
+    window.addEventListener('keydown', listener, true)
+    return () => window.removeEventListener('keydown', listener, true)
+  }, [])
+
+  useEffect(() => {
+    if (!runSetupOpen && !examplesOpen) return
+    const trigger = examplesOpen ? '[aria-controls="examples-sidebar"]' : '.run-setup-button'
+    const panel = examplesOpen ? '#examples-sidebar' : '.settings-toolbar'
+    if (examplesOpen) document.querySelector<HTMLButtonElement>('.sidebar-close')?.focus()
+    else if (document.activeElement?.matches('.run-setup-button:focus-visible')) {
+      document.querySelector<HTMLElement>('.settings-toolbar [role="combobox"]')?.focus()
+    }
+    const dismiss = (event: Event) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        document.querySelector<HTMLButtonElement>(trigger)?.focus()
+      } else if (runSetupOpen || (event.target instanceof Element && event.target.closest(`${trigger}, ${panel}`))) return
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', dismiss)
+    }
+  }, [examplesOpen, runSetupOpen])
 
   // Load state from URL on mount
   useEffect(() => {
@@ -782,7 +825,6 @@ function App() {
             setExperimentVariantSources(state.experimentVariantSources)
             setExperimentVariantSourceLabel(state.experimentVariantSourceLabel || 'Shared variant set')
           }
-          setExperimentTemplatePending(false)
         }
       }
 
@@ -834,20 +876,16 @@ function App() {
 
   // Apply error markers (red squiggles) for compile errors
   useEffect(() => {
-    if (!editorRef.current || !monacoRef.current) return
-
     const monaco = monacoRef.current
-    const editor = editorRef.current
-    const model = editor.getModel()
-    if (!model) return
-
-    // Clear existing markers
-    monaco.editor.setModelMarkers(model, 'cache-explorer', [])
-
-    if (!error || !error.errors || error.errors.length === 0) return
-
-    // Create markers for each error
-    const markers: editor.IMarkerData[] = error.errors.map(err => ({
+    if (!monaco) return
+    // Monaco keeps each tab's model alive. Clear this run's diagnostics on all of them.
+    monaco.editor.removeAllMarkers('cache-explorer')
+    const model = reportEditor.current?.getModel()
+    if (!model || !error?.errors?.length) return
+    const diagnostics = error.errors.filter(err => err.file
+      ? matchesEditorFile(err.file, activeFile.name, files.length)
+      : activeFileId === mainFileId)
+    const markers: editor.IMarkerData[] = diagnostics.map(err => ({
       severity: err.severity === 'error'
         ? monaco.MarkerSeverity.Error
         : monaco.MarkerSeverity.Warning,
@@ -863,22 +901,15 @@ function App() {
     }))
 
     monaco.editor.setModelMarkers(model, 'cache-explorer', markers)
-  }, [error])
+  }, [error, reportEditor, activeFileId, activeFile.name, mainFileId, files.length, editorVersion])
 
   // Apply decorations for cache analysis results: a miss-count column beside
   // the line numbers, a tint on lines that own a real share of the misses, and
   // a hover with the per-line evidence.
   useEffect(() => {
-    const editor = editorRef.current
+    const editor = reportEditor.current
     const monaco = monacoRef.current
-    if (!editor || !monaco || !result) {
-      if (editor && decorationsRef.current.length > 0) {
-        decorationsRef.current = editor.deltaDecorations(decorationsRef.current, [])
-      }
-      editor?.updateOptions({ lineDecorationsWidth: 10 })
-      setMissGutterRules('')
-      return
-    }
+    if (!editor || !monaco || !result) return
     const model = editor.getModel()
     if (!model) return
 
@@ -893,7 +924,7 @@ function App() {
       annotation.severity !== 'low' && inRange(annotation.line) &&
       matchesEditorFile(annotation.file, editorFileName, files.length))
 
-    const total = result.hotLines.reduce((sum, line) => sum + valueOf(line), 0) || 1
+    const total = reportedTotal(result.hotLines, lineMetric)
     const byLine = new Map<number, { value: number; hover: string[] }>()
     const entry = (lineNumber: number) => {
       let current = byLine.get(lineNumber)
@@ -929,16 +960,16 @@ function App() {
     const gutterRules: string[] = []
     for (const [lineNumber, current] of byLine) {
       const share = current.value / total
-      const tint = share >= 0.25 ? 'bad' : share >= 0.05 ? 'warn' : undefined
+      const tint = diffMode ? 'low' : lineHeat(share)
       decorations.push({
         range: new monaco.Range(lineNumber, 1, lineNumber, 1),
         options: {
           isWholeLine: true,
-          className: tint ? `line-${tint}` : undefined,
-          linesDecorationsClassName: current.value > 0
-            ? `miss-gutter miss-gutter-${tint || 'low'} miss-gutter-l${lineNumber}`
+          className: tint !== 'low' ? `line-${tint}` : undefined,
+          firstLineDecorationClassName: current.value > 0
+            ? `miss-gutter miss-gutter-${tint} miss-gutter-l${lineNumber}`
             : undefined,
-          glyphMarginClassName: tint ? `glyph-${tint}` : 'glyph-info',
+          glyphMarginClassName: tint !== 'low' ? `glyph-${tint}` : 'glyph-info',
           glyphMarginHoverMessage: { value: current.hover.join('\n\n---\n\n') },
         },
       })
@@ -947,24 +978,16 @@ function App() {
       }
     }
 
-    editor.updateOptions({ lineDecorationsWidth: gutterRules.length > 0 ? 48 : 10 })
     setMissGutterRules(gutterRules.join('\n'))
-    decorationsRef.current = editor.deltaDecorations(decorationsRef.current, decorations)
-  }, [result, activeFile?.name, files.length, lineMetric, editorVersion])
-
-  const hardwarePayload = useMemo(() => {
-    const payload: Record<string, unknown> = {
-      optLevel,
+    const applied = editor.deltaDecorations([], decorations)
+    return () => {
+      if (!model.isDisposed()) model.deltaDecorations(applied, [])
+      setMissGutterRules('')
     }
+  }, [result, reportEditor, activeFile?.name, files.length, lineMetric, editorVersion, diffMode])
 
-    if (files.length === 1) {
-      payload.code = files[0].code
-      payload.language = files[0].language
-    } else {
-      payload.files = files.map(f => ({ name: f.name, code: f.code, language: f.language }))
-      payload.language = files[0].language
-    }
-
+  const hardwareOptions = useMemo(() => {
+    const payload: Record<string, unknown> = { optLevel }
     if (defines.length > 0) payload.defines = defines.filter(d => d.name.trim())
     if (prefetchPolicy !== 'none') payload.prefetch = prefetchPolicy
     if (sampleRate > 1) payload.sample = sampleRate
@@ -974,11 +997,30 @@ function App() {
     if (cacheSegments) payload.cacheSegments = true
 
     return payload
-  }, [cacheSegments, defines, eventLimit, fastMode, files, optLevel, prefetchPolicy, sampleRate, selectedCompiler])
+  }, [cacheSegments, defines, eventLimit, fastMode, optLevel, prefetchPolicy, sampleRate, selectedCompiler])
+  const hardwarePayload = useMemo(() => ({ ...hardwareOptions, ...sourcePayload(files) }), [hardwareOptions, files])
 
+  const runIssue = config === 'custom' || copy?.config === 'custom' ? invalidCache(customConfig) : ''
   const runAnalysis = () => {
+    if (runIssue) { setRunSetupOpen(true); return }
+    setRunSetupOpen(false)
+    setExamplesOpen(false)
     setSelectedHotLineFile('')
-    void submit(files, { ...hardwarePayload, config, ...(config === 'custom' ? { customConfig } : {}) })
+    // A shortcut can arrive before React commits Monaco's last edit. Submit and
+    // identify the same snapshot so a fast run never compiles the previous text.
+    function snapshot(source: FileTab[], instance: editor.IStandaloneCodeEditor | null) {
+      const model = instance?.getModel()
+      if (!model || (instance === editorRef.current && model.uri.path !== `/${activeFileId}`)) return source
+      const text = model.getValue()
+      return source.map(file => file.id === activeFileId ? { ...file, code: text } : file)
+    }
+    function analyze(run: typeof primary, source: FileTab[], config: string, optLevel: string) {
+      void run.submit(source, {
+        ...hardwareOptions, ...sourcePayload(source), config, optLevel, ...(config === 'custom' && { customConfig }),
+      }, runKey(source, config, optLevel))
+    }
+    analyze(primary, snapshot(files, editorRef.current), config, optLevel)
+    if (copy) analyze(secondary, snapshot(otherFiles, otherEditor.current), copy.config, copy.optLevel)
   }
 
   const runBatchAnalysis = useCallback(() => {
@@ -990,9 +1032,24 @@ function App() {
     navigateProductArea('comparisons')
   }, [navigateProductArea])
 
-  const openExperimentModal = useCallback(() => {
-    navigateProductArea('experiments')
-  }, [navigateProductArea])
+  function splitEditor() {
+    setRunSetupOpen(false)
+    setExamplesOpen(false)
+    setMobilePane('editor')
+    setDiffMode(false)
+    setSide('A')
+    if (!copy) setCopy({ config, optLevel, source: Object.fromEntries(files.map(f => [f.id, f.code])), dirty: false })
+    if (requestedArea !== 'analyze') navigateProductArea('analyze')
+  }
+
+  function closeSplit() {
+    if (copy?.dirty && files.some(f => copy.source[f.id] !== f.code) && !window.confirm('Discard changes in B and keep A?')) return
+    secondary.cancelAnalysis()
+    if (primary.result) comparedResults.current.add(primary.result)
+    setSide('A')
+    setCopy(null)
+    if (requestedArea === 'experiments') navigateProductArea('analyze', 'replace')
+  }
 
   const loadWorkloads = useCallback(async (includeStress = includeStressWorkloads) => {
     setWorkloadsLoading(true)
@@ -1077,7 +1134,9 @@ function App() {
       setWorkloadsError('This workload is missing its verified source. Refresh the catalog before running it.')
       return
     }
-    if (files !== originalFiles.current && !window.confirm('Replace your open files with the workload source? Unsaved edits will be lost.')) return
+    if ((copy?.dirty || files !== originalFiles.current) && !window.confirm('Replace your open files with the workload source? Unsaved edits will be lost.')) return
+    setCopy(null)
+    setSide('A')
     const language = workload.language || 'c'
     const file = createFileTab(workload.example.split('/').pop()!, sources[workload.example], language)
     originalFiles.current = [file]
@@ -1107,26 +1166,8 @@ function App() {
     })))
     setExperimentVariantSourceLabel(`Variant set ${workload.id}`)
     resetExperiment()
-    setExperimentTemplatePending(false)
     navigateProductArea('experiments')
-  }, [files, navigateProductArea, resetExperiment])
-
-  const applyExperimentTemplate = useCallback(() => {
-    const template = EXPERIMENT_TEMPLATES.find(item => item.id === selectedExperimentTemplateId)
-    if (!template) return
-
-    if (template.exampleKey && !loadExampleByKey(template.exampleKey)) return
-    setExperimentVariants(template.variants.join('\n'))
-    setExperimentVariantSources(null)
-    setExperimentVariantSourceLabel(null)
-    if (template.optLevel) setOptLevel(template.optLevel)
-    if (template.prefetchPolicy) setPrefetchPolicy(template.prefetchPolicy)
-    if (typeof template.eventLimit === 'number') setEventLimit(template.eventLimit)
-    if (typeof template.fastMode === 'boolean') setFastMode(template.fastMode)
-    if (typeof template.cacheSegments === 'boolean') setCacheSegments(template.cacheSegments)
-    resetExperiment()
-    setExperimentTemplatePending(false)
-  }, [loadExampleByKey, resetExperiment, selectedExperimentTemplateId])
+  }, [copy?.dirty, files, navigateProductArea, resetExperiment])
 
   const loadHardwareProfiles = useCallback(async () => {
     setHardwareProfilesLoading(true)
@@ -1135,49 +1176,55 @@ function App() {
     try {
       const response = await fetch(`${API_BASE}/profiles`)
       const data = await response.json()
-      if (!response.ok || !Array.isArray(data.profiles)) {
+      if (!response.ok || !Array.isArray(data.profiles) || !data.profiles.length) {
         setHardwareProfilesError(data.message || data.error || 'Failed to load profiles')
         return
       }
 
       const profiles = data.profiles as HardwareProfile[]
-      const canonicalIds = new Map<string, string>()
-      for (const profile of profiles) {
-        canonicalIds.set(profile.id, profile.id)
-        for (const alias of profile.aliases || []) {
-          canonicalIds.set(alias, profile.id)
-        }
-      }
       setHardwareProfiles(profiles)
-      setRunHardwareConfigIds(prev => {
-        const normalized = Array.from(new Set(
-          prev.map(profileId => canonicalIds.get(profileId)).filter((profileId): profileId is string => Boolean(profileId))
-        ))
-        if (normalized.length > 0) return normalized
-
-        const defaults = BATCH_HARDWARE_CONFIGS.filter(profileId => canonicalIds.has(profileId))
-        return defaults.length > 0 ? defaults : profiles.slice(0, 1).map(profile => profile.id)
-      })
-      setSelectedHardwareProfileId(prev => {
-        const normalized = canonicalIds.get(prev)
-        if (normalized) return normalized
-        return profiles.find(profile => profile.id === config)?.id || profiles[0]?.id || ''
-      })
     } catch (err) {
       setHardwareProfilesError(err instanceof Error ? err.message : 'Failed to load profiles')
     } finally {
       setHardwareProfilesLoading(false)
     }
-  }, [config])
+  }, [])
+
+  // Previewing CPUs must never change the comparison set.
+  useEffect(() => {
+    if (activeProductArea !== 'profiles' || !hardwareProfiles.length) return
+    const profiles = hardwareProfiles
+    const canonicalIds = new Map<string, string>()
+    for (const profile of profiles) {
+      canonicalIds.set(profile.id, profile.id)
+      for (const alias of profile.aliases || []) {
+        canonicalIds.set(alias, profile.id)
+      }
+    }
+    setRunHardwareConfigIds(prev => {
+      const normalized = Array.from(new Set(
+        prev.map(profileId => canonicalIds.get(profileId)).filter((profileId): profileId is string => Boolean(profileId))
+      ))
+      if (normalized.length > 0) return normalized
+
+      const defaults = BATCH_HARDWARE_CONFIGS.filter(profileId => canonicalIds.has(profileId))
+      return defaults.length > 0 ? defaults : profiles.slice(0, 1).map(profile => profile.id)
+    })
+    setSelectedHardwareProfileId(prev => {
+      const normalized = canonicalIds.get(prev)
+      if (normalized) return normalized
+      return profiles.find(profile => profile.id === config)?.id || profiles[0]?.id || ''
+    })
+  }, [activeProductArea, hardwareProfiles, config])
 
   const openHardwareExplorer = useCallback(() => {
     navigateProductArea('profiles')
   }, [navigateProductArea])
 
   useEffect(() => {
-    if (activeProductArea !== 'profiles') return
-    if (hardwareProfiles.length === 0 && !hardwareProfilesLoading) void loadHardwareProfiles()
-  }, [activeProductArea, hardwareProfiles.length, hardwareProfilesLoading, loadHardwareProfiles])
+    if (activeProductArea !== 'profiles' && activeProductArea !== 'comparisons') return
+    if (!hardwareProfilesError && hardwareProfiles.length === 0 && !hardwareProfilesLoading) void loadHardwareProfiles()
+  }, [activeProductArea, hardwareProfiles.length, hardwareProfilesLoading, hardwareProfilesError, loadHardwareProfiles])
 
   const applyHardwareProfile = useCallback((profileId: string) => {
     setConfig(profileId)
@@ -1194,15 +1241,10 @@ function App() {
     })
   }, [])
 
-  const openExperimentFromExplorer = useCallback(() => {
-    navigateProductArea('experiments')
-  }, [navigateProductArea])
-
   const runExperimentAnalysis = useCallback(() => {
     navigateProductArea('experiments')
     void experiment(async signal => {
-      if (experimentTemplatePending) return { error: 'Apply the selected template before running this experiment' }
-      const variants = experimentVariantSources || parseExperimentVariants(experimentVariants)
+      const variants = experimentVariantSources || parseExperimentVariants(experimentVariants ?? '')
       if (!variants.length) return { error: 'Add at least one variant' }
       const data = await postAnalysis('/experiment', {
         ...hardwarePayload, variants, configs: hardwareConfigsOrDefault(runHardwareConfigIds),
@@ -1211,20 +1253,20 @@ function App() {
         ? { value: data }
         : { error: readApiFailureMessage(data, 'Variant comparison failed') }
     })
-  }, [experiment, experimentTemplatePending, experimentVariantSources, experimentVariants, hardwarePayload, navigateProductArea, runHardwareConfigIds])
+  }, [experiment, experimentVariantSources, experimentVariants, hardwarePayload, navigateProductArea, runHardwareConfigIds])
 
-  const commands: CommandItem[] = [
+  const commands: CommandItem[] = !showCommandPalette ? [] : [
     // Actions (@)
-    { id: 'run', icon: '@', label: 'Run analysis', shortcut: RUN_SHORTCUT_LABEL, action: () => { if (!isLoading) runAnalysis() }, category: 'actions' },
-    { id: 'share', icon: '@', label: 'Share / Copy link', action: () => { void handleShare() }, category: 'actions' },
-    { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (result) { setBaselineFromHook(result, config, files); setBaselineFiles(files) } }, category: 'actions' },
+    { id: 'run', icon: '@', label: copy ? 'Run both' : 'Run analysis', shortcut: RUN_SHORTCUT_LABEL, action: () => { if (!isLoading) runAnalysis() }, category: 'actions' },
+    { id: 'share', icon: '@', label: copy ? 'Share source A' : 'Share / Copy link', action: () => { void handleShare() }, category: 'actions' },
+    { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (primary.result) { setBaselineFromHook(primary.result, config, files); setBaselineFiles(files) } }, category: 'actions' },
     { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
     { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
     { id: 'export-json', icon: '@', label: 'Export results as JSON', action: () => result && exportAsJSON(result), category: 'actions' },
     { id: 'export-csv', icon: '@', label: 'Export results as CSV', action: () => result && exportAsCSV(result), category: 'actions' },
     { id: 'batch-analyze', icon: '@', label: 'Run this code across CPUs', action: runBatchAnalysis, category: 'actions' },
     { id: 'compare-cpus', icon: '@', label: 'Compare: across CPUs', action: openComparisonWorkspace, category: 'actions' },
-    { id: 'hardware-experiment', icon: '@', label: 'Compare: code variants', action: openExperimentModal, category: 'actions' },
+    { id: 'hardware-experiment', icon: '@', label: copy ? 'Close split' : 'Split editor', action: copy ? closeSplit : splitEditor, category: 'actions' },
     { id: 'latency', icon: '@', label: 'Compare: measured latency', action: () => navigateProductArea('latency'), category: 'actions' },
     { id: 'hardware-lab', icon: '@', label: 'Compare: Hardware Lab', action: () => navigateProductArea('lab'), category: 'actions' },
     { id: 'hardware-explorer', icon: '@', label: 'Open CPU profiles', action: openHardwareExplorer, category: 'actions' },
@@ -1254,6 +1296,16 @@ function App() {
     navigateProductArea('analyze')
   }
 
+  const resultActions = (
+    <div className="results-actions">
+      {result && <ExportMenu onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
+      {!copy && <button className="btn btn-small" onClick={handleShare} title="Copy link">
+        <Icon name="share" />{copied ? 'Copied!' : 'Share'}
+      </button>}
+    </div>
+  )
+  const mobileTabs = isMobile && !isEmbedMode
+
   return (
     <div className={`app${isEmbedMode ? ' embed' : ''}`}>
       {!isEmbedMode && <a className="skip-link" href="#main-content">Skip to workspace</a>}
@@ -1279,9 +1331,10 @@ function App() {
       {!isEmbedMode && (
         <Header
           activeProductArea={activeProductArea}
-          compareArea={compareArea}
+          split={!!copy}
+          hasBuilds={experimentVariants !== null}
           theme={theme}
-          diffMode={diffMode}
+          diffMode={!copy && diffMode}
           baselineResult={baselineResult}
           result={result}
           isLoading={isLoading}
@@ -1300,44 +1353,21 @@ function App() {
           onOpenWorkloads={openWorkloadCatalog}
           onPreloadProductArea={preloadProductArea}
           onRun={runAnalysis}
+          runIssue={runIssue}
           onCancel={cancelAnalysis}
           runSetup={
             <RunSetupButton
-              config={config}
-              optLevel={optLevel}
+              side={copy ? side : undefined}
+              config={reportConfig}
+              optLevel={reportOpt}
               prefetchPolicy={prefetchPolicy}
               eventLimit={eventLimit}
               sampleRate={sampleRate}
               fastMode={fastMode}
               open={runSetupOpen}
-              onToggle={() => setRunSetupOpen(open => !open)}
+              onToggle={() => { setExamplesOpen(false); setRunSetupOpen(open => !open) }}
             />
           }
-        />
-      )}
-
-      {/* Run setup panel, opened from the header */}
-      {!isEmbedMode && activeProductArea === 'analyze' && runSetupOpen && (
-        <SettingsToolbar
-          config={config}
-          optLevel={optLevel}
-          prefetchPolicy={prefetchPolicy}
-          customConfig={customConfig}
-          eventLimit={eventLimit}
-          sampleRate={sampleRate}
-          fastMode={fastMode}
-          cacheSegments={cacheSegments}
-          onConfigChange={(c) => {
-            setConfig(c)
-            setPrefetchPolicy(PREFETCH_DEFAULTS[c] || 'none')
-          }}
-          onOptLevelChange={setOptLevel}
-          onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}
-          onCustomConfigChange={setCustomConfig}
-          onEventLimitChange={setEventLimit}
-          onSampleRateChange={setSampleRate}
-          onFastModeChange={setFastMode}
-          onCacheSegmentsChange={setCacheSegments}
         />
       )}
 
@@ -1353,16 +1383,14 @@ function App() {
       )}
 
       {!isEmbedMode && activeProductArea !== 'analyze' && (
-        <main id="main-content" className={`product-workspace${isCompareArea(activeProductArea) ? ' has-tabs' : ''}`} tabIndex={-1}>
-          {isCompareArea(activeProductArea) && (
-            <CompareTabs active={activeProductArea} onNavigate={navigateProductArea} onPreload={preloadProductArea} />
-          )}
+        <main id="main-content" className="product-workspace" tabIndex={-1}>
           <Suspense fallback={<div className="product-loading" role="status">Loading workspace…</div>}>
             {activeProductArea === 'binary' && <BinaryProfiles bundle={binaryProfile} onChange={setBinaryProfile} />}
             {activeProductArea === 'latency' && <Latency session={latency} onChange={setLatency} />}
             {activeProductArea === 'lab' && <HardwareLab files={files} config={config} payload={hardwarePayload} scenario={labScenario} onChange={setLabScenario} onOpenSource={openAnalyzeWorkspace} hosted={environmentHealth?.sandbox === 'enabled'} />}
             {activeProductArea === 'comparisons' && (
               <BatchResultsModal
+                models={hardwareProfiles}
                 source={files.map(file => file.name).join(', ')}
                 settings={[selectedCompiler || defaultCompilerId, runSettings, `1:${sampleRate} sampling`,
                   fastMode && 'fast mode', cacheSegments && 'cached segments'].filter(Boolean).join(' · ')}
@@ -1378,30 +1406,18 @@ function App() {
               />
             )}
 
-            {activeProductArea === 'experiments' && (
+            {activeProductArea === 'experiments' && experimentVariants !== null && (
               <ExperimentResultsModal
                 result={experimentResult ?? null}
                 running={experimentRunning}
                 error={experimentError}
+                onOpenPair={splitEditor}
+                onEditSource={openAnalyzeWorkspace}
                 variantsText={experimentVariants}
                 variantSourceLabel={experimentVariantSourceLabel}
                 hardwareConfigIds={hardwareConfigsOrDefault(runHardwareConfigIds)}
                 onToggleProfile={toggleRunHardwareConfig}
-                templates={EXPERIMENT_TEMPLATES}
-                selectedTemplateId={selectedExperimentTemplateId}
-                templatePending={experimentTemplatePending}
-                onVariantsTextChange={(value) => {
-                  setExperimentVariants(value)
-                  setExperimentVariantSources(null)
-                  setExperimentVariantSourceLabel(null)
-                  setExperimentTemplatePending(false)
-                }}
-                onTemplateChange={(value) => {
-                  setSelectedExperimentTemplateId(value)
-                  setExperimentTemplatePending(true)
-                  resetExperiment()
-                }}
-                onApplyTemplate={applyExperimentTemplate}
+                onVariantsTextChange={setExperimentVariants}
                 onRun={runExperimentAnalysis}
                 onExportCSV={() => experimentResult && exportExperimentAsCSV(experimentResult)}
                 onExportJSON={() => experimentResult && exportExperimentAsJSON(experimentResult)}
@@ -1420,7 +1436,6 @@ function App() {
                 onApply={applyHardwareProfile}
                 onToggleRunConfig={toggleRunHardwareConfig}
                 onCompareRunSet={runBatchAnalysis}
-                onOpenExperiment={openExperimentFromExplorer}
                 onRefresh={loadHardwareProfiles}
               />
             )}
@@ -1453,26 +1468,29 @@ function App() {
       )}
 
       {/* Mobile Tab Switcher */}
-      {isMobile && !isEmbedMode && activeProductArea === 'analyze' && (
+      {mobileTabs && !runSetupOpen && activeProductArea === 'analyze' && (
         <div className="mobile-tab-switcher">
           <button
+            aria-pressed={mobilePane === 'editor'}
             className={mobilePane === 'editor' ? 'active' : ''}
             onClick={() => setMobilePane('editor')}
           >
             Code
           </button>
           <button
+            aria-pressed={mobilePane === 'results'}
             className={mobilePane === 'results' ? 'active' : ''}
             onClick={() => setMobilePane('results')}
           >
             Results
           </button>
+          {resultActions}
         </div>
       )}
 
-      {(isEmbedMode || activeProductArea === 'analyze') && <main id="main-content" className="workspace" tabIndex={-1}>
+      {(isEmbedMode || activeProductArea === 'analyze') && <main id="main-content" className={copy ? "workspace split" : "workspace"} tabIndex={-1}>
         {/* Sidebar - Example List */}
-        {!isEmbedMode && !isMobile && examplesOpen && (
+        {!isEmbedMode && examplesOpen && (
           <ExamplesSidebar
             onClose={() => setExamplesOpen(false)}
             langFilter={exampleLangFilter}
@@ -1484,12 +1502,22 @@ function App() {
 
         <Suspense fallback={<div className="editor-area editor-loading" role="status">Loading code editor...</div>}>
           <EditorPanel
+            onSplit={isEmbedMode ? undefined : copy ? closeSplit : splitEditor}
+            split={copy ? {
+              code: copy.source[activeFile.id] ?? code, showB, mount: mountB, select: setSide,
+              update: text => setCopy(prev => prev && ({
+                ...prev, dirty: true, source: { ...prev.source, [activeFile.id]: text },
+              })),
+              controls: <SplitSettings a={{ config, optLevel }} b={copy} active={side} select={setSide}
+                onA={settings => { setConfig(settings.config); setOptLevel(settings.optLevel) }}
+                onB={settings => setCopy(prev => prev && { ...prev, ...settings })} />,
+            } : undefined}
             code={code}
             language={language}
             theme={theme}
             isReadOnly={isReadOnly}
             isEmbedMode={isEmbedMode}
-            diffMode={diffMode}
+            diffMode={!copy && diffMode}
             baselineCode={baselineCode}
             files={projectFiles}
             activeFileId={activeFileId}
@@ -1513,11 +1541,13 @@ function App() {
               />
             }
             examplesOpen={examplesOpen}
-            onToggleExamples={!isMobile ? () => setExamplesOpen(open => !open) : undefined}
+            onToggleExamples={() => { setRunSetupOpen(false); setExamplesOpen(open => !open) }}
+            gutterLabel={result ? lineMetricInfo(lineMetric).label : undefined}
+            outdated={outdated}
             vimMode={vimMode}
             vimStatusRef={vimStatusRef}
             isMobile={isMobile}
-            mobilePane={mobilePane}
+            mobilePane={runSetupOpen ? 'results' : mobilePane}
           />
         </Suspense>
 
@@ -1529,10 +1559,8 @@ function App() {
           isLoading={isLoading}
           stage={stage}
           longRunning={longRunning}
-          diffMode={diffMode}
-          showDetails={showDetails}
-          onToggleDetails={() => setShowDetails(!showDetails)}
-          files={files}
+          diffMode={!copy && diffMode}
+          files={showB ? otherFiles : files}
           outdated={outdated}
           selectedHotLineFile={selectedHotLineFile}
           onHotLineFileChange={setSelectedHotLineFile}
@@ -1543,15 +1571,55 @@ function App() {
             setMobilePane('editor')
             setJump({ id, line })
           }}
-          copied={copied}
-          onShare={handleShare}
-          onExportJSON={() => result && exportAsJSON(result)}
-          onExportCSV={() => result && exportAsCSV(result)}
+          actions={!mobileTabs && resultActions}
+          setup={!isEmbedMode && runSetupOpen && (
+            <SettingsToolbar
+              onClose={() => {
+                setRunSetupOpen(false)
+                document.querySelector<HTMLButtonElement>('.run-setup-button')?.focus()
+              }}
+              side={copy ? side : undefined}
+              config={reportConfig}
+              optLevel={reportOpt}
+              prefetchPolicy={prefetchPolicy}
+              customConfig={customConfig}
+              eventLimit={eventLimit}
+              sampleRate={sampleRate}
+              fastMode={fastMode}
+              cacheSegments={cacheSegments}
+              onConfigChange={cpu => {
+                if (showB) setCopy({ ...copy, config: cpu })
+                else setConfig(cpu)
+                if (!copy) setPrefetchPolicy(PREFETCH_DEFAULTS[cpu] || 'none')
+              }}
+              onOptLevelChange={opt => showB ? setCopy({ ...copy, optLevel: opt }) : setOptLevel(opt)}
+              onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}
+              onCustomConfigChange={setCustomConfig}
+              onEventLimitChange={setEventLimit}
+              onSampleRateChange={setSampleRate}
+              onFastModeChange={setFastMode}
+              onCacheSegmentsChange={setCacheSegments}
+            />
+          )}
+          config={reportConfig}
+          customConfig={customConfig}
           targetSummary={targetSummary}
-          onRun={runAnalysis}
-          onOpenHardware={openHardwareExplorer}
-          onOpenWorkloads={openWorkloadCatalog}
-          onOpenExperiment={openExperimentModal}
+          onSetup={() => { setRunSetupOpen(true); setExamplesOpen(false) }}
+          onCompareCPUs={openComparisonWorkspace}
+          onOpenLab={() => navigateProductArea('lab')}
+          onSplit={copy || isEmbedMode ? undefined : splitEditor}
+          secondary={showB}
+          comparison={copy && (
+            <>
+              <div className="report-switch">
+                <button aria-pressed={!showB} onClick={() => setSide('A')}>Report A{primary.error ? ' · Error' : ''}</button>
+                <button aria-pressed={showB} onClick={() => setSide('B')}>Report B{secondary.error ? ' · Error' : ''}</button>
+                <span>{isLoading ? 'Running…' : primary.error || secondary.error ? 'Check diagnostics' :
+                  primary.result && secondary.result ? 'B relative to A' : 'Run both to compare'}</span>
+              </div>
+              {primary.result && secondary.result && <PairResults a={primary.result} b={secondary.result} />}
+            </>
+          )}
           isMobile={isMobile}
           mobilePane={mobilePane}
         />

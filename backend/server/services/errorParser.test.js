@@ -17,6 +17,7 @@ test('parseCompileErrors returns structured compile diagnostics with hints', () 
   assert.equal(parsed.type, 'compile_error');
   assert.equal(parsed.summary, '1 error');
   assert.equal(parsed.errors.length, 1);
+  assert.equal(parsed.errors[0].file, 'main.c');
   assert.equal(parsed.errors[0].line, 3);
   assert.equal(parsed.errors[0].column, 10);
   assert.equal(parsed.errors[0].severity, 'error');
@@ -25,6 +26,14 @@ test('parseCompileErrors returns structured compile diagnostics with hints', () 
   assert.equal(parsed.errors[0].sourceLine, 'return BROKEN_CALL;');
   assert.equal(parsed.errors[0].caret, '^');
   assert.deepEqual(parsed.errors[0].notes, ['expanded from macro KERNEL_ENTRY']);
+});
+
+test('diagnostics distinguish project files without exposing temporary paths', () => {
+  const { errors } = parseCompileErrors([
+    '/tmp/project/main.c:3:2: error: first',
+    'C:\\project\\helper.c:4:1: warning: second',
+  ].join('\n'), '/tmp/project/main.c');
+  assert.deepEqual(errors.map(e => e.file), ['main.c', 'helper.c']);
 });
 
 test('createErrorResponse reports native Hardware Lab rejections without usage text', () => {

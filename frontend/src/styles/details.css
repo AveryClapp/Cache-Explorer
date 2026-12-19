@@ -2,7 +2,7 @@
 .details-grid,
 .tlb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(192px, 100%), 1fr));
   gap: var(--space-3);
   margin-bottom: var(--space-4);
 }
@@ -19,8 +19,6 @@
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--accent);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
   margin-bottom: var(--space-3);
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--border);
@@ -66,8 +64,6 @@
   font-size: var(--text-2xs);
   color: var(--text-secondary);
   margin-bottom: var(--space-2);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .level-3c-bar {
@@ -158,44 +154,23 @@
   margin-bottom: var(--space-3);
 }
 
-/* When timing display is inside cache hierarchy, adjust styling */
-.cache-hierarchy .timing-display {
-  background: transparent;
-  border: none;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  margin-top: var(--space-4);
-  margin-bottom: 0;
-  padding-bottom: 0;
-}
-
 .timing-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-2);
+  justify-content: space-between;
+  gap: var(--space-1);
   margin-bottom: var(--space-2);
 }
 
-.timing-label {
-  font-family: var(--font-body);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
+.timing-label { font-size: var(--text-sm); font-weight: 550; }
+.timing-unit { width: 100%; color: var(--text-secondary); font-size: var(--text-sm); }
 
 .timing-value {
   font-family: var(--font-code);
   font-size: var(--text-md);
   font-weight: 600;
   color: var(--text-bright);
-}
-
-.timing-unit {
-  font-family: var(--font-code);
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
 }
 
 .timing-bar {

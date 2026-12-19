@@ -38,7 +38,14 @@ export function useComparison<T>(key: string) {
 
 export function readApiFailureMessage(data: unknown, fallback: string) {
   if (data && typeof data === 'object') {
-    const candidate = data as { message?: unknown; error?: unknown }
+    const candidate = data as { message?: unknown; error?: unknown; errors?: unknown }
+    if (Array.isArray(candidate.errors)) {
+      const first = candidate.errors.find(item => item?.severity === 'error') ?? candidate.errors[0]
+      if (typeof first?.message === 'string') {
+        const where = [first.file, first.line, first.column].filter(Boolean).join(':')
+        return `${where || 'Compilation failed'} — ${first.message}`
+      }
+    }
     if (typeof candidate.message === 'string' && candidate.message.trim()) return candidate.message
     if (typeof candidate.error === 'string' && candidate.error.trim()) return candidate.error
   }

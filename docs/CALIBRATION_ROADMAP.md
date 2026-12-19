@@ -56,7 +56,7 @@ Bundled examples exercise these claim shapes:
 
 | Packet | Profile | Example claim | Purpose |
 | --- | --- | --- | --- |
-| `intel14-conv2d-cache-hierarchy-example` | `intel14` | cache hierarchy Level 2 calibrated | Shows the narrow shape for cache hit-rate promotion. |
+| `intel-image-blur-cache-hierarchy-example` | `intel` | cache hierarchy Level 2 calibrated | Shows the narrow shape for cache hit-rate promotion. |
 | `zen4-pointer-chase-tlb-example` | `zen4` | TLB Level 2 calibrated | Shows page-size/TLB relationship evidence. |
 | `m3-stream-prefetch-example` | `m3` | prefetch Level 1 modeled, bandwidth Level 1 estimated | Keeps Apple counter limits explicit. |
 | `sapphirerapids-branch-frontend-example` | `sapphirerapids` | branch/frontend Level 1 estimated | Records directional evidence without claiming predictor internals. |
@@ -106,9 +106,9 @@ For a real-kernel spot check, prefer one small kernel with an explicit event
 limit and a known profile:
 
 ```bash
-./backend/scripts/cache-explore experiment examples/conv2d_kernel.c -O2 \
-  --variant direct \
-  --variant tiled:RUN_TILED=1 \
+./backend/scripts/cache-explore experiment examples/image_blur.c -O2 \
+  --variant row \
+  --variant column:RUN_COLUMN_MAJOR=1 \
   --configs educational,intel14,zen4,m3 \
   --limit 200000
 ```

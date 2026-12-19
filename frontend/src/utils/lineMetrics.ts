@@ -53,6 +53,17 @@ export function lineMetricValue(line: HotLine, metric: LineMetric): number {
   return lineMetricInfo(metric).read(line) ?? 0
 }
 
+// Both the editor and the ranking use all reported hot lines as the
+// denominator, even when the list is filtered to one source file.
+export function reportedTotal(lines: HotLine[], metric: LineMetric) {
+  const { read } = lineMetricInfo(metric)
+  return lines.reduce((sum, line) => sum + (read(line) ?? 0), 0) || 1
+}
+
+export function lineHeat(share: number) {
+  return share >= 0.25 ? 'bad' : share >= 0.05 ? 'warn' : 'low'
+}
+
 /** Metrics the result reports per line. Older results carry only L1 misses. */
 export function availableLineMetrics(lines: HotLine[]): LineMetric[] {
   return LINE_METRICS

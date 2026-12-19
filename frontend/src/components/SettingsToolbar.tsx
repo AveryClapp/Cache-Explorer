@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from 'react'
+import { Icon } from './Icon'
 import { StyledSelect } from './StyledSelect'
 import type { CustomCacheConfig } from '../types'
 import {
   HARDWARE_OPTIONS,
+  invalidCache,
   OPT_LEVEL_OPTIONS,
   PREFETCH_OPTIONS,
   LIMIT_OPTIONS,
@@ -38,6 +40,7 @@ const labelOf = (options: { value: string; label: string }[], value: string) =>
   options.find(option => option.value === value)?.label
 
 interface RunSetupButtonProps {
+  side?: 'A' | 'B'
   config: string
   optLevel: string
   prefetchPolicy: string
@@ -50,6 +53,7 @@ interface RunSetupButtonProps {
 
 /** Header control: shows the CPU profile and opt level, opens the run setup panel. */
 export function RunSetupButton({
+  side,
   config,
   optLevel,
   prefetchPolicy,
@@ -78,7 +82,8 @@ export function RunSetupButton({
       aria-expanded={open}
       aria-controls="settings-toolbar-advanced"
     >
-      <span className="run-setup-token">{configLabel}</span>
+      <Icon name="tune" />
+      <span className="run-setup-token">{side && `${side} · `}{configLabel}</span>
       <span className="run-setup-separator" aria-hidden="true">·</span>
       <span className="run-setup-token">{optLabel}</span>
       <span className="run-setup-caret" aria-hidden="true">▾</span>
@@ -87,6 +92,8 @@ export function RunSetupButton({
 }
 
 interface SettingsToolbarProps {
+  side?: 'A' | 'B'
+  onClose: () => void
   config: string
   optLevel: string
   prefetchPolicy: string
@@ -105,8 +112,10 @@ interface SettingsToolbarProps {
   onCacheSegmentsChange: (v: boolean) => void
 }
 
-/** The run setup panel, shown below the header while open. */
+/** Run settings occupy the analysis pane, keeping the source in view. */
 export function SettingsToolbar({
+  side,
+  onClose,
   config,
   optLevel,
   prefetchPolicy,
@@ -140,10 +149,14 @@ export function SettingsToolbar({
   const limitSelectValue = isCustomLimit ? 'custom' : String(eventLimit)
 
   return (
-    <div className="settings-toolbar">
+    <section className="settings-toolbar" aria-label="Run setup">
+      <div className="results-header">
+        <h2 className="results-title"><Icon name="tune" />Run setup{side && ` · ${side}`}</h2>
+        <button className="text-action" onClick={onClose}>Done</button>
+      </div>
       <div className="settings-toolbar-advanced run-setup-panel" id="settings-toolbar-advanced">
         <div className="toolbar-advanced-section run-target-section">
-          <span className="toolbar-advanced-label">Target</span>
+          <span className="toolbar-advanced-label">Processor and compiler</span>
           <div className="toolbar-run-controls">
             <div className="toolbar-group">
               <label>CPU profile</label>
@@ -156,7 +169,7 @@ export function SettingsToolbar({
             </div>
 
             <div className="toolbar-group">
-              <label>Opt</label>
+              <label>Optimization</label>
               <StyledSelect
                 label="Optimization level"
                 value={optLevel}
@@ -164,14 +177,8 @@ export function SettingsToolbar({
                 onChange={onOptLevelChange}
               />
             </div>
-          </div>
-        </div>
-
-        <div className="toolbar-advanced-section run-fidelity-section">
-          <span className="toolbar-advanced-label">Fidelity</span>
-          <div className="toolbar-run-controls">
             <div className="toolbar-group">
-              <label>Prefetch</label>
+              <label>Prefetch{side && ' (both)'}</label>
               <StyledSelect
                 label="Prefetch policy"
                 value={prefetchPolicy}
@@ -180,8 +187,14 @@ export function SettingsToolbar({
               />
             </div>
 
+          </div>
+        </div>
+
+        <div className="toolbar-advanced-section run-fidelity-section">
+          <span className="toolbar-advanced-label">Trace and simulation{side && ' · both'}</span>
+          <div className="toolbar-run-controls">
             <div className="toolbar-group">
-              <label title="Fast mode disables 3C miss classification for ~3x speedup">Mode</label>
+              <label title="Fast mode disables 3C miss classification for ~3x speedup">Miss classification</label>
               <StyledSelect
                 label="Simulation mode"
                 value={String(fastMode)}
@@ -191,19 +204,7 @@ export function SettingsToolbar({
             </div>
 
             <div className="toolbar-group">
-              <label title="Cache repeated loop segments - speeds up programs with tight loops (experimental)">Loops</label>
-              <button
-                className={`toolbar-toggle ${cacheSegments ? 'active' : ''}`}
-                onClick={() => onCacheSegmentsChange(!cacheSegments)}
-                title="Cache repeated loop segments - speeds up programs with tight loops (experimental)"
-                aria-pressed={cacheSegments}
-              >
-                ↺ Loop cache
-              </button>
-            </div>
-
-            <div className="toolbar-group">
-              <label>Sample</label>
+              <label>Sample rate</label>
               <StyledSelect
                 label="Sample rate"
                 value={String(sampleRate)}
@@ -213,7 +214,7 @@ export function SettingsToolbar({
             </div>
 
             <div className="toolbar-group">
-              <label>Limit</label>
+              <label>Event limit</label>
               {customLimitMode ? (
                 <div className="limit-custom-input">
                   <input
@@ -231,6 +232,7 @@ export function SettingsToolbar({
                           setCustomLimitText('')
                         }
                       } else if (e.key === 'Escape') {
+                        e.preventDefault()
                         setCustomLimitMode(false)
                         setCustomLimitText('')
                       }
@@ -243,7 +245,7 @@ export function SettingsToolbar({
                       setCustomLimitMode(false)
                       setCustomLimitText('')
                     }}
-                    className="define-input custom-limit"
+                    className="custom-limit"
                     aria-label="Custom event limit"
                   />
                 </div>
@@ -266,11 +268,17 @@ export function SettingsToolbar({
                 />
               )}
             </div>
+            <label className="loop-option">
+              <input type="checkbox" checked={cacheSegments} onChange={e => onCacheSegmentsChange(e.target.checked)} />
+              Reuse repeated loop segments
+            </label>
+            <p className="setup-note">Loop reuse speeds up simulation but disables CPU cycle estimates.</p>
           </div>
         </div>
 
         {config === 'custom' && (
           <div className="toolbar-advanced-section custom-cache-section">
+            {invalidCache(customConfig) && <p className="cache-error" role="alert">{invalidCache(customConfig)}</p>}
             <span className="toolbar-advanced-label">Custom cache</span>
             <div className="toolbar-cache-config">
               <div className="cache-config-group">
@@ -284,11 +292,11 @@ export function SettingsToolbar({
               <div className="cache-config-group">
                 <span className="cache-config-title">L1 data</span>
                 <select aria-label="L1 data size" value={customConfig.l1Size} onChange={e => onCustomConfigChange({ ...customConfig, l1Size: parseInt(e.target.value) })}>
-                  <option value={8192}>8 KB</option>
-                  <option value={16384}>16 KB</option>
-                  <option value={32768}>32 KB</option>
-                  <option value={49152}>48 KB</option>
-                  <option value={65536}>64 KB</option>
+                  <option value={8192}>8 KiB</option>
+                  <option value={16384}>16 KiB</option>
+                  <option value={32768}>32 KiB</option>
+                  <option value={49152}>48 KiB</option>
+                  <option value={65536}>64 KiB</option>
                 </select>
                 <select aria-label="L1 data associativity" value={customConfig.l1Assoc} onChange={e => onCustomConfigChange({ ...customConfig, l1Assoc: parseInt(e.target.value) })}>
                   <option value={4}>4-way</option>
@@ -300,11 +308,11 @@ export function SettingsToolbar({
               <div className="cache-config-group">
                 <span className="cache-config-title">L2</span>
                 <select aria-label="L2 size" value={customConfig.l2Size} onChange={e => onCustomConfigChange({ ...customConfig, l2Size: parseInt(e.target.value) })}>
-                  <option value={131072}>128 KB</option>
-                  <option value={262144}>256 KB</option>
-                  <option value={524288}>512 KB</option>
-                  <option value={1048576}>1 MB</option>
-                  <option value={2097152}>2 MB</option>
+                  <option value={131072}>128 KiB</option>
+                  <option value={262144}>256 KiB</option>
+                  <option value={524288}>512 KiB</option>
+                  <option value={1048576}>1 MiB</option>
+                  <option value={2097152}>2 MiB</option>
                 </select>
                 <select aria-label="L2 associativity" value={customConfig.l2Assoc} onChange={e => onCustomConfigChange({ ...customConfig, l2Assoc: parseInt(e.target.value) })}>
                   <option value={4}>4-way</option>
@@ -316,11 +324,11 @@ export function SettingsToolbar({
                 <span className="cache-config-title">L3</span>
                 <select aria-label="L3 size" value={customConfig.l3Size} onChange={e => onCustomConfigChange({ ...customConfig, l3Size: parseInt(e.target.value) })}>
                   <option value={0}>None</option>
-                  <option value={2097152}>2 MB</option>
-                  <option value={4194304}>4 MB</option>
-                  <option value={8388608}>8 MB</option>
-                  <option value={16777216}>16 MB</option>
-                  <option value={33554432}>32 MB</option>
+                  <option value={2097152}>2 MiB</option>
+                  <option value={4194304}>4 MiB</option>
+                  <option value={8388608}>8 MiB</option>
+                  <option value={16777216}>16 MiB</option>
+                  <option value={33554432}>32 MiB</option>
                 </select>
                 <select aria-label="L3 associativity" value={customConfig.l3Assoc} onChange={e => onCustomConfigChange({ ...customConfig, l3Assoc: parseInt(e.target.value) })} disabled={customConfig.l3Size === 0}>
                   <option value={8}>8-way</option>
@@ -333,6 +341,6 @@ export function SettingsToolbar({
           </div>
         )}
       </div>
-    </div>
+    </section>
   )
 }

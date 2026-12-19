@@ -1,4 +1,4 @@
-import { Fragment, useId, useState, useEffect } from 'react'
+import { Fragment, useId, useState, useLayoutEffect, useRef } from 'react'
 import type { SelectOption } from '../types'
 
 interface StyledSelectProps {
@@ -20,6 +20,7 @@ export function StyledSelect({
   const [isOpen, setIsOpen] = useState(false)
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
   const listId = useId()
+  const listRef = useRef<HTMLDivElement>(null)
   const selected = options.findIndex(option => option.value === value)
   const active = isOpen && options[highlightedIndex] ? `${listId}-${highlightedIndex}` : undefined
 
@@ -30,7 +31,7 @@ export function StyledSelect({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!isOpen) {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         open()
       }
@@ -38,7 +39,14 @@ export function StyledSelect({
     }
 
     switch (e.key) {
+      case 'Home':
+      case 'End':
+        e.preventDefault()
+        setHighlightedIndex(e.key === 'Home' ? 0 : options.length - 1)
+        break
       case 'Escape':
+        e.preventDefault()
+        e.stopPropagation()
         setIsOpen(false)
         break
       case 'ArrowDown':
@@ -49,6 +57,7 @@ export function StyledSelect({
         e.preventDefault()
         setHighlightedIndex(prev => Math.max(prev - 1, 0))
         break
+      case ' ':
       case 'Enter':
         e.preventDefault()
         if (highlightedIndex >= 0 && highlightedIndex < options.length) {
@@ -59,7 +68,32 @@ export function StyledSelect({
     }
   }
 
-  useEffect(() => {
+  // Anchor to the viewport so scrollable setup panels cannot clip options.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const anchor = list?.parentElement
+    if (!list || !anchor) return
+    const place = () => {
+      const rect = anchor.getBoundingClientRect()
+      const width = Math.min(innerWidth - 16, Math.max(220, rect.width))
+      list.style.width = `${width}px`
+      list.style.left = `${Math.min(rect.left, innerWidth - width - 8)}px`
+      const below = innerHeight - rect.bottom
+      const above = below < Math.min(list.scrollHeight, 280) + 12 && rect.top > below
+      list.style.maxHeight = `${Math.min(280, (above ? rect.top : below) - 12)}px`
+      list.style.top = `${above ? rect.top - list.offsetHeight - 4 : rect.bottom + 4}px`
+    }
+    place()
+    const panel = anchor.closest('.settings-toolbar-advanced')
+    panel?.addEventListener('scroll', place)
+    window.addEventListener('resize', place)
+    return () => {
+      panel?.removeEventListener('scroll', place)
+      window.removeEventListener('resize', place)
+    }
+  }, [isOpen])
+
+  useLayoutEffect(() => {
     if (active) document.getElementById(active)?.scrollIntoView({ block: 'nearest' })
   }, [active])
 
@@ -81,7 +115,7 @@ export function StyledSelect({
         <span className="styled-select-arrow" aria-hidden="true">▼</span>
       </div>
       {isOpen && (
-        <div id={listId} className="styled-select-dropdown" role="listbox" aria-label={label ?? placeholder}
+        <div ref={listRef} id={listId} className="styled-select-dropdown" role="listbox" aria-label={label ?? placeholder}
           onMouseDown={event => event.preventDefault()}>
           {options.map((option, idx) => (
             <Fragment key={option.value}>
@@ -93,6 +127,7 @@ export function StyledSelect({
                 onClick={() => { onChange(option.value); setIsOpen(false) }}
                 onMouseEnter={() => setHighlightedIndex(idx)}
                 role="option"
+                data-value={option.value}
                 aria-selected={idx === selected}
               >
                 {idx === selected && <span className="check-mark" aria-hidden="true">✓</span>}
