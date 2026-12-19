@@ -237,7 +237,7 @@ function mockResult() {
         { accesses: 19, misses: 3, fills: 2, touches: [7] },
       ],
     } },
-    cacheState: { l1d: [{ core: 0, sets: 64, ways: 12, lines: [{ s: 17, w: 1, v: 1, t: 'cafe', st: 'S', d: 0 }] }] },
+    cacheState: { l1d: [{ core: 0, sets: 64, ways: 12, lines: [{ s: 17, w: 1, v: 1, t: '0xcafe', st: 'M' }] }] },
     hotLines: [
       { file: '/tmp/cache-explorer-visual/main.c', line: 6, hits: 9000, misses: 4000, missRate: 0.308, memoryMisses: 40, stallCycles: 2000, branchMispredictions: 0 },
       { file: '/tmp/cache-explorer-visual/main.c', line: 9, hits: 12000, misses: 900, missRate: 0.07, memoryMisses: 700, stallCycles: 30000, branchMispredictions: 12 },
@@ -593,8 +593,9 @@ async function runVisualFlow(url, outputDir) {
   await toggle('Memory behavior')
   await toggle('Cache and timing')
   await page.locator('.set-pages').getByText('Next').click()
-  await page.getByRole('img', { name: /Set 17, way 1, S, tag 0xcafe/ }).focus()
+  await page.getByRole('img', { name: /Set 17, way 1, M, tag 0xcafe, dirty/ }).focus()
   await assertVisible('.cache-tooltip', 'keyboard cache line details')
+  await page.locator('.cache-tooltip').filter({ hasText: /Tag:\s*0xcafe\s*Dirty:\s*Yes/ }).waitFor({ timeout: 5000 })
   await toggle('Cache and timing')
 
   await page.getByRole('button', { name: 'Split', exact: true }).click()

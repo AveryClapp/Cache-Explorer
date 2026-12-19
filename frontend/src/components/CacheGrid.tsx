@@ -10,6 +10,9 @@ export interface CacheLineState {
   d?: number     // dirty bit
 }
 
+const lineTag = (line: CacheLineState) => '0x' + (line.t ?? '0').replace(/^0x/i, '')
+const isDirty = (line: CacheLineState) => line.d == null ? line.st === 'M' : !!line.d
+
 export interface CoreCacheState {
   core: number
   sets: number
@@ -152,7 +155,7 @@ export function CacheGrid({
                   key={way}
                   tabIndex={isValid ? 0 : undefined}
                   role="img"
-                  aria-label={`Set ${start+index}, way ${way}, ${state}${isValid ? `, tag 0x${line.t ?? '0'}, ${line.d ? 'dirty' : 'clean'}` : ''}`}
+                  aria-label={`Set ${start+index}, way ${way}, ${state}${isValid ? `, tag ${lineTag(line)}, ${isDirty(line) ? 'dirty' : 'clean'}` : ''}`}
                   onFocus={e => {
                     const box = e.currentTarget.getBoundingClientRect()
                     setHoveredLine(line)
@@ -218,12 +221,12 @@ export function CacheGrid({
           </div>
           {hoveredLine.t && (
             <div className="tooltip-row">
-              <strong>Tag:</strong> 0x{hoveredLine.t}
+              <strong>Tag:</strong> {lineTag(hoveredLine)}
             </div>
           )}
-          {hoveredLine.d !== undefined && (
+          {hoveredLine.v === 1 && (
             <div className="tooltip-row">
-              <strong>Dirty:</strong> {hoveredLine.d ? 'Yes' : 'No'}
+              <strong>Dirty:</strong> {isDirty(hoveredLine) ? 'Yes' : 'No'}
             </div>
           )}
         </div>
