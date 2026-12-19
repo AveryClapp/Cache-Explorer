@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmRemoval, runInSandbox } from '../sandbox.js';
+import { generateCacheKey } from '../cache.js';
+import { cleanupPending, confirmRemoval, runInSandbox, verifyRunnerIdle } from '../sandbox.js';
 
 test('cleanup retries when a container is still present and accepts verified absence', async () => {
   let calls = 0;
@@ -12,10 +13,34 @@ test('cleanup retries when a container is still present and accepts verified abs
 });
 
 test('cleanup fails closed if Docker is unreachable', async () => {
-  await assert.rejects(confirmRemoval('test', async () => { throw new Error(); }), /cleanup unavailable/);
+  await assert.rejects(confirmRemoval('test', async () => { throw new Error(); }), { statusCode: 503, type: 'sandbox_unavailable' });
+  assert.equal(cleanupPending(), true);
   await confirmRemoval('test', async () => ({}));
+  assert.equal(cleanupPending(), false);
 });
 
 test('pre-cancelled jobs do not launch Docker', async () => {
   await assert.rejects(runInSandbox({ signal: AbortSignal.abort() }), { cancelled: true });
+});
+
+test('restart refuses an outstanding runner job without removing it', async () => {
+  const calls = [];
+  await assert.rejects(verifyRunnerIdle(async args => {
+    calls.push(args);
+    return { stdout: 'previous-job' };
+  }), { statusCode: 503 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'ps');
+  assert.match(calls[0].at(-1), /^label=org\.hardware-explorer\.sandbox=/);
+  await verifyRunnerIdle(async () => ({ stdout: '' }));
+});
+
+test('elapsed aggregate deadline prevents launch', async () => {
+  await assert.rejects(runInSandbox({ deadline: performance.now() - 1 }), { timeout: true });
+});
+
+test('cache identity includes the resolved sandbox image', () => {
+  const key = sandboxImageId => generateCacheKey({ files: [], executor: 'sandbox', sandboxImageId });
+  assert.notEqual(key('one'), key('two'));
+  assert.notEqual(key('one'), key(undefined));
 });

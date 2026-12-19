@@ -3,7 +3,7 @@ import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { runSandboxPlan } from '../../backend/server/services/sandboxPlan.js'
-import { runInSandbox } from '../../backend/server/sandbox.js'
+import { runInSandbox, verifyRunnerIdle } from '../../backend/server/sandbox.js'
 
 const code = `
 #include <stdio.h>
@@ -18,6 +18,17 @@ int main(void) {
   return 200;
 }`
 const decorate = (data, options) => { data.sandbox = options.sandbox }
+
+test('restart rejects outstanding jobs owned by this runner', async () => {
+  const label = 'org.hardware-explorer.sandbox=' + (process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default')
+  const id = execFileSync('docker', ['create', '--label', label, 'cache-explorer-sandbox:latest'], { encoding: 'utf8' }).trim()
+  try {
+    await assert.rejects(verifyRunnerIdle(), { statusCode: 503 })
+  } finally {
+    execFileSync('docker', ['rm', id])
+  }
+  await verifyRunnerIdle()
+})
 
 test('the unprivileged sandbox can read input with a private host umask', async () => {
   const previous = process.umask(0o077)

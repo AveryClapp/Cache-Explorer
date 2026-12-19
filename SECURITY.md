@@ -14,7 +14,13 @@ Use `HARDWARE_EXPLORER_SANDBOX_IMAGE` to select an approved, locally loaded
 image by digest. The server resolves the image ID once at startup, never
 pulls during a request, and refuses new work after an unconfirmed cancellation
 until the container is gone. Inspect the logged container name on the Docker
-host and restore daemon access before retrying.
+host and restore daemon access before retrying. The service reports HTTP 503
+while cleanup is unconfirmed. A retry triggers another bounded cleanup check.
+
+Assign a stable, unique `HARDWARE_EXPLORER_RUNNER_ID` per replica sharing a
+Docker host (default `default`). The server refuses to start if jobs with the
+same label remain. Wait for automatic removal or inspect them on the host
+before restarting. Drain older, unlabeled versions before upgrading.
 
 ## Supported Versions
 

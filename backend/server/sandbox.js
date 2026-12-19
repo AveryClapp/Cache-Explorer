@@ -29,9 +29,43 @@ const exec = promisify(execFile);
 const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
 let imageId;
 const pendingCleanup = new Set();
+const runnerId = process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default';
+const ownerLabel = 'org.hardware-explorer.sandbox=' + runnerId;
+export const sandboxImageId = () => imageId;
+export const cleanupPending = () => pendingCleanup.size > 0;
+const unavailable = message => Object.assign(new Error(message), { statusCode: 503, type: 'sandbox_unavailable' });
+
+// Fail closed on a previous instance's live containers. Never remove a sibling
+// runner's work on startup. Docker --rm clears exited jobs automatically.
+export async function verifyRunnerIdle(run = docker) {
+  if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(runnerId)) {
+    throw unavailable('Invalid sandbox runner identity');
+  }
+  const { stdout } = await run(['ps', '-aq', '--filter', 'label=' + ownerLabel]);
+  if (stdout.trim()) throw unavailable('Outstanding sandbox jobs. Confirm cleanup before restarting.');
+}
+
+const removals = new Map();
+export function confirmRemoval(name, run = docker) {
+  if (!removals.has(name)) {
+    removals.set(name, removeContainer(name, run).finally(() => removals.delete(name)));
+  }
+  return removals.get(name);
+}
+
+// Cleanup has its own bounded deadline. Never add those retries to a new job.
+export function retryCleanup() {
+  for (const name of pendingCleanup) void confirmRemoval(name).catch(() => {});
+}
+
+export function checkAdmission() {
+  if (!cleanupPending()) return;
+  retryCleanup();
+  throw unavailable('Sandbox cleanup unavailable');
+}
 
 // Refuse further work when the daemon cannot confirm that cancelled runs are gone.
-export async function confirmRemoval(name, run = docker) {
+async function removeContainer(name, run) {
   pendingCleanup.add(name);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -47,7 +81,7 @@ export async function confirmRemoval(name, run = docker) {
     return;
   }
   console.error('Cannot confirm sandbox removal', name);
-  throw new Error('Sandbox cleanup unavailable');
+  throw unavailable('Sandbox cleanup unavailable');
 }
 
 export async function checkSandboxAvailable() {
@@ -101,9 +135,17 @@ export async function runInSandbox(options) {
     SANDBOX_CONFIG.timeout,
   );
 
-  if (signal?.aborted) throw { cancelled: true };
-  for (const name of pendingCleanup) await confirmRemoval(name);
-  if (!imageId && !await checkSandboxAvailable()) throw new Error('Sandbox image unavailable');
+  const deadline = Math.min(options.deadline ?? Infinity, performance.now() + executionTimeout);
+  function budget() {
+    if (signal?.aborted) throw { cancelled: true };
+    checkAdmission();
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw { timeout: true, exitCode: 124 };
+    return remaining;
+  }
+  budget();
+  if (!imageId && !await checkSandboxAvailable()) throw unavailable('Sandbox image unavailable');
+  budget();
   let interrupted = false;
   // Create temp directory for this execution
   const execId = randomUUID();
@@ -128,6 +170,7 @@ export async function runInSandbox(options) {
     const dockerArgs = [
       'run',
       '--pull=never',
+      '--label', ownerLabel,
       '--user', '65532:65532',
       '--memory-swap', SANDBOX_CONFIG.memoryLimit,
       '--rm',                                           // Remove container after execution
@@ -172,6 +215,7 @@ export async function runInSandbox(options) {
 
     // Run Docker container
     const result = await new Promise((resolve, reject) => {
+      const remaining = budget();
       const proc = spawn('docker', dockerArgs);
 
       const stdoutChunks = [];
@@ -188,7 +232,7 @@ export async function runInSandbox(options) {
       const timeoutHandle = setTimeout(() => {
         timedOut = true;
         stopContainer();
-      }, executionTimeout);
+      }, remaining);
       timeoutHandle.unref?.();
 
       const abortHandler = () => {

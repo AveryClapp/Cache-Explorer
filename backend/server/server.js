@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import * as yaml from 'js-yaml';
-import { checkSandboxAvailable } from './sandbox.js';
+import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, verifyRunnerIdle } from './sandbox.js';
 import { initDb, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
 import { getCachedResult, cacheResult, startCachePruning } from './cache.js';
 import { incCounter, recordDuration, getPrometheusMetrics, getHealthStatus } from './metrics.js';
@@ -77,6 +77,7 @@ function resultProvenance({
     ...existing,
     resultKind: 'simulated',
     executor: sandbox ? 'sandbox' : 'direct-dev',
+    ...(sandbox && { sandboxImageId: sandboxImageId() }),
     cached,
     hardwareProfile: {
       id: profile?.id || config,
@@ -283,6 +284,7 @@ async function initializeExecutionMode() {
     return;
   }
 
+  await verifyRunnerIdle();
   sandboxAvailable = await checkSandboxAvailable();
   if (sandboxAvailable) {
     console.log('Docker sandbox: ENABLED (secure mode)');
@@ -293,13 +295,14 @@ async function initializeExecutionMode() {
 }
 
 function sandboxStatusSnapshot() {
+  const blocked = sandboxConfigured && cleanupPending();
   return {
     configured: sandboxConfigured,
-    available: sandboxAvailable,
+    available: sandboxAvailable && !blocked,
     mode: sandboxAvailable ? 'sandbox' : 'direct',
     publicMode: deploymentSecurity.deploymentMode,
     runner: sandboxAvailable ? 'docker' : 'direct',
-    message: sandboxAvailable
+    message: blocked ? 'Sandbox cleanup pending.' : sandboxAvailable
       ? 'Docker sandbox is enabled and available.'
       : sandboxConfigured
         ? 'Docker sandbox was requested but is unavailable.'
@@ -387,6 +390,7 @@ app.post('/compile', async (req, res) => {
   const start = Date.now();
   incCounter('requests', { type: 'compile' });
   try {
+    if (sandboxAvailable) checkAdmission();
     const plan = prepareCompile(req.body, sandboxAvailable);
     let cached;
     try {
@@ -561,9 +565,12 @@ app.post(['/compare', '/experiment'], async (req, res) => {
 app.get('/health', (req, res) => {
   const health = getHealthStatus();
   const sandboxStatus = sandboxStatusSnapshot();
-  res.json({
+  const blocked = sandboxConfigured && !sandboxStatus.available;
+  if (blocked) retryCleanup();
+  res.status(blocked ? 503 : 200).json({
     ...health,
-    sandbox: sandboxStatus.available ? 'enabled' : 'disabled',
+    ...(blocked && { status: 'degraded' }),
+    sandbox: blocked ? 'unavailable' : sandboxStatus.available ? 'enabled' : 'disabled',
     mode: sandboxStatus.publicMode,
     sandboxStatus,
     config: {
