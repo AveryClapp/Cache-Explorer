@@ -2,6 +2,8 @@
 .traceCompleteness as $trace | (.levels.l1d // .levels.l1) as $l1 |
 (.events | type == "number" and . > 0) and
 ($l1.hitRate | type == "number" and . >= 0 and . <= 1) and
+($l1.hits | type == "number" and . >= 0 and floor == .) and
+($l1.misses | type == "number" and . >= 0 and floor == .) and
 ($l1.hits + $l1.misses > 0) and
 $trace.endMarker == true and $trace.limitReached == false and
 ($trace.countMismatch != true) and

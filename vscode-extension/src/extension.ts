@@ -1,11 +1,13 @@
 import * as vscode from 'vscode';
 import { CacheExplorerProvider } from './cacheExplorerProvider';
-import { profileCurrentFile } from './profileCommand';
+import { profileCurrentFile, registerAnnotations } from './profileCommand';
 
 let cacheExplorerProvider: CacheExplorerProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
   console.log('Hardware Explorer extension is now active');
+
+  registerAnnotations(context);
 
   // Create the provider for the results panel
   cacheExplorerProvider = new CacheExplorerProvider(context.extensionUri);

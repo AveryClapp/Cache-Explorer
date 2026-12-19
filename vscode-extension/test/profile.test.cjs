@@ -29,3 +29,46 @@ test('websocket reports use event counts, fractional hit rates and partial trace
   assert.match(warning({ countMismatch: true }), /Incomplete/);
   assert.match(warning({ limitReached: true }), /limit reached/);
 });
+
+test('line hints belong to this input, omit partial traces, and cover middle rates', () => {
+  const { lineHints } = require('../out/profileData');
+  const row = { file: 'C:\\tmp\\cache-explorer-abc\\main.c', line: 1, hits: 17, misses: 3, missRate: 0.15 };
+  const result = { levels: { l1d: {}, l2: {} }, hotLines: [
+    row, { ...row, hits: 0, misses: 0, missRate: 0 }, { ...row, file: '/other/main.c' }, { ...row, file: 'main.cpp' }, { ...row, line: 4 },
+  ] };
+  assert.deepEqual(lineHints(result, 'c', 3), [
+    { index: 0, severity: 1, title: '85.0% L1 hit rate · 3 misses', suggestions: [] },
+  ]);
+  assert.deepEqual(lineHints({ ...result, traceCompleteness: { limitReached: true } }, 'c', 3), []);
+});
+
+test('an edit or close while connecting prevents reading or sending source', async () => {
+  const { EventEmitter } = require('node:events');
+  const { compileFunction } = require('node:vm');
+  const { readFileSync } = require('node:fs');
+  let socket;
+  class Socket extends EventEmitter {
+    constructor() { super(); socket = this; }
+    send() { assert.fail('unexpected source transmission'); }
+    close() {}
+  }
+  const api = {
+    EventEmitter, ThemeColor: class {}, ProgressLocation: {},
+    workspace: { getConfiguration: () => ({ get() {} }) },
+    window: {
+      createTextEditorDecorationType() {},
+      withProgress: (_, run) => run({ report() {} }, { onCancellationRequested() {} }),
+    },
+  };
+  const imports = { vscode: api, ws: Socket, './profileData': require('../out/profileData') };
+  const code = readFileSync(require.resolve('../out/profileCommand'), 'utf8');
+  const commands = {};
+  compileFunction(code, ['exports', 'require'])(commands, id => imports[id]);
+  for (const change of [{ version: 2 }, { isClosed: true }]) {
+    const doc = { version: 1, getText() { assert.fail('unexpected read'); } };
+    const result = commands.profileCurrentFile(doc);
+    Object.assign(doc, change);
+    socket.emit('open');
+    assert.equal(await result, null);
+  }
+});

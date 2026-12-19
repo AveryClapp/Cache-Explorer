@@ -74,3 +74,24 @@ export function reportView(result: CacheResult) {
       .slice(0, 10).map(line => ({ ...line, rate: percent(line.missRate) })),
   };
 }
+
+export function lineHints(result: CacheResult, language: string, lineCount: number) {
+  if (reportView(result).warning) return [];
+  const ext = language === 'rust' ? 'rs' : language;
+  return (result.hotLines ?? []).filter(row => {
+    const path = typeof row.file === 'string' ? row.file.replace(/\\/g, '/') : '';
+    const name = path?.split('/').pop();
+    return (name === `main.${ext}` || name === `input.${ext}`) &&
+      (path === name || path === '/workspace/input.' + ext || /\/cache-explorer-[^/]+\/[^/]+$/.test(path)) &&
+      Number.isInteger(row.line) && row.line > 0 && row.line <= lineCount &&
+      Number.isFinite(row.missRate) && row.missRate >= 0 && row.missRate <= 1 &&
+      Number.isSafeInteger(row.hits) && row.hits >= 0 && row.hits + row.misses > 0 &&
+      Number.isSafeInteger(row.misses) && row.misses >= 0;
+  }).map(row => ({
+    index: row.line - 1,
+    severity: row.missRate > 0.20 ? 2 : row.missRate < 0.05 ? 0 : 1,
+    title: `${percent(1 - row.missRate)} L1 hit rate · ${row.misses} misses`,
+    suggestions: (result.suggestions ?? []).filter(s => s.file === row.file && s.line === row.line)
+      .map(s => [s.message, s.fix].filter(Boolean).join(' ')),
+  }));
+}
