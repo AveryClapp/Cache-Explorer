@@ -1,5 +1,7 @@
 """Replay generated reference traces. Only compare binaries built on the same runner."""
 import argparse
+from datetime import datetime, timezone
+import platform
 import json
 import os
 from pathlib import Path
@@ -85,6 +87,10 @@ def main():
     if args.base:
         binaries["base"] = args.base.resolve()
     report = {"seed": args.seed, "binary_bytes": {k: b.stat().st_size for k, b in binaries.items()}, "cases": []}
+    report.update(timestamp=datetime.now(timezone.utc).isoformat(), commit=os.getenv("GITHUB_SHA", "local"),
+                  platform=platform.system() + "-" + platform.machine())
+    if os.getenv("REPLAY_BUILD_SECONDS"):
+        report["build_seconds"] = float(os.environ["REPLAY_BUILD_SECONDS"])
     failed = False
     cases = [(name, 10000) for name in ("sequential", "mixed", "unaligned", "sharing", "stride")]
     cases.append(("mixed", 1000000))
@@ -117,6 +123,7 @@ def main():
             for key, samples in trials.items():
                 if key == "base" and invalid:
                     case["base_error"] = invalid
+                    failed |= count == 1000000 and repeats >= 3
                     continue
                 duration = median(s[0] for s in samples)
                 case[key] = {"seconds": duration, "events_per_second": round(count / duration),
@@ -129,7 +136,7 @@ def main():
             report["cases"].append(case)
     print(json.dumps(report, indent=2))
     if failed:
-        sys.exit("Median 1M replay exceeded the base by more than 20%")
+        sys.exit("The 1M replay baseline was invalid or the candidate exceeded it by more than 20%")
 
 
 if __name__ == "__main__":

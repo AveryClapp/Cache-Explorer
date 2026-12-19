@@ -4,6 +4,7 @@ on:
     paths:
       - backend/cache-simulator/**
       - benchmarks/regression.py
+      - benchmarks/replay_history.py
       - .github/workflows/replay.yml
   schedule:
     - cron: '17 4 * * *'
@@ -30,6 +31,9 @@ jobs:
           ctest --test-dir build --output-on-failure
           python3 benchmarks/regression.py build/cache-sim --runs 1 --seed "$GITHUB_RUN_NUMBER"
   performance:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -54,7 +58,19 @@ jobs:
           fi
           cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
           /usr/bin/time -f %e -o build-seconds.txt cmake --build build --parallel 3 --target cache-sim
-          python3 benchmarks/regression.py build/cache-sim "${args[@]}" > replay.json
+          REPLAY_BUILD_SECONDS="$(cat build-seconds.txt)" python3 benchmarks/regression.py build/cache-sim "${args[@]}" > replay.json
+      - name: Chart the last ten successful scheduled replays
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p recent
+          gh run list --workflow replay.yml --event schedule --branch main --status success --limit 10 --json databaseId --jq '.[].databaseId' > ids
+          while read -r id; do
+            gh run download "$id" --pattern 'replay-*' --dir "recent/$id" || echo "::warning::Replay artifact unavailable for $id"
+          done < ids
+          shopt -s nullglob
+          python3 benchmarks/replay_history.py replay.json recent/*/*/replay.json
       - name: Summarize replay
         if: always() && hashFiles('replay.json') != ''
         run: |
@@ -70,3 +86,5 @@ jobs:
           path: |
             replay.json
             build-seconds.txt
+            history.json
+            history.html
