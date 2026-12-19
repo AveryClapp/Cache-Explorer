@@ -16,6 +16,7 @@ import type { ProductArea } from './utils/productArea'
 import { RunSetupButton, SettingsToolbar } from './components/SettingsToolbar'
 import { EnvironmentStatus } from './components/EnvironmentStatus'
 import { ExamplesSidebar } from './components/ExamplesSidebar'
+import { snapshot } from './utils/snapshot'
 import { ExportMenu } from './components/ExportMenu'
 import { invalidCache, isApple, RUN_SHORTCUT_LABEL } from './constants/options'
 import { Icon } from './components/Icon'
@@ -1289,9 +1290,14 @@ function App() {
     navigateProductArea('analyze')
   }
 
+  const reports = !result || outdated || isLoading || isEmbedMode ? undefined
+    : copy && paired && !primary.outdated && !secondary.outdated
+      ? [snapshot(paired.a, 'A', config + ' ' + optLevel), snapshot(paired.b, 'B', copy.config + ' ' + copy.optLevel)]
+      : [snapshot(result, 'Current', reportConfig + ' ' + reportOpt)]
+
   const resultActions = (
     <div className="results-actions">
-      {result && <ExportMenu onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
+      {result && <ExportMenu reports={reports} selected={showB && reports?.length === 2 ? 1 : 0} onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
       {isEmbedMode && <button className="btn btn-small btn-primary" onClick={isLoading ? cancelAnalysis : runAnalysis}>
         {isLoading ? 'Cancel' : 'Run analysis'}
       </button>}

@@ -100,3 +100,32 @@
   overflow-y: auto;
   padding: var(--space-4);
 }
+
+.run-report {
+  margin: auto;
+  padding: var(--space-5);
+  max-width: min(94vw, 68rem);
+  max-height: 90dvh;
+  overflow: auto;
+  color: var(--text-primary);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font: var(--text-md) var(--font-body);
+}
+.run-report::backdrop { background: var(--backdrop); }
+.run-report p { margin: var(--space-3) 0; color: var(--text-secondary); }
+.run-report a { color: var(--accent); }
+.report-scroll { overflow-x: auto; }
+.run-report table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.run-report :is(th, td) {
+  text-align: right;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+}
+.run-report th:first-child { text-align: left; position: sticky; left: 0; background: var(--panel); }
+.run-report meter { display: block; width: 100%; }
+.report-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.shared-report { margin: 5vh auto; }

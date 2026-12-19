@@ -1890,6 +1890,26 @@ async function verifyInlineSplit(url) {
   await assertVisible(rows.getByText(/25\.0%/).first(), 'cycle delta')
   assert(requests[0].code && requests[0].code === requests[1].code, 'both sides should start with the open source')
   assert(requests.some(r => r.optLevel === '-O0') && requests.some(r => r.optLevel === '-O2'), 'optimization comparison')
+  await pair.locator('.export-menu summary').click()
+  await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
+  const report = page.getByRole('dialog', { name: 'Run comparison' })
+  await assertVisible(report.getByText('Estimated cycles'), 'comparison report')
+  page.once('dialog', d => d.accept('First trial'))
+  await report.getByText('Save B', { exact: true }).click()
+  await assertVisible(report.getByText('First trial', { exact: true }), 'saved report')
+  await report.getByText('Copy report link').click()
+  const link = await page.evaluate(() => window.__copiedText)
+  assert(link.includes('#report=') && !decodeURIComponent(link).includes('main.c'), 'share summary without program text')
+  const viewer = await browser.newPage()
+  try {
+    await viewer.goto(link)
+    await assertVisible(viewer.getByText('First trial', { exact: true }), 'read-only report link')
+    assert(!await viewer.locator('.monaco-editor').count(), 'summary never loads an editor')
+  } finally {
+    await viewer.close()
+  }
+  await report.getByText('Clear saved runs').click()
+  await report.getByText('Done').click()
   await pair.getByLabel('CPU B').selectOption('amd')
   assert(!await rows.isVisible(), 'changing a CPU must invalidate results')
   for (const [index, pane] of ['original', 'modified'].entries()) {

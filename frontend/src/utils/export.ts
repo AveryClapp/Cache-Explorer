@@ -10,7 +10,7 @@ function dateStamp() {
   return new Date().toISOString().slice(0, 10)
 }
 
-function downloadText(filename: string, text: string, type: string) {
+export function downloadText(filename: string, text: string, type: string) {
   const blob = new Blob([text], { type })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -33,7 +33,7 @@ function csvCell(value: unknown) {
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
-function csvRow(values: unknown[]) {
+export function csvRow(values: unknown[]) {
   return values.map(csvCell).join(',')
 }
 
