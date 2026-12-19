@@ -87,7 +87,7 @@ function socketRun(payload) {
 }
 
 const request = { code: 'int main(void) { return 200; }', config: 'custom', customConfig: { l3Size: 0 } }
-const response = await fetch('http://' + host + '/compile', {
+const response = await fetch('http://' + host + '/compile/', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
 })
 const http = await response.json()
@@ -104,7 +104,7 @@ for (const invalid of [null, { code: 'int main(){broken}' }]) {
 }
 
 // Numeric zero and a capped trace must survive the comparison path.
-const compare = await fetch('http://' + host + '/compare', {
+const compare = await fetch('http://' + host + '/compare/', {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
     code: '#if COUNT != 0\n#error COUNT must be zero\n#endif\nint main(void){volatile int n = COUNT; return n;}',
@@ -117,7 +117,7 @@ assert.equal(capped.configs.educational.traceCompleteness.limitReached, true)
 assert.equal(capped.provenance.fidelity.trace, 'limited')
 
 async function postExperiment(body) {
-  const response = await fetch(`http://127.0.0.1:${process.env.TEST_PORT}/experiment`, {
+  const response = await fetch(`http://127.0.0.1:${process.env.TEST_PORT}/experiment/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

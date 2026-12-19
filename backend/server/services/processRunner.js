@@ -149,6 +149,9 @@ export function runManagedProcess(command, args, options = {}) {
     });
 
     proc.on('close', (exitCode) => {
+      // A leader can exit before descendants with their own stdio. Finish
+      // cancellation while the group is still tracked, before freeing the slot.
+      if (forceKillTimer && useProcessGroup && proc.pid) killProcess('SIGKILL');
       untrackGroup();
       if (timeoutId) clearTimeout(timeoutId);
       if (forceKillTimer) clearTimeout(forceKillTimer);

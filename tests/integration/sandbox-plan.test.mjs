@@ -40,6 +40,15 @@ test('output budget terminates a real sandbox and skips pending profiles', async
   assert.deepEqual(report.summary, [])
 })
 
+test('inner sandbox deadline rejects partial output but exit status 124 is valid', async () => {
+  const returned = await runInSandbox({ code: 'int main(void) { volatile int n = 124; return n; }' })
+  assert.equal(JSON.parse(returned.stdout).traceCompleteness.endMarker, true)
+  await assert.rejects(runInSandbox({
+    code: 'int main(void) { volatile unsigned n = 0; for (;;) ++n; }',
+    timeout: 35000, eventLimit: 50,
+  }), error => error.timeout === true && error.exitCode === 124)
+})
+
 test('timeouts and user cancellation terminate a running container', async () => {
   const options = { code: 'int main(void) { for (;;) {} }', eventLimit: 50 }
   await assert.rejects(runInSandbox({ ...options, timeout: 1500 }), err => err.timeout === true)

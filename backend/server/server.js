@@ -183,26 +183,21 @@ function aggregateProvenance(existing = {}, next) {
   };
 }
 
-const RATE_LIMITED_HTTP_ROUTES = [
-  { method: 'POST', pattern: /^\/compile$/ },
-  { method: 'POST', pattern: /^\/compare$/ },
-  { method: 'POST', pattern: /^\/experiment$/ },
-  { method: 'POST', pattern: /^\/shorten$/ },
-  { method: 'POST', pattern: /^\/api\/share$/ },
-  { method: 'GET', pattern: /^\/api\/workloads\/verify$/ },
-];
-
-function isRateLimitedHttpRequest(req) {
-  return RATE_LIMITED_HTTP_ROUTES.some(route =>
-    route.method === req.method && route.pattern.test(req.path)
-  );
+// Match Express defaults (case insensitive, optional trailing slash) for
+// admission, validation and dispatch. HEAD also invokes registered GET handlers.
+function routePath(req) {
+  return req.path.toLowerCase().replace(/\/$/, '');
 }
 
 function isExecutionHttpRequest(req) {
-  return (
-    (req.method === 'POST' && ['/compile', '/compare', '/experiment'].includes(req.path))
-    || (req.method === 'GET' && req.path === '/api/workloads/verify')
-  );
+  const path = routePath(req);
+  return (req.method === 'POST' && ['/compile', '/compare', '/experiment'].includes(path))
+    || (['GET', 'HEAD'].includes(req.method) && path === '/api/workloads/verify');
+}
+
+function isRateLimitedHttpRequest(req) {
+  return isExecutionHttpRequest(req)
+    || (req.method === 'POST' && ['/shorten', '/api/share'].includes(routePath(req)));
 }
 
 function httpError(status, message, type = 'validation_error') {
@@ -341,7 +336,7 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
-  if (req.body?.hardwareLab !== undefined && req.path !== '/compile') {
+  if (req.body?.hardwareLab !== undefined && routePath(req) !== '/compile') {
     return res.status(400).json({ type: 'validation_error', error: 'Hardware Lab overrides are supported only by batch /compile.' });
   }
   next();
@@ -524,7 +519,7 @@ async function compareVariants(req, configs, variants) {
 
 app.post(['/compare', '/experiment'], async (req, res) => {
   const start = Date.now();
-  const experiment = req.path === '/experiment';
+  const experiment = routePath(req) === '/experiment';
   const type = experiment ? 'experiment' : 'compare';
   incCounter('requests', { type });
   let plan;

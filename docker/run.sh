@@ -216,6 +216,10 @@ if [[ "$LANGUAGE" != zig ]]; then SIM_ARGS+=(--expect-trace-end); fi
 if [[ "$FAST_MODE" == 1 ]]; then SIM_ARGS+=(--fast); fi
 if [[ "$CACHE_SEGMENTS" == 1 ]]; then SIM_ARGS+=(--cache-segments); fi
 
-# The simulator is the last pipeline stage. Non-zero program return values
-# are valid, and the trace marker reports abnormal termination or timeout.
-timeout 10s "$OUTPUT_BIN" 3>&1 >/dev/null 2>/dev/null | "$SIM" "${SIM_ARGS[@]}"
+# A legitimate program can return any byte, including 124. Normalize its
+# return inside timeout so a deadline is distinct even without a Zig trailer.
+set +e
+timeout -k 1s 10s sh -c '"$1"; exit 0' _ "$OUTPUT_BIN" 3>&1 >/dev/null 2>/dev/null | "$SIM" "${SIM_ARGS[@]}"
+status=("${PIPESTATUS[@]}")
+if (( status[0] != 0 )); then exit "${status[0]}"; fi
+exit "${status[1]}"

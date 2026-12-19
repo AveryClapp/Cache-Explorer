@@ -61,13 +61,15 @@ test('runProcess cancellation terminates descendant processes', async () => {
   const resultPromise = runProcess(process.execPath, [
     '-e',
     `const { spawn } = require('node:child_process');
-     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
-     process.stdout.write(String(child.pid));
+     const child = spawn(process.execPath, ['-e',
+       "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 10000)"
+     ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+     child.once('message', () => { child.disconnect(); process.stdout.write(String(child.pid)); });
      setInterval(() => {}, 10000);`,
   ], {
     timeout: 5000,
     maxOutputBuffer: 1024,
-    gracefulKillDelayMs: 10,
+    gracefulKillDelayMs: 1000,
     signal: controller.signal,
     onStdout(chunk) {
       descendantPid = Number(chunk.trim());

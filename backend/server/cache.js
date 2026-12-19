@@ -14,8 +14,8 @@ let pruneInterval = null;
  */
 export function generateCacheKey(inputs) {
   const normalized = {
-    // Older Rust entries may have been compiled with a hardcoded optimization level.
-    schemaVersion: inputs.language === 'rust' ? 7 : 6,
+    // Invalidate older multicore counts and potentially timed-out sandbox results.
+    schemaVersion: 8,
     language: inputs.language,
     files: inputs.files.map(f => ({ name: f.name, code: f.code, language: f.language })),
     config: inputs.config,

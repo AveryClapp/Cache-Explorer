@@ -240,7 +240,7 @@ export async function runInSandbox(options) {
         await containerCleanup;
         const stdout = Buffer.concat(stdoutChunks).toString();
         const stderr = Buffer.concat(stderrChunks).toString();
-        if (timedOut) {
+        if (timedOut || exitCode === 124) {
           reject({
             stderr: 'Execution timed out',
             exitCode: 124,
