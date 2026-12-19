@@ -69,11 +69,11 @@ test('profile aliases resolve to their canonical profile objects', () => {
   }
 });
 
-test('calibrated Xeon profile keeps narrow calibration claims', () => {
+test('historical Xeon measurements do not imply current calibration', () => {
   const profile = getHardwareProfile('xeon8488c');
   assert.ok(profile);
-  assert.equal(profile.modelConfidence, 'calibrated');
-  assert.equal(profile.modelContract.fields.cacheHierarchy.status, 'calibrated');
+  assert.equal(profile.modelConfidence, 'directional');
+  assert.equal(profile.modelContract.fields.cacheHierarchy.status, 'modeled');
   assert.equal(profile.modelContract.fields.cacheTiming.status, 'estimated');
   assert.equal(profile.modelContract.fields.dependencyModel.status, 'unsupported');
 });

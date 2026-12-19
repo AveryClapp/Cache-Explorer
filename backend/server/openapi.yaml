@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
-  title: Cache Explorer API
+  title: Hardware Explorer Preview API
   version: 1.0.0
   description: |
-    Cache Explorer is a visual cache profiler that shows how code interacts with CPU cache hierarchies.
-    This API provides endpoints for compiling and profiling C/C++/Rust code, sharing code snippets,
-    and monitoring server health.
+    Hardware Explorer is a Preview, local-first CPU performance modeling workbench for source code.
+    It is not a GPU, storage, or network model, and its cycle estimates are not cycle-accurate simulation.
+    This API provides endpoints for compiling and profiling supported source code, comparing directional
+    CPU profiles, sharing local analysis state, and monitoring server health.
   contact:
-    name: Cache Explorer
+    name: Hardware Explorer
   license:
     name: MIT
 
@@ -241,13 +242,13 @@ paths:
             example:
               code: |
                 #include <stdio.h>
-                #ifndef RUN_TILED
-                #define RUN_TILED 0
+                #ifndef RUN_COLUMN_MAJOR
+                #define RUN_COLUMN_MAJOR 0
                 #endif
-                int main() { printf("%d\n", RUN_TILED); return 0; }
+                int main() { printf("%d\n", RUN_COLUMN_MAJOR); return 0; }
               language: c
               optLevel: "-O2"
-              variants: [direct, "tiled:RUN_TILED=1"]
+              variants: [row, "column:RUN_COLUMN_MAJOR=1"]
               configs: [educational, intel14]
               limit: 200000
       responses:
@@ -997,10 +998,10 @@ components:
       properties:
         id:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         description:
           type: string
-          example: Direct vs tiled 3x3 convolution on the Intel 14th Gen profile.
+          example: Row-major versus column-major image blur on Intel.
         identity:
           $ref: '#/components/schemas/WorkloadIdentity'
         stress:
@@ -1015,7 +1016,7 @@ components:
           example: [threaded, coherence]
         example:
           type: string
-          example: examples/conv2d_kernel.c
+          example: examples/image_blur.c
         language:
           type: string
           example: c
@@ -1024,7 +1025,7 @@ components:
           example: "-O2"
         config:
           type: string
-          example: intel14
+          example: intel
         limit:
           type: integer
           example: 200000
@@ -1045,16 +1046,16 @@ components:
       properties:
         id:
           type: string
-          example: tiled
+          example: column
         example:
           type: string
-          example: examples/conv2d_kernel.c
+          example: examples/image_blur.c
         optLevel:
           type: string
           example: "-O2"
         config:
           type: string
-          example: intel14
+          example: intel
         limit:
           type: integer
           example: 200000
@@ -1065,7 +1066,7 @@ components:
           type: array
           items:
             type: string
-          example: [RUN_TILED=1]
+          example: [RUN_COLUMN_MAJOR=1]
 
     WorkloadRelationship:
       type: object
@@ -1075,7 +1076,7 @@ components:
           example: levels.l2.hitRate
         relationship:
           type: string
-          example: tiled > direct
+          example: row > column
         missingValue:
           type: number
           nullable: true
@@ -1090,7 +1091,7 @@ components:
       properties:
         manifestPath:
           type: string
-          example: benchmarks/workloads/conv2d-intel14.json
+          example: benchmarks/workloads/image-blur-stencil-intel.json
         manifestSha256:
           type: string
           example: 3d8cf6f9a07c2785b8af423e98e7d846f7f0bd65fef0b826d0a24d51dcb1357f
@@ -1104,7 +1105,7 @@ components:
       properties:
         path:
           type: string
-          example: examples/conv2d_kernel.c
+          example: examples/image_blur.c
         exists:
           type: boolean
           example: true
@@ -1238,13 +1239,13 @@ components:
       properties:
         workload:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         metric:
           type: string
           example: levels.l2.hitRate
         relationship:
           type: string
-          example: tiled > direct
+          example: row > column
         leftValue:
           type: number
           nullable: true
@@ -1276,7 +1277,7 @@ components:
       properties:
         id:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         durationMs:
           type: integer
           example: 4821
@@ -1315,7 +1316,7 @@ components:
       properties:
         id:
           type: string
-          example: conv2d-intel14
+          example: image-blur-stencil-intel
         description:
           type: string
         identity:
@@ -1363,13 +1364,13 @@ components:
           example: levels.l2.hitRate
         relationship:
           type: string
-          example: tiled > direct
+          example: row > column
         leftVariant:
           type: string
-          example: tiled
+          example: column
         rightVariant:
           type: string
-          example: direct
+          example: row
         operator:
           type: string
           example: ">"
@@ -1514,7 +1515,7 @@ components:
               items:
                 type: string
               default: [baseline]
-              example: [direct, "tiled:RUN_TILED=1"]
+              example: [row, "column:RUN_COLUMN_MAJOR=1"]
 
     SourceFile:
       type: object
@@ -1592,7 +1593,9 @@ components:
             $ref: '#/components/schemas/CacheEvent'
         hotLines:
           type: array
-          description: Source lines with most cache activity
+          description: >-
+            Top source lines by each per-line metric (L1 misses, memory misses,
+            stall cycles, branch mispredictions), ordered by L1 misses
           items:
             $ref: '#/components/schemas/HotLine'
         suggestions:
@@ -1600,6 +1603,39 @@ components:
           description: Optimization suggestions
           items:
             type: string
+        traceCompleteness:
+          $ref: '#/components/schemas/TraceCompleteness'
+
+    TraceCompleteness:
+      type: object
+      description: >-
+        Whether the LLVM runtime trace is complete. Present only for
+        instrumented runs (cache-sim --expect-trace-end); absent for Pin,
+        binary and hand-written traces.
+      required: [endMarker, limitReached, eventsEmitted, eventsObserved]
+      properties:
+        endMarker:
+          type: boolean
+          description: >-
+            False when the program terminated abnormally (crash or signal)
+            before the runtime wrote its end-of-trace trailer; results then
+            cover only the events traced before it stopped.
+          example: true
+        limitReached:
+          type: boolean
+          description: True when the event limit cut the trace off.
+          example: false
+        countMismatch:
+          type: boolean
+          description: The number of parsed records differs from the runtime trailer.
+        eventsEmitted:
+          type: integer
+          description: Events written to the trace and simulated
+          example: 500
+        eventsObserved:
+          type: integer
+          description: Events the program generated, including those past the limit
+          example: 500
 
     CompareResult:
       type: object
@@ -1670,7 +1706,7 @@ components:
         baselineVariant:
           type: string
           description: First variant, used as the per-profile delta baseline
-          example: direct
+          example: row
         summary:
           type: array
           description: Flattened variant/profile experiment summary
@@ -1689,10 +1725,10 @@ components:
           properties:
             variant:
               type: string
-              example: tiled
+              example: column
             variantSpec:
               type: string
-              example: "tiled:RUN_TILED=1"
+              example: "column:RUN_COLUMN_MAJOR=1"
             cycleDelta:
               type: integer
               description: Estimated-cycle delta from the baseline variant on the same hardware profile
@@ -1740,7 +1776,7 @@ components:
           type: array
           items:
             type: string
-          example: [direct, "tiled:RUN_TILED=1"]
+          example: [row, "column:RUN_COLUMN_MAJOR=1"]
         fidelity:
           type: object
           properties:
@@ -1752,7 +1788,13 @@ components:
               example: 1
             eventLimit:
               type: integer
+              description: Effective limit shared by all runs. Omitted for mixed limits.
               example: 1000000
+            eventLimits:
+              type: array
+              description: Distinct effective limits when variants use different limits.
+              items:
+                type: integer
             fastMode:
               type: boolean
               example: false
@@ -1761,6 +1803,7 @@ components:
               example: false
             prefetch:
               type: string
+              description: Effective policy or mixed when policies differ across variants.
               example: none
         caveats:
           type: array
@@ -1866,15 +1909,36 @@ components:
           type: string
           description: Source file name
           example: main.c
-        accesses:
+        hits:
           type: integer
-          description: Number of accesses from this line
-          example: 500
-        hitRate:
+          description: L1 hits from this line
+          example: 460
+        misses:
+          type: integer
+          description: L1 misses from this line
+          example: 40
+        missRate:
           type: number
           format: float
-          description: Hit rate for this line
-          example: 0.92
+          description: L1 miss rate for this line
+          example: 0.08
+        memoryMisses:
+          type: integer
+          description: Accesses from this line that missed every cache level
+          example: 12
+        stallCycles:
+          type: integer
+          description: >-
+            Estimated stall cycles charged to this line (memory, front end and
+            branch). Absent when the execution model is off (cache segments).
+          example: 4800
+        branchMispredictions:
+          type: integer
+          description: Branch mispredictions at this line. Absent when the execution model is off.
+          example: 3
+        threads:
+          type: integer
+          description: Threads that touched this line (multi-core runs only)
 
     CompileError:
       type: object
@@ -1911,6 +1975,9 @@ components:
     CompileErrorDetail:
       type: object
       properties:
+        file:
+          type: string
+          description: Source filename without its temporary directory
         line:
           type: integer
           description: Line number of the error

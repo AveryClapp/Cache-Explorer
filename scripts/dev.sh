@@ -3,9 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_TYPE="${BUILD_TYPE:-Debug}"
-BACKEND_PORT="${BACKEND_PORT:-3001}"
+BACKEND_PORT="${BACKEND_PORT:-${HARDWARE_EXPLORER_PORT:-${CACHE_EXPLORER_PORT:-3001}}}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
-HOST="${HOST:-127.0.0.1}"
+HOST="${HARDWARE_EXPLORER_HOST:-${CACHE_EXPLORER_HOST:-${HOST:-127.0.0.1}}}"
 
 BACKEND_PID=""
 FRONTEND_PID=""
@@ -43,13 +43,17 @@ ensure_node_modules() {
   local dir="$1"
   if [[ ! -d "$dir/node_modules" ]]; then
     echo "Installing npm dependencies in ${dir#$ROOT_DIR/}"
-    (cd "$dir" && npm install)
+    (cd "$dir" && npm ci)
   fi
 }
 
 wait_for_backend() {
   local url="http://$HOST:$BACKEND_PORT/health"
   for _ in {1..60}; do
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+      echo "Backend exited before startup" >&2
+      return 1
+    fi
     if command -v curl >/dev/null 2>&1 && curl -fsS "$url" >/dev/null 2>&1; then
       return 0
     fi
@@ -66,22 +70,27 @@ cleanup() {
     kill "$BACKEND_PID" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 BACKEND_PORT="$(first_available_port "$BACKEND_PORT")"
+if [[ "$FRONTEND_PORT" == "$BACKEND_PORT" ]]; then
+  FRONTEND_PORT=$((FRONTEND_PORT + 1))
+fi
 FRONTEND_PORT="$(first_available_port "$FRONTEND_PORT")"
 
 ensure_build
 ensure_node_modules "$ROOT_DIR/backend/server"
 ensure_node_modules "$ROOT_DIR/frontend"
 
-echo "Starting Cache Explorer"
+echo "Starting Hardware Explorer Preview"
 echo "  Backend:  http://$HOST:$BACKEND_PORT"
 echo "  Frontend: http://$HOST:$FRONTEND_PORT"
 echo "  Health:   http://$HOST:$BACKEND_PORT/health"
 echo ""
 
-(cd "$ROOT_DIR/backend/server" && PORT="$BACKEND_PORT" npm start) &
+(cd "$ROOT_DIR/backend/server" && HARDWARE_EXPLORER_HOST="$HOST" HARDWARE_EXPLORER_PORT="$BACKEND_PORT" exec node server.js) &
 BACKEND_PID="$!"
 
 wait_for_backend
@@ -90,12 +99,12 @@ wait_for_backend
   cd "$ROOT_DIR/frontend"
   VITE_API_BASE="http://$HOST:$BACKEND_PORT" \
   VITE_WS_URL="ws://$HOST:$BACKEND_PORT/ws" \
-  npm run dev -- --host "$HOST" --port "$FRONTEND_PORT"
+  exec ./node_modules/.bin/vite --strictPort --host "$HOST" --port "$FRONTEND_PORT"
 ) &
 FRONTEND_PID="$!"
 
 echo ""
-echo "Cache Explorer is running at http://$HOST:$FRONTEND_PORT"
+echo "Hardware Explorer Preview is running at http://$HOST:$FRONTEND_PORT"
 echo "Press Ctrl-C to stop both processes."
 
 while true; do

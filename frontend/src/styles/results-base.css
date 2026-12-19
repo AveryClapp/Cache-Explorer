@@ -2,6 +2,8 @@
    RESULTS PANEL - Instrumentation Readouts
    ══════════════════════════════════════════════════════════════════════════ */
 .results-panel {
+  position: relative;
+  container-type: inline-size;
   width: var(--results-width);
   background: var(--panel);
   border-left: 1px solid var(--border);
@@ -10,22 +12,56 @@
   overflow: hidden;
 }
 
+@media (min-width: 769px) {
+  .results-panel { min-width: 340px; max-width: calc(100% - 360px); }
+}
+
+.pane-handle {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 2;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pane-handle::after {
+  content: '';
+  position: absolute;
+  inset: calc(50% - 18px) auto auto 1px;
+  width: 3px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+.pane-handle:is(:hover, :focus-visible, :active)::after { background: var(--accent); }
+
 .results-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface);
+  min-height: var(--toolbar-height);
+  padding: var(--space-1) var(--space-4);
   border-bottom: 1px solid var(--border);
 }
 
 .results-title {
-  font-family: var(--font-display);
-  font-size: var(--text-xs);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-body);
+  font-size: var(--text-base);
   font-weight: 600;
   color: var(--text-bright);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.results-title svg { color: var(--accent); }
+.results-actions button.btn-small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
 }
 
 .results-actions {
@@ -35,13 +71,32 @@
   gap: var(--space-2);
 }
 
+.export-menu {
+  position: relative;
+}
+
+.export-menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.export-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
 .btn-small {
   padding: var(--space-1) var(--space-2);
   font-size: var(--text-xs);
 }
 
+@media (pointer: coarse), (max-width: 768px) {
+  .btn-small {
+    min-height: 32px;
+  }
+}
+
 .results-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-3);
+  padding: var(--space-4);
 }

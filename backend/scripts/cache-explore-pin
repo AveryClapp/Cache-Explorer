@@ -9,7 +9,7 @@
 # Prerequisites:
 #   - Intel Pin (download from intel.com)
 #   - Set PIN_ROOT environment variable
-#   - Build the Pin tool: cd backend/pin-tool && make
+#   - Build the legacy tool with the Pin SDK (see backend/pin-tool/README.md)
 #
 # Usage:
 #   cache-explore-pin ./my_binary [args...]
@@ -19,7 +19,7 @@
 # Options:
 #   --config <name>   Cache config (intel, amd, apple, educational)
 #   --json            Output JSON format
-#   --max <n>         Maximum events to trace (default: 10000000)
+#   --max <n>         Maximum events to trace (default: 2000000)
 #   --sample <n>      Sample rate (1=all, 100=1%)
 #   --output <file>   Trace output file (default: temp file)
 #   --keep-trace      Keep the trace file after analysis
@@ -32,6 +32,66 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
 BACKEND_DIR="$PROJECT_ROOT/backend"
 
+# Default options
+CONFIG="intel"
+JSON_OUTPUT=""
+MAX_EVENTS="2000000"
+SAMPLE_RATE="1"
+TRACE_FILE=""
+KEEP_TRACE=""
+
+# Parse options
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --config)
+            CONFIG="$2"
+            shift 2
+            ;;
+        --json)
+            JSON_OUTPUT="--json"
+            shift
+            ;;
+        --max)
+            MAX_EVENTS="${2:-}"
+            if [[ -z "$MAX_EVENTS" ]]; then echo "Error: missing --max value" >&2; exit 2; fi
+            shift 2
+            ;;
+        --sample)
+            SAMPLE_RATE="$2"
+            shift 2
+            ;;
+        --output)
+            TRACE_FILE="$2"
+            KEEP_TRACE=1
+            shift 2
+            ;;
+        --keep-trace)
+            KEEP_TRACE="1"
+            shift
+            ;;
+        --help|-h)
+            head -35 "$0" | tail -30
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Unknown option: $1" >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ ! "$MAX_EVENTS" =~ ^[1-9][0-9]{0,6}$ || "$MAX_EVENTS" -gt 2000000 ]]; then
+    echo "Error: --max must be an integer from 1 to 2000000" >&2
+    exit 2
+fi
+
 # Find Pin tool
 if [[ -f "$PROJECT_ROOT/build/backend/pin-tool/obj-intel64/cache_profiler.so" ]]; then
     PIN_TOOL="$PROJECT_ROOT/build/backend/pin-tool/obj-intel64/cache_profiler.so"
@@ -39,7 +99,7 @@ elif [[ -f "$BACKEND_DIR/pin-tool/obj-intel64/cache_profiler.so" ]]; then
     PIN_TOOL="$BACKEND_DIR/pin-tool/obj-intel64/cache_profiler.so"
 else
     echo "Error: Pin tool not found. Build it first:" >&2
-    echo "  cd $BACKEND_DIR/pin-tool && make PIN_ROOT=\$PIN_ROOT" >&2
+    echo "See $BACKEND_DIR/pin-tool/README.md for legacy Linux prerequisites." >&2
     exit 1
 fi
 
@@ -77,59 +137,6 @@ fi
 
 PIN="$PIN_ROOT/pin"
 
-# Default options
-CONFIG="intel"
-JSON_OUTPUT=""
-MAX_EVENTS="10000000"
-SAMPLE_RATE="1"
-TRACE_FILE=""
-KEEP_TRACE=""
-
-# Parse options
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --config)
-            CONFIG="$2"
-            shift 2
-            ;;
-        --json)
-            JSON_OUTPUT="--json"
-            shift
-            ;;
-        --max)
-            MAX_EVENTS="$2"
-            shift 2
-            ;;
-        --sample)
-            SAMPLE_RATE="$2"
-            shift 2
-            ;;
-        --output)
-            TRACE_FILE="$2"
-            shift 2
-            ;;
-        --keep-trace)
-            KEEP_TRACE="1"
-            shift
-            ;;
-        --help|-h)
-            head -35 "$0" | tail -30
-            exit 0
-            ;;
-        --)
-            shift
-            break
-            ;;
-        -*)
-            echo "Unknown option: $1" >&2
-            exit 1
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
-
 # Check for binary
 if [[ $# -lt 1 ]]; then
     echo "Usage: cache-explore-pin [options] <binary> [args...]" >&2
@@ -152,11 +159,11 @@ fi
 
 # Create trace file if not specified
 if [[ -z "$TRACE_FILE" ]]; then
-    TRACE_FILE=$(mktemp /tmp/cache-trace-XXXXXX.txt)
+    TRACE_FILE=$(mktemp "${TMPDIR:-/tmp}/cache-trace.XXXXXX")
 fi
 
 # Run Pin with our tool
-echo "=== Cache Explorer (Pin Mode) ===" >&2
+echo "=== Hardware Explorer Preview (Pin Mode) ===" >&2
 echo "Binary: $BINARY" >&2
 echo "Config: $CONFIG" >&2
 echo "" >&2
@@ -172,9 +179,9 @@ echo "[1/2] Tracing memory accesses..." >&2
 echo "[2/2] Analyzing cache behavior..." >&2
 
 # Run cache simulation
-cat "$TRACE_FILE" | "$CACHE_SIM" --config "$CONFIG" $JSON_OUTPUT
+"$CACHE_SIM" --config "$CONFIG" --require-events $JSON_OUTPUT < "$TRACE_FILE"
 
 # Cleanup
-if [[ -z "$KEEP_TRACE" && -z "$TRACE_OUTPUT" ]]; then
+if [[ -z "$KEEP_TRACE" ]]; then
     rm -f "$TRACE_FILE"
 fi

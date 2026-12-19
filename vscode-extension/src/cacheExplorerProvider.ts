@@ -1,11 +1,14 @@
 import * as vscode from 'vscode';
-import { CacheResult } from './profileCommand';
+import { randomBytes } from 'node:crypto';
+import { CacheResult, reportView } from './profileData';
 
 export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'cacheExplorer.resultsView';
 
   private _view?: vscode.WebviewView;
-  private _results?: CacheResult;
+  private _results?: ReturnType<typeof reportView>;
+  private _document?: vscode.TextDocument;
+  private _version?: number;
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
 
@@ -21,42 +24,50 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       localResourceRoots: [this._extensionUri],
     };
 
-    webviewView.webview.html = this._getHtmlForWebview();
-
     // Handle messages from the webview
     webviewView.webview.onDidReceiveMessage((data) => {
       switch (data.type) {
+        case 'ready':
+          if (this._results) webviewView.webview.postMessage({ type: 'updateResults', results: this._results });
+          break;
         case 'goToLine':
           this._goToLine(data.file, data.line);
           break;
       }
     });
+    webviewView.webview.html = this._getHtmlForWebview();
   }
 
-  public updateResults(results: CacheResult) {
-    this._results = results;
-    if (this._view) {
-      this._view.webview.postMessage({ type: 'updateResults', results });
-    }
+  public updateResults(result: CacheResult, document: vscode.TextDocument) {
+    this._document = document;
+    this._version = document.version;
+    this._results = reportView(result);
+    this._view?.webview.postMessage({ type: 'updateResults', results: this._results });
   }
 
-  private _goToLine(file: string, line: number) {
-    const editor = vscode.window.activeTextEditor;
-    if (editor) {
-      const position = new vscode.Position(line - 1, 0);
-      editor.selection = new vscode.Selection(position, position);
-      editor.revealRange(new vscode.Range(position, position));
+  private async _goToLine(_file: string, line: number) {
+    const document = this._document;
+    if (!document || document.isClosed || document.version !== this._version) {
+      vscode.window.showInformationMessage('Profile the current file again to navigate to a source line.');
+      return;
     }
+    if (!Number.isSafeInteger(line) || line < 1 || line > document.lineCount) return;
+    const editor = await vscode.window.showTextDocument(document);
+    const position = new vscode.Position(line - 1, 0);
+    editor.selection = new vscode.Selection(position, position);
+    editor.revealRange(new vscode.Range(position, position));
   }
 
   private _getHtmlForWebview(): string {
+    const nonce = randomBytes(18).toString('base64');
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Cache Explorer Results</title>
-  <style>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+  <title>Hardware Explorer Results</title>
+  <style nonce="${nonce}">
     body {
       font-family: var(--vscode-font-family);
       font-size: var(--vscode-font-size);
@@ -120,6 +131,11 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       cursor: pointer;
       display: flex;
       justify-content: space-between;
+      width: 100%;
+      border: 0;
+      color: inherit;
+      font: inherit;
+      text-align: left;
     }
 
     .hot-line:hover {
@@ -139,6 +155,11 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       margin: 4px 0;
       border-radius: 4px;
       border-left: 3px solid;
+      width: 100%;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
     }
 
     .suggestion.high {
@@ -167,11 +188,11 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   <div id="content">
     <div class="no-results">
       <p>No results yet.</p>
-      <p>Use <strong>Cache Explorer: Profile Current File</strong> to analyze your code.</p>
+      <p>Use <strong>Hardware Explorer: Profile Current File</strong> to analyze your code.</p>
     </div>
   </div>
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
 
     window.addEventListener('message', event => {
@@ -181,81 +202,93 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       }
     });
 
+    vscode.postMessage({ type: 'ready' });
+
     function renderResults(results) {
       const content = document.getElementById('content');
+      content.replaceChildren();
 
-      if (!results || !results.levels) {
-        content.innerHTML = '<div class="no-results">No results available</div>';
+      if (!results) {
+        content.append(element('div', 'no-results', 'No results available'));
         return;
       }
 
-      const l1d = results.levels.l1d || {};
-      const l2 = results.levels.l2 || {};
-      const l3 = results.levels.l3 || {};
+      if (results.warning) content.append(element('p', 'warning', results.warning));
 
-      let html = \`
-        <div class="section">
-          <div class="section-title">Cache Statistics</div>
-          <div class="stats-grid">
-            <div class="stat-box">
-              <div class="stat-label">L1 Hit Rate</div>
-              <div class="stat-value hit-rate">\${(l1d.hitRate || 0).toFixed(1)}%</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">L2 Hit Rate</div>
-              <div class="stat-value hit-rate">\${(l2.hitRate || 0).toFixed(1)}%</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">L1 Misses</div>
-              <div class="stat-value miss-rate">\${(l1d.misses || 0).toLocaleString()}</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Total Events</div>
-              <div class="stat-value">\${(results.totalEvents || 0).toLocaleString()}</div>
-            </div>
-          </div>
-        </div>
-      \`;
+      const statsSection = section('Cache Statistics');
+      const statsGrid = element('div', 'stats-grid');
+      statsGrid.append(
+        stat('L1 Hit Rate', results.l1Rate, 'hit-rate'),
+        stat('L2 Hit Rate', results.l2Rate, 'hit-rate'),
+        stat('L1 Misses', count(results.l1Misses), 'miss-rate'),
+        stat('Total Events', count(results.events)),
+      );
+      statsSection.append(statsGrid);
+      content.append(statsSection);
 
-      if (results.hotLines && results.hotLines.length > 0) {
-        html += \`
-          <div class="section">
-            <div class="section-title">Hot Lines</div>
-            <div class="hot-lines">
-        \`;
-
-        for (const line of results.hotLines.slice(0, 10)) {
-          html += \`
-            <div class="hot-line" onclick="goToLine('\${line.file}', \${line.line})">
-              <span class="hot-line-location">Line \${line.line}</span>
-              <span class="hot-line-stats">\${line.misses} misses (\${line.missRate.toFixed(1)}%)</span>
-            </div>
-          \`;
+      if (Array.isArray(results.hotLines) && results.hotLines.length > 0) {
+        const hotSection = section('Hot Lines');
+        const hotLines = element('div', 'hot-lines');
+        for (const line of results.hotLines) {
+          const button = element('button', 'hot-line');
+          button.type = 'button';
+          button.append(
+            element('span', 'hot-line-location', \`Line \${safeLine(line.line)}\`),
+            element('span', 'hot-line-stats', \`\${count(line.misses)} misses (\${line.rate})\`),
+          );
+          button.addEventListener('click', () => goToLine(line.file, line.line));
+          hotLines.append(button);
         }
-
-        html += '</div></div>';
+        hotSection.append(hotLines);
+        content.append(hotSection);
       }
 
-      if (results.suggestions && results.suggestions.length > 0) {
-        html += \`
-          <div class="section">
-            <div class="section-title">Suggestions</div>
-        \`;
-
+      if (Array.isArray(results.suggestions) && results.suggestions.length > 0) {
+        const suggestionSection = section('Suggestions');
         for (const suggestion of results.suggestions.slice(0, 5)) {
-          html += \`
-            <div class="suggestion \${suggestion.severity}" onclick="goToLine('\${suggestion.file}', \${suggestion.line})">
-              <strong>\${suggestion.type}</strong> at line \${suggestion.line}<br>
-              \${suggestion.message}
-              \${suggestion.fix ? \`<br><em>Fix: \${suggestion.fix}</em>\` : ''}
-            </div>
-          \`;
+          const severity = ['high', 'medium', 'low'].includes(suggestion.severity) ? suggestion.severity : 'low';
+          const item = element('button', \`suggestion \${severity}\`);
+          item.type = 'button';
+          const heading = element('strong', '', String(suggestion.type || 'Suggestion'));
+          item.append(heading, document.createTextNode(\` at line \${safeLine(suggestion.line)}\`));
+          item.append(element('div', '', String(suggestion.message || '')));
+          if (suggestion.fix) item.append(element('em', '', \`Fix: \${String(suggestion.fix)}\`));
+          item.addEventListener('click', () => goToLine(suggestion.file, suggestion.line));
+          suggestionSection.append(item);
         }
-
-        html += '</div>';
+        content.append(suggestionSection);
       }
+    }
 
-      content.innerHTML = html;
+    function element(tag, className = '', text = '') {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function section(title) {
+      const node = element('section', 'section');
+      node.append(element('div', 'section-title', title));
+      return node;
+    }
+
+    function stat(label, value, tone = '') {
+      const node = element('div', 'stat-box');
+      node.append(element('div', 'stat-label', label), element('div', \`stat-value \${tone}\`.trim(), value));
+      return node;
+    }
+
+    function number(value) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    }
+
+    function count(value) {
+      return number(value).toLocaleString();
+    }
+
+    function safeLine(value) {
+      return Number.isSafeInteger(value) && value > 0 ? value : 1;
     }
 
     function goToLine(file, line) {

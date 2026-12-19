@@ -6,13 +6,7 @@
 import crypto from 'crypto';
 import { getCache, setCache, pruneCache } from './db.js';
 
-// Cache configuration
-const CACHE_CONFIG = {
-  maxSizeBytes: 1024 * 1024 * 1024, // 1GB
-  maxAgeDays: 7,
-  pruneIntervalMs: 60 * 60 * 1000, // 1 hour
-};
-
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 let pruneInterval = null;
 
 /**
@@ -20,6 +14,9 @@ let pruneInterval = null;
  */
 export function generateCacheKey(inputs) {
   const normalized = {
+    // Invalidate older multicore counts and potentially timed-out sandbox results.
+    schemaVersion: 8,
+    language: inputs.language,
     files: inputs.files.map(f => ({ name: f.name, code: f.code, language: f.language })),
     config: inputs.config,
     optLevel: inputs.optLevel,
@@ -27,9 +24,25 @@ export function generateCacheKey(inputs) {
     defines: inputs.defines || [],
     sampleRate: inputs.sampleRate || 1,
     eventLimit: inputs.eventLimit || 0,
+    fastMode: inputs.fastMode === true,
+    segmentCaching: inputs.segmentCaching === true,
+    customConfig: inputs.customConfig || null,
+    hardwareLab: inputs.hardwareLab || {},
+    compiler: inputs.compiler || null,
+    executor: inputs.executor || 'direct',
   };
 
-  const json = JSON.stringify(normalized, Object.keys(normalized).sort());
+  const stableValue = value => {
+    if (Array.isArray(value)) return value.map(stableValue);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.keys(value).sort().map(key => [key, stableValue(value[key])])
+      );
+    }
+    return value;
+  };
+
+  const json = JSON.stringify(stableValue(normalized));
   return crypto.createHash('sha256').update(json).digest('hex');
 }
 
@@ -57,12 +70,12 @@ export function getCachedResult(inputs) {
  * Store a compilation result in cache
  */
 export function cacheResult(inputs, result) {
+  if (result?.error || result?.traceCompleteness?.endMarker === false || result?.traceCompleteness?.countMismatch) return false;
   const hash = generateCacheKey(inputs);
   const json = JSON.stringify(result);
 
   try {
-    setCache(hash, json);
-    return true;
+    return setCache(hash, json) > 0;
   } catch (e) {
     console.warn('Failed to cache result:', e);
     return false;
@@ -77,17 +90,14 @@ export function startCachePruning() {
 
   pruneInterval = setInterval(() => {
     try {
-      const { deleted, freedBytes } = pruneCache(
-        CACHE_CONFIG.maxSizeBytes,
-        CACHE_CONFIG.maxAgeDays
-      );
+      const { deleted, freedBytes } = pruneCache();
       if (deleted > 0) {
         console.log(`Cache pruned: ${deleted} entries, ${(freedBytes / 1024 / 1024).toFixed(1)}MB freed`);
       }
     } catch (e) {
       console.warn('Cache pruning failed:', e);
     }
-  }, CACHE_CONFIG.pruneIntervalMs);
+  }, PRUNE_INTERVAL_MS);
 }
 
 /**

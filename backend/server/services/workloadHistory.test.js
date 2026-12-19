@@ -17,7 +17,7 @@ test('loadWorkloadHistory reads a configured local summary file', async () => {
       generatedAt: '2026-06-30T11:00:00.000Z',
       summary: { passed: 3, failed: 0, durationMs: 8000 },
     },
-    durationDeltas: [{ id: 'conv2d-intel14', deltaMs: 1200 }],
+    durationDeltas: [{ id: 'image-blur-stencil-intel', deltaMs: 1200 }],
   };
   const history = await loadWorkloadHistory({
     summaryPath: '/tmp/workload-history-summary.json',

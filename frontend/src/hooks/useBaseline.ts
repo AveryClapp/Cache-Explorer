@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import type { CacheResult } from '../types'
 
 interface Baseline {
@@ -15,7 +15,7 @@ function hashFiles(files: { name: string }[]): string {
 }
 
 export function useBaseline(currentFiles: { name: string }[]) {
-  const [baseline, setBaseline] = useState<Baseline | null>(() => {
+  const [baseline, setInMemory] = useState<Baseline | null>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY)
       if (stored) {
@@ -26,21 +26,22 @@ export function useBaseline(currentFiles: { name: string }[]) {
         }
       }
     } catch {
-      // Ignore parse errors
+      // The browser may block storage or have an unreadable saved result.
     }
     return null
   })
 
   const [diffMode, setDiffMode] = useState(false)
 
-  // Persist to localStorage when baseline changes
-  useEffect(() => {
-    if (baseline) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(baseline))
-    } else {
-      localStorage.removeItem(STORAGE_KEY)
+  const setBaseline = useCallback((next: Baseline | null) => {
+    setInMemory(next)
+    try {
+      if (next) localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+      else localStorage.removeItem(STORAGE_KEY)
+    } catch {
+      // Comparisons still work in memory when storage is blocked or full.
     }
-  }, [baseline])
+  }, [])
 
   const setBaselineResult = useCallback((result: CacheResult, config: string, files: { name: string }[]) => {
     setBaseline({
@@ -49,12 +50,12 @@ export function useBaseline(currentFiles: { name: string }[]) {
       config,
       result,
     })
-  }, [])
+  }, [setBaseline])
 
   const clearBaseline = useCallback(() => {
     setBaseline(null)
     setDiffMode(false)
-  }, [])
+  }, [setBaseline])
 
   // Check if current file set matches baseline
   const baselineValid = baseline ? baseline.sourceHash === hashFiles(currentFiles) : false

@@ -30,6 +30,7 @@ export interface TLBHierarchyStats {
 export interface CoherenceStats {
   invalidations: number
   falseSharingEvents: number
+  falseSharingLimited?: boolean
 }
 
 export interface PrefetchStats {
@@ -93,6 +94,7 @@ export interface HardwareProfile {
   architecture: string
   class: string
   modelConfidence: string
+  labOverrides?: Record<string, string>
   modelCoverage?: Record<string, string>
   modelContract?: HardwareModelContract
   validation?: {
@@ -208,6 +210,8 @@ export interface HardwareProfileDetails {
     l3BandwidthBytesPerCycle?: number
     dramBandwidthGBs?: number
     maxMemoryLevelParallelism?: number
+    assumedMlp?: number
+    assumedBandwidthBytesPerCycle?: number
   }
   topology: {
     activeCores: number
@@ -288,6 +292,7 @@ export interface SourceAnnotation {
   detail: string
   metrics: {
     cycles: number
+    totalSourceStallCycles?: number
     share: number
     misses: number
     branchMispredictions: number
@@ -296,6 +301,33 @@ export interface SourceAnnotation {
 
 export interface HardwareSubsystems {
   execution?: ExecutionStats
+  memorySystem?: MemorySystemEvidence
+  cacheEvidence?: CacheEvidence
+  topology?: TopologyEvidence
+}
+
+export interface MemorySystemEvidence {
+  available: boolean; reason?: string; model?: string
+  demandAccesses?: number; dramDemandFills?: number; dramDemandFillBytes?: number
+  assumedMlp?: number; assumedBandwidthBytesPerCycle?: number; bandwidthServiceCycles?: number
+  pressureAvailable?: boolean; bandwidthPressure?: number | null
+  saturationWarning?: boolean; classification?: string; caveats?: string[]
+}
+export interface CacheEvidenceLine {
+  file: string; line: number; accesses: number; misses: number; dramFills: number; tlbMisses: number
+  compulsory: number; capacity: number; conflict: number; unclassified: number
+  sample: { address: string; set: number; tag: string; hitLevel: number; missClass: string; prefetched: boolean
+    strideBytes: number | null; reuseGapAccesses: number | null
+    competitor: { address: string; file: string; line: number } | null }
+}
+export interface CacheEvidence {
+  available: boolean; reason?: string; model?: string; lineSize?: number
+  omittedSourceAccesses?: number; coverage?: string; caveats?: string[]; lines?: CacheEvidenceLine[]
+}
+export interface TopologyEvidence {
+  available: boolean; reason?: string; activeCores?: number; l1Scope?: string; l2Scope?: string; l3Scope?: string
+  threadMapping?: string; caveats?: string[]; observedEvents?: number; omittedEvents?: number
+  events?: { sequence: number; type: string; address: string; sourceCore: number; targetCore: number }[]
 }
 
 // =============================================================================
@@ -333,8 +365,14 @@ export interface HotLine {
   file: string
   line: number
   hits: number
+  /** L1 misses */
   misses: number
   missRate: number
+  /** Accesses that missed every cache level */
+  memoryMisses?: number
+  /** Estimated stall cycles; absent when the execution model is off */
+  stallCycles?: number
+  branchMispredictions?: number
   threads?: number
 }
 
@@ -347,7 +385,8 @@ export interface FalseSharingAccess {
   count: number
 }
 
-export interface FalseSharingEvent {
+// Streaming frames contain counts only. Batch output adds thread samples.
+export type FalseSharingEvent = { addr: string; accesses: number } | {
   cacheLineAddr: string
   accessCount: number
   accesses: FalseSharingAccess[]
@@ -460,7 +499,8 @@ export interface ResultProvenance {
   fidelity: {
     trace: 'full' | 'sampled' | string
     sampleRate: number
-    eventLimit: number
+    eventLimit?: number
+    eventLimits?: number[]
     fastMode: boolean
     cacheSegments: boolean
     prefetch: string
@@ -504,6 +544,19 @@ export interface CacheResult {
   timing?: TimingStats
   advancedStats?: AdvancedStats
   execution?: ExecutionStats
+  traceCompleteness?: TraceCompleteness
+}
+
+// Reported only for LLVM-runtime traces (cache-sim --expect-trace-end).
+export interface TraceCompleteness {
+  // False when the program crashed or was killed before the runtime wrote
+  // its end-of-trace trailer; results cover only the events traced so far.
+  endMarker: boolean
+  // True when the event limit cut the trace off.
+  limitReached: boolean
+  countMismatch?: boolean
+  eventsEmitted: number
+  eventsObserved: number
 }
 
 export interface ExperimentHitRates {
@@ -518,7 +571,7 @@ export interface ExperimentSummaryRow {
   config: string
   profile?: HardwareProfile
   primaryBottleneck: string
-  estimatedCycles: number
+  estimatedCycles: number | null
   cycleDelta: number | null
   cycleDeltaPercent: number | null
   confidence?: string
@@ -533,6 +586,7 @@ export interface ExperimentSummaryRow {
 }
 
 export interface HardwareExperimentResult {
+  failures?: { variant: string; config: string; type: string }[]
   source: string
   baselineVariant: string
   provenance?: ResultProvenance
@@ -576,6 +630,7 @@ export interface WorkloadIdentity {
 }
 
 export interface WorkloadSnapshot {
+  sources?: Record<string, string>
   id: string
   description: string
   identity?: WorkloadIdentity
@@ -735,6 +790,7 @@ export interface OptimizationSuggestion {
 // =============================================================================
 
 export interface CompileError {
+  file?: string
   line: number
   column: number
   severity: 'error' | 'warning'
@@ -825,6 +881,8 @@ export interface ShareableState {
   customConfig?: CustomCacheConfig
   runHardwareConfigIds?: string[]
   experimentVariants?: string
+  experimentVariantSources?: ExperimentVariantSource[]
+  experimentVariantSourceLabel?: string
 }
 
 // =============================================================================

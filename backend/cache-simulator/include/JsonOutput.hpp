@@ -14,6 +14,7 @@
 #include "OptimizationSuggester.hpp"
 #include "Prefetcher.hpp"
 #include "TLB.hpp"
+#include "TraceParser.hpp"
 #include "TraceProcessor.hpp"
 
 /**
@@ -134,13 +135,17 @@ public:
     static void write_execution_subsystem_stats(std::ostream& out,
                                                 const BranchPredictionStats& branch,
                                                 const std::vector<BranchSiteStats>& hot_branches,
-                                                const PipelineStats& pipeline);
+                                                const PipelineStats& pipeline,
+                                                const TraceProcessor* processor = nullptr);
+    static void write_memory_observations(std::ostream& out, const TraceProcessor& processor);
 
     /**
      * Write unavailable execution subsystem output.
      */
     static void write_execution_subsystem_unavailable(std::ostream& out,
-                                                      std::string_view reason);
+                                                      std::string_view reason,
+                                                      const MultiCoreCacheSystem* cache = nullptr);
+    static void write_topology(std::ostream& out, const MultiCoreCacheSystem* cache, bool has_l3);
 
     /**
      * Write top-level bottleneck summary.
@@ -159,7 +164,8 @@ public:
     /**
      * Write single-core hot lines report as JSON array.
      */
-    static void write_hot_lines(std::ostream& out, const std::vector<SourceStats>& hot);
+    static void write_hot_lines(std::ostream& out, const std::vector<SourceStats>& hot,
+                                bool include_execution = true);
 
     /**
      * Write multi-core hot lines report as JSON array.
@@ -167,6 +173,25 @@ public:
      */
     static void write_hot_lines_multicore(std::ostream& out,
                                           const std::vector<MultiCoreSourceStats>& hot);
+
+    /**
+     * Write v2 capture provenance, image identities, and code hotspots.
+     * This is omitted by callers for v1 traces so legacy result fields remain
+     * byte-for-byte compatible.
+     */
+    static void write_binary_attribution(
+        std::ostream& out, const TraceManifest& manifest,
+        const std::vector<CodeHotspot>& hotspots,
+        const CacheHierarchyConfig& config);
+
+    /**
+     * Write "traceCompleteness" for LLVM runtime traces (--expect-trace-end).
+     * endMarker=false means the program terminated abnormally; the counts
+     * then fall back to the events actually parsed.
+     */
+    static void write_trace_completeness(std::ostream& out,
+                                         const TraceManifest& manifest,
+                                         size_t events_parsed);
 
     // ========== Optimization Suggestions ==========
 
@@ -233,7 +258,7 @@ public:
      * Write coherence statistics as JSON object.
      */
     static void write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                      uint64_t false_sharing_events);
+                                      uint64_t false_sharing_events, bool limited = false);
 
     // ========== Streaming Mode Messages ==========
 
@@ -249,8 +274,8 @@ public:
     struct TimelineEvent {
         size_t index;
         bool is_write;
-        bool is_icache;
-        int hit_level;  // 1=L1, 2=L2, 3=L3, 4=memory
+        uint32_t line_size;
+        std::vector<uint8_t> hit_levels;  // One per cache-line access, 1=L1 ... 4=memory
         uint64_t address;
         std::string file;
         uint32_t line;

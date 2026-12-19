@@ -1,5 +1,8 @@
-import { formatPercent, formatDelta } from '../utils/formatting'
-import type { CacheResult } from '../types'
+import { lazy, Suspense, useState } from 'react'
+import { formatPercent } from '../utils/formatting'
+import type { CacheResult, CacheStats } from '../types'
+
+const CacheStack = lazy(() => import('./CacheStack').then(m => ({ default: m.CacheStack })))
 
 interface MetricCardsProps {
   result: CacheResult
@@ -7,55 +10,83 @@ interface MetricCardsProps {
   diffMode: boolean
 }
 
+// A low hit rate only matters when the level sees real traffic: L2 at 0% on
+// 500 accesses out of 66K is noise. Lower levels are flagged when their misses
+// reach 2% of all memory accesses.
+function isConcerning(level: 'L1' | 'L2' | 'L3', stats: CacheStats, totalAccesses: number) {
+  if (level === 'L1') return stats.hitRate < 0.9
+  return stats.hitRate < 0.8 && totalAccesses > 0 && stats.misses / totalAccesses >= 0.02
+}
+
+// In a comparison, a level's hit rate can fall while its traffic (and cost)
+// falls too, so the delta is shown as the change in misses: fewer is better.
+function LevelRate({
+  label,
+  stats,
+  baseline,
+  totalAccesses,
+}: {
+  label: 'L1' | 'L2' | 'L3'
+  stats: CacheStats
+  baseline?: CacheStats | null
+  totalAccesses: number
+}) {
+  const accesses = stats.hits + stats.misses
+  const missDelta = baseline ? stats.misses - baseline.misses : 0
+  return (
+    <tr className={accesses && isConcerning(label, stats, totalAccesses) ? 'concerning' : undefined}>
+      <th scope="row" className={`tier-${Number(label[1]) - 1}`}>{label}</th>
+      <td>{accesses.toLocaleString()}</td>
+      <td>
+        {stats.misses.toLocaleString()}
+        {missDelta !== 0 && (
+          <span className={`level-rate-delta ${missDelta < 0 ? 'positive' : 'negative'}`} title="Change in misses from baseline">
+            {missDelta > 0 ? '+' : '−'}{Math.abs(missDelta).toLocaleString()}
+          </span>
+        )}
+      </td>
+      <td>
+        {accesses > 0 && <span className="hit-track" aria-hidden="true"><span style={{ width: `${stats.hitRate * 100}%` }} /></span>}
+        <span className="rate-value">{accesses ? formatPercent(stats.hitRate) : '—'}</span>
+      </td>
+    </tr>
+  )
+}
+
 export function MetricCards({ result, baselineResult, diffMode }: MetricCardsProps) {
-  const l1Rate = (result.levels.l1d || result.levels.l1!).hitRate
-  const l1Baseline = baselineResult ? (baselineResult.levels.l1d || baselineResult.levels.l1!)?.hitRate : null
-  const l1Delta = diffMode && l1Baseline != null ? formatDelta(l1Rate, l1Baseline) : null
+  const [expanded, setExpanded] = useState(false)
+  const baseline = diffMode ? baselineResult : null
+  const l1 = result.levels.l1d || result.levels.l1!
+  const hasL3 = (result.cacheConfig?.l3?.sizeKB ?? 1) > 0
+  const totalAccesses = l1.hits + l1.misses
 
-  const l2Rate = result.levels.l2.hitRate
-  const l2Baseline = baselineResult?.levels.l2?.hitRate
-  const l2Delta = diffMode && l2Baseline != null ? formatDelta(l2Rate, l2Baseline) : null
-
-  const l3Rate = result.levels.l3.hitRate
-  const l3Baseline = baselineResult?.levels.l3?.hitRate
-  const l3Delta = diffMode && l3Baseline != null ? formatDelta(l3Rate, l3Baseline) : null
+  const levels = (['l1d', 'l2', 'l3'] as const).flatMap(key => {
+    const config = result.cacheConfig?.[key]
+    return config?.sizeKB ? [{ ...config, associativity: config.assoc,
+      misses: (key === 'l1d' ? l1 : result.levels[key])?.misses }] : []
+  })
 
   return (
-    <div className="metric-grid">
-      <div className={`metric-card ${l1Rate > 0.95 ? 'excellent' : l1Rate > 0.8 ? 'good' : 'warning'}`}>
-        <div className="metric-label">L1 Hit Rate</div>
-        <div className="metric-value">{formatPercent(l1Rate)}</div>
-        {l1Delta && !l1Delta.isNeutral && (
-          <div className={`metric-delta ${l1Delta.isPositive ? 'positive' : 'negative'}`}>
-            {l1Delta.text}
-          </div>
+    <section className="cache-traffic">
+      <div className="target-heading">
+        <h3>Cache traffic</h3>
+        {levels.length > 0 && (
+          <button className="text-action" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? 'Hide hierarchy' : 'Show hierarchy'}
+          </button>
         )}
-        <div className="metric-detail">
-          {(result.levels.l1d || result.levels.l1!).hits.toLocaleString()} hits
-        </div>
       </div>
-
-      <div className={`metric-card ${l2Rate > 0.95 ? 'excellent' : l2Rate > 0.8 ? 'good' : 'warning'}`}>
-        <div className="metric-label">L2 Hit Rate</div>
-        <div className="metric-value">{formatPercent(l2Rate)}</div>
-        {l2Delta && !l2Delta.isNeutral && (
-          <div className={`metric-delta ${l2Delta.isPositive ? 'positive' : 'negative'}`}>
-            {l2Delta.text}
-          </div>
-        )}
-        <div className="metric-detail">{result.levels.l2.hits.toLocaleString()} hits</div>
-      </div>
-
-      <div className={`metric-card ${l3Rate > 0.95 ? 'excellent' : l3Rate > 0.8 ? 'good' : 'warning'}`}>
-        <div className="metric-label">L3 Hit Rate</div>
-        <div className="metric-value">{formatPercent(l3Rate)}</div>
-        {l3Delta && !l3Delta.isNeutral && (
-          <div className={`metric-delta ${l3Delta.isPositive ? 'positive' : 'negative'}`}>
-            {l3Delta.text}
-          </div>
-        )}
-        <div className="metric-detail">{result.levels.l3.hits.toLocaleString()} hits</div>
-      </div>
-    </div>
+      {expanded && <Suspense fallback={null}><CacheStack levels={levels} /></Suspense>}
+      <table className="level-rates" aria-label="Cache traffic">
+        <thead>
+          <tr><th>Cache</th><th>Accesses</th><th>Misses</th><th>Hit rate</th></tr>
+        </thead>
+        <tbody>
+          <LevelRate label="L1" stats={l1} totalAccesses={totalAccesses} baseline={baseline ? baseline.levels.l1d || baseline.levels.l1 : null} />
+          <LevelRate label="L2" stats={result.levels.l2} totalAccesses={totalAccesses} baseline={baseline?.levels.l2} />
+          {hasL3 && <LevelRate label="L3" stats={result.levels.l3} totalAccesses={totalAccesses} baseline={baseline?.levels.l3} />}
+        </tbody>
+      </table>
+    </section>
   )
 }

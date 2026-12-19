@@ -1,24 +1,24 @@
-import { formatPercent } from '../utils/formatting'
+import { ExportMenu } from './ExportMenu'
+import { assessExperiment, coverageIssue } from '../utils/resultQuality'
+import { formatPercent, formatRelativeChange } from '../utils/formatting'
 import { formatTrustLabel, provenanceClass } from '../utils/provenance'
-import type { ExperimentTemplate } from '../constants'
+import { ComparisonProfiles, ExecutionCells, ExecutionHeaders } from './ComparisonProfiles'
 import type { CacheResult, HardwareExperimentResult } from '../types'
 
 interface ExperimentResultsModalProps {
   result: HardwareExperimentResult | null
   running: boolean
   error: string | null
+  onOpenPair: () => void
+  onEditSource: () => void
   variantsText: string
   variantSourceLabel?: string | null
   hardwareConfigIds: string[]
-  templates: ExperimentTemplate[]
-  selectedTemplateId: string
+  onToggleProfile: (id: string) => void
   onVariantsTextChange: (value: string) => void
-  onTemplateChange: (value: string) => void
-  onApplyTemplate: () => void
   onRun: () => void
   onExportCSV?: () => void
   onExportJSON?: () => void
-  onClose: () => void
 }
 
 function formatCycles(value: number | null | undefined) {
@@ -28,7 +28,7 @@ function formatCycles(value: number | null | undefined) {
 function formatDelta(value: number | null | undefined, percent: number | null | undefined) {
   if (typeof value !== 'number') return '-'
   if (value === 0) return '0'
-  const pct = typeof percent === 'number' ? ` (${(percent * 100).toFixed(1)}%)` : ''
+  const pct = typeof percent === 'number' ? ` (${formatRelativeChange(percent)})` : ''
   return `${value > 0 ? '+' : ''}${value.toLocaleString()}${pct}`
 }
 
@@ -52,144 +52,74 @@ function resultForSummaryRow(result: HardwareExperimentResult, row: HardwareExpe
   return result.variants[row.variant]?.configs[row.config]
 }
 
-function winnerRows(result: HardwareExperimentResult | null) {
-  if (!result) return []
-  const winners = new Map<string, HardwareExperimentResult['summary'][number]>()
-  for (const row of result.summary) {
-    const current = winners.get(row.config)
-    if (!current || row.estimatedCycles < current.estimatedCycles) {
-      winners.set(row.config, row)
-    }
-  }
-  return Array.from(winners.values())
-}
-
-function overallWinner(result: HardwareExperimentResult | null) {
-  if (!result) return null
-  const totals = new Map<string, { variant: string; cycles: number; rows: number }>()
-  for (const row of result.summary) {
-    const current = totals.get(row.variant) || { variant: row.variant, cycles: 0, rows: 0 }
-    current.cycles += row.estimatedCycles
-    current.rows += 1
-    totals.set(row.variant, current)
-  }
-  return Array.from(totals.values()).sort((a, b) => a.cycles - b.cycles)[0] || null
-}
-
 export function ExperimentResultsModal({
-  result,
-  running,
-  error,
-  variantsText,
-  variantSourceLabel,
-  hardwareConfigIds,
-  templates,
-  selectedTemplateId,
-  onVariantsTextChange,
-  onTemplateChange,
-  onApplyTemplate,
-  onRun,
-  onExportCSV,
-  onExportJSON,
-  onClose,
+  result, running, error, onOpenPair, onEditSource, variantsText, variantSourceLabel,
+  hardwareConfigIds, onToggleProfile, onVariantsTextChange, onRun, onExportCSV, onExportJSON,
 }: ExperimentResultsModalProps) {
-  const winners = winnerRows(result)
-  const overall = overallWinner(result)
-  const selectedTemplate = templates.find(template => template.id === selectedTemplateId)
+  const assessment = result && assessExperiment(result, hardwareConfigIds)
+  const winners = assessment?.winners ?? []
+  const overall = assessment?.overall
+  // Keep each CPU’s baseline and alternative together.
+  const rows = result?.summary.slice().sort((a, b) => hardwareConfigIds.indexOf(a.config) - hardwareConfigIds.indexOf(b.config))
+  const builds = variantsText.split('\n').map(line => line.trim()).filter(Boolean)
 
   return (
-    <div className="batch-modal-overlay" onClick={() => !running && onClose()}>
+    <section className="batch-modal-overlay product-surface-overlay" aria-labelledby="hardware-experiment-title">
       <div
-        className="batch-modal experiment-modal"
-        onClick={event => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
+        className="batch-modal experiment-modal product-surface-panel"
+        role="region"
         aria-labelledby="hardware-experiment-title"
       >
         <div className="batch-modal-header">
-          <span className="batch-modal-title" id="hardware-experiment-title">Hardware Experiment</span>
+          <div className="product-surface-title">
+            <h1 className="batch-modal-title" id="hardware-experiment-title">{variantSourceLabel ? 'Workload comparison' : 'Shared comparison'}</h1>
+            <p>Compare implementations on the same CPU models. The first build is the baseline for each processor.</p>
+          </div>
           <div className="batch-modal-header-actions">
-            {onExportCSV && (
-              <button className="btn" onClick={onExportCSV} disabled={!result}>
-                Export CSV
-              </button>
-            )}
-            {onExportJSON && (
-              <button className="btn" onClick={onExportJSON} disabled={!result}>
-                Export JSON
-              </button>
-            )}
-            <button className="batch-modal-close" onClick={onClose} aria-label="Close hardware experiment">×</button>
+            {result && !running && <ExportMenu onExportCSV={onExportCSV} onExportJSON={onExportJSON} />}
           </div>
         </div>
         <div className="batch-modal-content">
-          {templates.length > 0 && (
-            <div className="experiment-template-bar">
-              <label className="experiment-field experiment-template-field">
-                <span>Template</span>
-                <select
-                  value={selectedTemplateId}
-                  onChange={event => onTemplateChange(event.target.value)}
-                  aria-label="Experiment template"
-                >
-                  {templates.map(template => (
-                    <option value={template.id} key={template.id}>{template.name}</option>
-                  ))}
-                </select>
-              </label>
-              <div className="experiment-template-desc">
-                {selectedTemplate?.description || ''}
-                {selectedTemplate?.verifiedWorkloadId && (
-                  <span className="experiment-template-verified">
-                    Verified {selectedTemplate.verifiedWorkloadId}
-                  </span>
-                )}
-              </div>
-              <button className="btn experiment-template-apply" onClick={onApplyTemplate} disabled={running || !selectedTemplate}>
-                Apply
-              </button>
-            </div>
-          )}
-
-          <div className="experiment-controls">
+          <div className="build-source">
+            <strong>{variantSourceLabel || 'Build definitions'}</strong>
+            <button className="text-action" disabled={running} onClick={onEditSource}>View in Analyze</button>
+            <button className="text-action" disabled={running} onClick={onOpenPair}>Split editor</button>
+          </div>
+          {variantSourceLabel ? (
+            <div className="build-list">{builds.map(line => <code key={line}>{line}</code>)}</div>
+          ) : (
             <label className="experiment-field">
-              <span className="experiment-field-heading">
-                <span>Variants</span>
-                {variantSourceLabel && <span className="experiment-source-chip">{variantSourceLabel}</span>}
-              </span>
-              <textarea
-                value={variantsText}
-                onChange={event => onVariantsTextChange(event.target.value)}
-                spellCheck={false}
-                rows={3}
-                aria-label="Experiment variants"
-              />
+              One build per line, with optional definitions like mask:USE_MASK=1
+              <textarea value={variantsText} onChange={event => onVariantsTextChange(event.target.value)} disabled={running}
+                spellCheck={false} rows={3} aria-label="Build definitions" />
             </label>
-            <div className="experiment-field experiment-hardware-field">
-              <span>Hardware</span>
-              <div className="experiment-config-chips">
-                {hardwareConfigIds.map(configId => (
-                  <span className="experiment-config-chip" key={configId}>{configId}</span>
-                ))}
-              </div>
-            </div>
-            <button className="btn-primary experiment-run" onClick={onRun} disabled={running}>
-              {running ? 'Running...' : 'Run'}
+          )}
+          <ComparisonProfiles selected={hardwareConfigIds} onToggle={onToggleProfile} running={running} />
+          <div className="build-footer">
+            <p>{builds.length} {builds.length === 1 ? 'build' : 'builds'} × {hardwareConfigIds.length} {hardwareConfigIds.length === 1 ? 'CPU profile' : 'CPU profiles'}
+              {builds[0] && <> · Baseline <code>{builds[0].split(':')[0]}</code></>}</p>
+            <button className="btn-primary experiment-run" onClick={onRun} disabled={running || !builds.length}>
+              {running ? 'Comparing…' : builds.length === 1 ? 'Run single build' : 'Compare builds'}
             </button>
           </div>
-
           {error && <div className="experiment-error" role="alert">{error}</div>}
 
           {running && (
             <div className="batch-loading">
               <span className="loading-spinner" />
-              Running experiment...
+              Running each build on the selected CPU models…
             </div>
           )}
 
+          {assessment && !overall && (
+            <p className="experiment-setup-notice" role="status">
+              {builds.length === 1 ? 'Add another build under Build definitions to see changes against this baseline.' : assessment.complete ? 'The lowest estimated totals are tied.' : 'No overall ranking. Every build needs a complete, unsampled estimate on each selected CPU.'}
+              {result?.failures?.map(f => ` ${f.variant} on ${f.config}: ${f.type}.`)}
+            </p>
+          )}
           {overall && (
             <div className="experiment-overall-winner">
-              <span className="experiment-overall-label">Overall</span>
+              <span className="experiment-overall-label">Lowest total across CPUs</span>
               <span className="experiment-overall-variant">{overall.variant}</span>
               <span className="experiment-overall-cycles">{formatCycles(overall.cycles)} cycles</span>
             </div>
@@ -213,35 +143,43 @@ export function ExperimentResultsModal({
             <table className="batch-results-table experiment-results-table">
               <thead>
                 <tr>
-                  <th>Variant</th>
+                  <th>Build</th>
                   <th>Hardware</th>
                   <th>Trust</th>
                   <th>Bottleneck</th>
-                  <th>Cycles</th>
-                  <th>Delta</th>
-                  <th>L1D Hit</th>
-                  <th>Top Source</th>
+                  <th className="numeric">Estimated cycles</th>
+                  <th className="numeric">Change vs {result.baselineVariant}</th>
+                  <ExecutionHeaders />
+                  <th className="numeric">L1D hit</th>
+                  <th>Top source</th>
                 </tr>
               </thead>
               <tbody>
-                {result.summary.map(row => {
+                {rows?.map(row => {
                   const rowResult = resultForSummaryRow(result, row)
+                  const issue = coverageIssue(rowResult)
+                  const showDelta = assessment?.comparable.has(row.config)
                   return (
-                    <tr key={`${row.variant}-${row.config}`}>
-                      <td className="config-name">{row.variant}</td>
-                      <td>{row.profile?.displayName || row.config}</td>
-                      <td>
-                        <span className={`provenance-inline ${provenanceClass(rowResult?.provenance)}`}>
-                          {formatTrustLabel(rowResult?.provenance)}
+                    <tr key={`${row.variant}-${row.config}`} className={row.variant === result.baselineVariant ? 'baseline-build' : undefined}>
+                      <td data-label="Build" className="config-name">{row.variant}</td>
+                      <td data-label="Hardware">{row.profile?.displayName || row.config}</td>
+                      <td data-label="Trust">
+                        <span className={`provenance-inline ${issue ? 'directional' : provenanceClass(rowResult?.provenance)}`}>
+                          {issue || formatTrustLabel(rowResult?.provenance)}
                         </span>
                       </td>
-                      <td><span className={bottleneckClass(row.primaryBottleneck)}>{row.primaryBottleneck}</span></td>
-                      <td>{formatCycles(row.estimatedCycles)}</td>
-                      <td className={deltaClass(row.cycleDelta)}>
-                        {formatDelta(row.cycleDelta, row.cycleDeltaPercent)}
+                      <td data-label="Bottleneck">
+                        {row.primaryBottleneck && row.primaryBottleneck !== 'unknown'
+                          ? <span className={bottleneckClass(row.primaryBottleneck)}>{row.primaryBottleneck}</span>
+                          : <span title="The execution model is off for this run (loop caching skips events), so there is no bottleneck estimate.">Not estimated</span>}
                       </td>
-                      <td>{typeof row.hitRates?.l1d === 'number' ? formatPercent(row.hitRates.l1d) : '-'}</td>
-                      <td className="source-cell" title={row.topSource ? `${row.topSource.file}:${row.topSource.line}` : undefined}>
+                      <td data-label="Estimated cycles">{row.estimatedCycles ? formatCycles(row.estimatedCycles) : '—'}</td>
+                      <td data-label="Change vs baseline" className={deltaClass(showDelta ? row.cycleDelta : null)}>
+                        {row.variant === result.baselineVariant ? 'Baseline' : showDelta ? formatDelta(row.cycleDelta, row.cycleDeltaPercent) : '—'}
+                      </td>
+                      <ExecutionCells result={rowResult} />
+                      <td data-label="L1D hit">{typeof row.hitRates?.l1d === 'number' ? formatPercent(row.hitRates.l1d) : '-'}</td>
+                      <td data-label="Top source" className="source-cell" title={row.topSource ? `${row.topSource.file}:${row.topSource.line}` : undefined}>
                         {formatTopSource(row)}
                       </td>
                     </tr>
@@ -252,6 +190,6 @@ export function ExperimentResultsModal({
           )}
         </div>
       </div>
-    </div>
+    </section>
   )
 }

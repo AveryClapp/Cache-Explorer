@@ -6,6 +6,17 @@
 .git/
 .gitignore
 
+# Never package local source shares, SQLite journals, or capture artifacts.
+backend/server/data/
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.latency.csv
+**/.env
+**/.env.*
+**/vscode-extension/out/
+reports/
+
 # Exclude development files
 *.pyc
 __pycache__/

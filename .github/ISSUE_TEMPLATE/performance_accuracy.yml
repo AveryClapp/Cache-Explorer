@@ -1,8 +1,12 @@
 name: Performance or Accuracy Report
 description: Report a cache, hardware-model, calibration, or result-fidelity issue.
 title: "[Accuracy]: "
-labels: ["accuracy", "performance", "needs-triage"]
+labels: ["type: performance"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. Use synthetic examples. Remove credentials, workspace links, private paths, proprietary source and raw production data from logs and screenshots. For sensitive reports see the [security policy](https://github.com/AveryClapp/Cache-Explorer/security/policy).
   - type: markdown
     attributes:
       value: |
@@ -13,7 +17,7 @@ body:
     attributes:
       label: Preflight
       options:
-        - label: I searched existing issues and discussions.
+        - label: I searched existing issues.
           required: true
         - label: I understand estimates are directional unless the profile/subsystem is calibrated.
           required: true
@@ -30,7 +34,7 @@ body:
     id: reproduction
     attributes:
       label: Reproduction
-      description: Include commands, source, workload ID, or share URL.
+      description: Include a public workload ID or a synthetic example and the exact command.
       render: text
     validations:
       required: true
@@ -46,8 +50,8 @@ body:
   - type: textarea
     id: fidelity
     attributes:
-      label: Evidence & Fidelity details
-      description: Paste the result trust label, caveats, model contract summary, or exported JSON snippet.
+      label: Run details
+      description: Paste the result trust label, caveats, model contract summary, or a redacted JSON snippet.
       render: json
 
   - type: textarea
@@ -63,7 +67,7 @@ body:
     id: observed
     attributes:
       label: Observed relationship
-      description: What did Cache Explorer report?
+      description: What did Hardware Explorer report?
       placeholder: direct appeared faster or had fewer misses
     validations:
       required: true

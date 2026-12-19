@@ -91,11 +91,10 @@ export function parseCompileErrors(stderr, tempFile) {
     const line = lines[i];
 
     // Match clang error/warning format: file:line:col: error: message
-    const errorMatch = line.match(/^[^:]+:(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/);
+    const errorMatch = line.match(/^((?:[A-Za-z]:)?[^:]+):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/);
 
     if (errorMatch) {
-      const severity = errorMatch[3];
-      const message = errorMatch[4];
+      const [, file, lineNumber, column, severity, message] = errorMatch;
 
       if (severity === 'note' && currentError) {
         if (!currentError.notes) currentError.notes = [];
@@ -110,8 +109,9 @@ export function parseCompileErrors(stderr, tempFile) {
         }
 
         currentError = {
-          line: parseInt(errorMatch[1]),
-          column: parseInt(errorMatch[2]),
+          file: file.split(/[/\\]/).pop(),
+          line: Number(lineNumber),
+          column: Number(column),
           severity,
           message,
           suggestion
@@ -243,6 +243,12 @@ export function createErrorResponse(error, mainFile, options = {}) {
   if (error.stderr) {
     const errorFile = error.mainFile || mainFile;
     const cleanedStderr = filterBashWarnings(error.stderr);
+    // Native Hardware Lab rejections are input validation, not crashes. Return the
+    // reason alone; the simulator's usage text that follows it is noise here.
+    const labRejection = cleanedStderr.match(/^(?:Error: )?([^\n]*Hardware Lab[^\n]*)$/m);
+    if (labRejection) {
+      return { type: 'validation_error', message: labRejection[1], exitCode: error.exitCode };
+    }
     const parsed = parseCompileErrors(cleanedStderr, errorFile);
     parsed.raw = cleanedStderr;
     if (error.exitCode !== undefined) {

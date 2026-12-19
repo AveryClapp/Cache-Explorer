@@ -40,7 +40,6 @@ A collection of C and C++ programs demonstrating various cache access patterns a
 |---------|---|-----|-------------|-------------------|
 | Branch Patterns | `branch_patterns.c` | - | Predictable vs alternating branches | Loop branches warm up, alternating branch mispredicts often |
 | Pointer Chasing | `pointer_chasing.c` | - | Randomized dependent node traversal | Memory stalls dominate, branch behavior is mostly predictable |
-| Conv2D Kernel | `conv2d_kernel.c` | - | Direct/tiled 3x3 convolution kernel | Cache and memory stalls expose kernel layout tradeoffs |
 
 ## Working Set Size
 
@@ -102,17 +101,17 @@ Run any example with Cache Explorer:
 ./backend/scripts/cache-explore examples/cache_blocking.c -O2
 
 # Hardware experiment
-./backend/scripts/cache-explore examples/conv2d_kernel.c -O2 --hardware intel14 --json
-./backend/scripts/cache-explore examples/conv2d_kernel.c -O2 -D RUN_TILED=1 --hardware intel14 --json
-./backend/scripts/cache-explore compare examples/conv2d_kernel.c -O2 --configs intel14,zen4,m3
+./backend/scripts/cache-explore examples/image_blur.c -O2 --hardware intel14 --json
+./backend/scripts/cache-explore examples/image_blur.c -O2 -D RUN_COLUMN_MAJOR=1 --hardware intel14 --json
+./backend/scripts/cache-explore compare examples/image_blur.c -O2 --configs intel14,zen4,m3
 
 # Faster iteration while keeping bottleneck/source summaries active
-./backend/scripts/cache-explore compare examples/conv2d_kernel.c -O2 --configs educational,intel14 --limit 200000
+./backend/scripts/cache-explore compare examples/image_blur.c -O2 --configs educational,intel14 --limit 200000
 
-# Variant experiment: direct vs tiled across hardware profiles
-./backend/scripts/cache-explore experiment examples/conv2d_kernel.c -O2 \
-  --variant direct \
-  --variant tiled:RUN_TILED=1 \
+# Variant experiment: row vs column across hardware profiles
+./backend/scripts/cache-explore experiment examples/image_blur.c -O2 \
+  --variant row \
+  --variant column:RUN_COLUMN_MAJOR=1 \
   --configs educational,intel14,zen4,m3 \
   --limit 200000
 
@@ -146,12 +145,11 @@ Run any example with Cache Explorer:
    ./backend/scripts/cache-explore examples/working_set_large.c
    ```
 
-5. **Direct vs Tiled Conv2D**
+5. **Row-major and column-major image blur**
    ```bash
-   ./backend/scripts/cache-explore examples/conv2d_kernel.c -O2 --hardware intel14
-   ./backend/scripts/cache-explore examples/conv2d_kernel.c -O2 -D RUN_TILED=1 --hardware intel14
-   ./backend/scripts/cache-explore compare examples/conv2d_kernel.c -O2 --configs intel14,zen4,m3
-   ./backend/scripts/cache-explore experiment examples/conv2d_kernel.c -O2 --variant direct --variant tiled:RUN_TILED=1 --configs educational,intel14 --limit 200000
+   ./backend/scripts/cache-explore workloads image-blur-stencil-intel --verify
+   ./backend/scripts/cache-explore compare examples/image_blur.c -O2 --configs intel14,zen4,m3
+   ./backend/scripts/cache-explore experiment examples/image_blur.c -O2 --variant row --variant column:RUN_COLUMN_MAJOR=1 --configs educational,intel14 --limit 200000
    ```
    Comparison mode compiles and traces once, then replays the captured trace
    across hardware profiles. The first table reports estimated bottleneck,
@@ -160,21 +158,14 @@ Run any example with Cache Explorer:
    Experiment mode repeats that single-trace comparison for each named variant
    and adds per-profile cycle deltas against the first variant.
 
-6. **Image Blur Traversal**
-   ```bash
-   ./backend/scripts/cache-explore examples/image_blur.c -O2 --config intel --limit 100000
-   ./backend/scripts/cache-explore examples/image_blur.c -O2 -D RUN_COLUMN_MAJOR=1 --config intel --limit 100000
-   ./backend/scripts/cache-explore workloads image-blur-stencil-intel --verify
-   ```
-
-7. **Hash Probe vs Contiguous Pool**
+6. **Hash Probe vs Contiguous Pool**
    ```bash
    ./backend/scripts/cache-explore examples/hash_table.c -O2 --config intel --limit 200000
    ./backend/scripts/cache-explore examples/memory_pool.c -O2 --config intel --limit 200000
    ./backend/scripts/cache-explore workloads hash-probe-intel --verify
    ```
 
-8. **Search and Sort Patterns**
+7. **Search and Sort Patterns**
    ```bash
    ./backend/scripts/cache-explore workloads search-pattern-intel --verify
    ./backend/scripts/cache-explore workloads sort-pattern-intel --verify

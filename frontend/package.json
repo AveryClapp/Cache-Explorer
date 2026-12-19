@@ -8,15 +8,21 @@
     "build": "tsc -b && vite build",
     "bundle:check": "node scripts/check-bundle-budget.mjs",
     "diagnostics:check": "node scripts/check-error-diagnostics.mjs",
+    "paths:check": "node scripts/check-source-paths.mjs",
     "tokens:check": "node scripts/check-css-tokens.mjs",
     "lint": "eslint .",
     "preview": "vite preview",
     "smoke:ui": "node scripts/ui-smoke.mjs",
+    "smoke:live": "node scripts/live-backend-smoke.mjs",
     "visual:check": "node scripts/visual-smoke.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/ibm-plex-sans": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
     "@monaco-editor/react": "^4.7.0",
+    "ajv": "^8.20.0",
     "lz-string": "^1.5.0",
+    "monaco-editor": "^0.56.0",
     "monaco-vim": "^0.4.4",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
@@ -37,10 +43,14 @@
     "vite": "^7.3.6"
   },
   "overrides": {
-    "dompurify": "3.4.14"
+    "dompurify": "3.5.1"
   },
   "allowScripts": {
     "esbuild@0.27.2": true,
     "fsevents@2.3.3": true
+  },
+  "license": "MIT",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

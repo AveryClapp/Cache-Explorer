@@ -10,7 +10,7 @@ export function formatErrorDiagnostics(error: ErrorResult) {
   ].filter(Boolean)
 
   for (const item of error.errors || []) {
-    lines.push(`line ${item.line}:${item.column} ${item.severity}: ${item.message}`)
+    lines.push(`${item.file ? `${item.file}:` : 'line '}${item.line}:${item.column} ${item.severity}: ${item.message}`)
     if (item.sourceLine) lines.push(item.sourceLine)
     if (item.caret) lines.push(item.caret)
     if (item.suggestion) lines.push(`hint: ${item.suggestion}`)

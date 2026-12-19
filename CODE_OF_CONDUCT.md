@@ -27,9 +27,9 @@ Project maintainers are responsible for clarifying the standards of acceptable b
 
 Project maintainers have the right to remove, edit, or reject comments, commits, code, wiki edits, issues, and other contributions that are not aligned to this Code of Conduct.
 
-Report conduct concerns to the maintainer through the contact information on
-the GitHub profile. If the report includes sensitive private information, avoid
-posting details in public issues or discussions.
+To contact a maintainer, [request a private channel](https://github.com/AveryClapp/Cache-Explorer/issues/new?template=contact.yml).
+The request is public. Include no names, identifying information or details.
+Wait for a private channel before sharing your report.
 
 ## Scope
 

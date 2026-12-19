@@ -1,0 +1,15 @@
+/* Make new data visible together, without moving the rows under the pointer. */
+@media (prefers-reduced-motion: no-preference) {
+  .result-detail-sections, .sidebar, .settings-toolbar-advanced {
+    animation: reveal 120ms var(--ease-out);
+  }
+
+  .hotspot-track span {
+    transition: width 140ms var(--ease-out);
+  }
+}
+
+@keyframes reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

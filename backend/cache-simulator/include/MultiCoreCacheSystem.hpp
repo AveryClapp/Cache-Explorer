@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -20,13 +21,23 @@ struct FalseSharingEvent {
   uint32_t line;
   uint32_t thread_id;
   bool is_write;
+  uint64_t repeats = 1;
   uint32_t byte_offset;
+
+  FalseSharingEvent() = default;
+  FalseSharingEvent(uint64_t address, const std::string &name, uint32_t source_line,
+                    uint32_t thread, bool write, uint32_t offset, uint8_t count = 1)
+      : cache_line_addr(address), file(name), line(source_line), thread_id(thread),
+        is_write(write), repeats(count), byte_offset(offset) {}
 };
 
 struct FalseSharingReport {
   uint64_t cache_line_addr;
   std::vector<FalseSharingEvent> accesses;
+  uint64_t total_accesses = 0;
   uint32_t invalidation_count = 0;
+  // Accesses after the fixed sample window, grouped by thread.
+  std::vector<FalseSharingEvent> overflow;
 };
 
 struct MultiCoreStats {
@@ -35,6 +46,7 @@ struct MultiCoreStats {
   CacheStats l3;
   uint64_t coherence_invalidations = 0;
   uint64_t false_sharing_events = 0;
+  bool false_sharing_limited = false;
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
 };
 
@@ -68,11 +80,28 @@ private:
     uint32_t thread_id;
     uint32_t byte_offset;
     bool is_write;
-    std::string file;
+    uint8_t repeats;
     uint32_t line;
+    std::string file;
   };
-  std::unordered_map<uint64_t, std::vector<LineAccess>> line_accesses;
+  struct LineHistory {
+    std::vector<LineAccess> samples;
+    std::unique_ptr<std::unordered_map<uint32_t, FalseSharingEvent>> overflow;
+    uint64_t total_accesses = 0;
+    void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
+    bool multiple_threads = false;
+    bool multiple_offsets = false;
+    bool has_write = false;
+  };
+  static constexpr size_t max_tracked_lines = 65536;
+  static constexpr size_t max_samples_per_line = 64;
+  static_assert(max_samples_per_line > 1 && max_samples_per_line <= UINT8_MAX);
+  static constexpr size_t max_tracked_threads = 65536;
+  static constexpr size_t max_prefetched_lines_per_core = 65536;
+  std::unordered_map<uint64_t, LineHistory> line_accesses;
   std::unordered_set<uint64_t> false_sharing_lines;
+  std::deque<uint64_t> history_order;
+  bool false_sharing_limited = false;
 
   uint64_t coherence_invalidations = 0;
   uint64_t false_sharing_count = 0;
@@ -81,6 +110,8 @@ private:
   // Track prefetched addresses per core to measure usefulness
   std::vector<std::unordered_set<uint64_t>> prefetched_addresses_per_core;
 
+  MultiCoreAccessResult access(uint64_t address, uint32_t thread, bool write,
+                               std::string_view file, uint32_t line);
   int get_core_for_thread(uint32_t thread_id);
 
   uint64_t get_line_address(uint64_t addr) const {
@@ -114,9 +145,11 @@ public:
   // Get TLB stats for a specific core
   [[nodiscard]] TLBStats get_tlb_stats_for_core(int core) const;
 
-  [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports() const;
+  [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports(bool compact = false) const;
 
   [[nodiscard]] int get_num_cores() const { return num_cores; }
+  const CoherenceController& get_coherence_controller() const { return coherence; }
+  bool has_shared_l3() const { return has_l3(); }
   [[nodiscard]] uint32_t get_line_size() const { return line_size; }
 
   // MESI state query for testing/debugging

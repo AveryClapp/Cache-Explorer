@@ -2,116 +2,65 @@ import type { ReactNode } from 'react'
 import type { CacheStats, TLBStats } from '../types'
 import { formatPercent } from '../utils/formatting'
 
-interface CacheLevelDetailProps {
-  name: string
-  stats: CacheStats
-}
+const categories = [
+  ['compulsory', 'Cold'],
+  ['capacity', 'Capacity'],
+  ['conflict', 'Conflict'],
+] as const
 
-export function LevelDetail({ name, stats }: CacheLevelDetailProps): ReactNode {
-  const has3C = stats.compulsory !== undefined || stats.capacity !== undefined || stats.conflict !== undefined
-  const total3C = (stats.compulsory || 0) + (stats.capacity || 0) + (stats.conflict || 0)
-
+function MissBreakdown({ stats }: { stats: CacheStats }) {
+  const counts = categories.map(([key, label]) => ({ key, label, value: stats[key] ?? 0 }))
+  const total = counts.reduce((sum, item) => sum + item.value, 0)
+  if (!total) return null
+  const parts = counts.filter(item => item.value > 0).map(({ key, label, value }) => {
+    const share = value / total * 100
+    return { key, label, count: value.toLocaleString(), share, percent: `${share.toFixed(1)}%` }
+  })
   return (
-    <div className="level-detail">
-      <div className="level-header">{name}</div>
-      <div className="level-row">
-        <span>Hits</span>
-        <span className="mono">{stats.hits.toLocaleString()}</span>
+    <div className="level-3c">
+      <div className="level-3c-header">Miss breakdown</div>
+      <div className="level-3c-bar">
+        {parts.map(({ key, label, count, share, percent }) => (
+          <div key={key} className={`level-3c-segment ${key}`} style={{ width: `${share}%` }}
+            title={`${label}: ${count} (${percent})`} />
+        ))}
       </div>
-      <div className="level-row">
-        <span>Misses</span>
-        <span className="mono">{stats.misses.toLocaleString()}</span>
-      </div>
-      <div className="level-row">
-        <span>Hit Rate</span>
-        <span className={`mono ${stats.hitRate > 0.9 ? 'good' : stats.hitRate > 0.7 ? 'ok' : 'bad'}`}>
-          {formatPercent(stats.hitRate)}
-        </span>
-      </div>
-      {has3C && total3C > 0 && (
-        <div className="level-3c">
-          <div className="level-3c-header">Miss Breakdown</div>
-          <div className="level-3c-bar">
-            {stats.compulsory! > 0 && (
-              <div
-                className="level-3c-segment compulsory"
-                style={{ width: `${(stats.compulsory! / total3C) * 100}%` }}
-                title={`Cold: ${stats.compulsory!.toLocaleString()} (${((stats.compulsory! / total3C) * 100).toFixed(1)}%)`}
-              />
-            )}
-            {stats.capacity! > 0 && (
-              <div
-                className="level-3c-segment capacity"
-                style={{ width: `${(stats.capacity! / total3C) * 100}%` }}
-                title={`Capacity: ${stats.capacity!.toLocaleString()} (${((stats.capacity! / total3C) * 100).toFixed(1)}%)`}
-              />
-            )}
-            {stats.conflict! > 0 && (
-              <div
-                className="level-3c-segment conflict"
-                style={{ width: `${(stats.conflict! / total3C) * 100}%` }}
-                title={`Conflict: ${stats.conflict!.toLocaleString()} (${((stats.conflict! / total3C) * 100).toFixed(1)}%)`}
-              />
-            )}
+      <div className="level-3c-details">
+        {parts.map(({ key, label, count, percent }) => (
+          <div key={key} className="level-3c-item">
+            <span className={`dot ${key}`} />
+            <span className="label">{label}</span>
+            <span className="value">{count}</span>
+            <span className="percent">{percent}</span>
           </div>
-          <div className="level-3c-details">
-            {stats.compulsory! > 0 && (
-              <div className="level-3c-item">
-                <span className="dot compulsory" />
-                <span className="label">Cold</span>
-                <span className="value">{stats.compulsory!.toLocaleString()}</span>
-                <span className="percent">{((stats.compulsory! / total3C) * 100).toFixed(1)}%</span>
-              </div>
-            )}
-            {stats.capacity! > 0 && (
-              <div className="level-3c-item">
-                <span className="dot capacity" />
-                <span className="label">Capacity</span>
-                <span className="value">{stats.capacity!.toLocaleString()}</span>
-                <span className="percent">{((stats.capacity! / total3C) * 100).toFixed(1)}%</span>
-              </div>
-            )}
-            {stats.conflict! > 0 && (
-              <div className="level-3c-item">
-                <span className="dot conflict" />
-                <span className="label">Conflict</span>
-                <span className="value">{stats.conflict!.toLocaleString()}</span>
-                <span className="percent">{((stats.conflict! / total3C) * 100).toFixed(1)}%</span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+        ))}
+      </div>
     </div>
   )
 }
 
-interface TLBDetailProps {
+function Detail({ name, stats, tlb, children }: {
   name: string
   stats: TLBStats
-}
-
-export function TLBDetail({ name, stats }: TLBDetailProps): ReactNode {
-  const totalAccesses = stats.hits + stats.misses
-  if (totalAccesses === 0) return null
-
+  tlb?: boolean
+  children?: ReactNode
+}) {
+  const tone = stats.hitRate > (tlb ? 0.95 : 0.9) ? 'good' : stats.hitRate > (tlb ? 0.85 : 0.7) ? 'ok' : 'bad'
   return (
-    <div className="level-detail tlb-detail">
+    <div className={tlb ? 'level-detail tlb-detail' : 'level-detail'}>
       <div className="level-header">{name}</div>
-      <div className="level-row">
-        <span>Hits</span>
-        <span className="mono">{stats.hits.toLocaleString()}</span>
-      </div>
-      <div className="level-row">
-        <span>Misses</span>
-        <span className="mono">{stats.misses.toLocaleString()}</span>
-      </div>
-      <div className="level-row">
-        <span>Hit Rate</span>
-        <span className={`mono ${stats.hitRate > 0.95 ? 'good' : stats.hitRate > 0.85 ? 'ok' : 'bad'}`}>
-          {formatPercent(stats.hitRate)}
-        </span>
-      </div>
+      <div className="level-row"><span>Hits</span><span className="mono">{stats.hits.toLocaleString()}</span></div>
+      <div className="level-row"><span>Misses</span><span className="mono">{stats.misses.toLocaleString()}</span></div>
+      <div className="level-row"><span>Hit Rate</span><span className={`mono ${tone}`}>{formatPercent(stats.hitRate)}</span></div>
+      {children}
     </div>
   )
+}
+
+export function LevelDetail({ name, stats }: { name: string, stats: CacheStats }) {
+  return <Detail name={name} stats={stats}><MissBreakdown stats={stats} /></Detail>
+}
+
+export function TLBDetail({ name, stats }: { name: string, stats: TLBStats }) {
+  return stats.hits + stats.misses === 0 ? null : <Detail name={name} stats={stats} tlb />
 }

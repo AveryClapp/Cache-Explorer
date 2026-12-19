@@ -1,6 +1,9 @@
+import { CacheStack } from './CacheStack'
+import { capacity } from '../constants/options'
 import type { HardwareProfile } from '../types'
 import { exportHardwareProfilesAsCSV, exportHardwareProfilesAsJSON } from '../utils/export'
-import { HardwareProfilePanel } from './HardwareProfilePanel'
+import { ProfileHeading, ProfileDetails } from './HardwareProfilePanel'
+import { useDismissableDetails } from '../hooks/useDismissableDetails'
 
 interface HardwareExplorerModalProps {
   profiles: HardwareProfile[]
@@ -13,25 +16,15 @@ interface HardwareExplorerModalProps {
   onApply: (id: string) => void
   onToggleRunConfig: (id: string) => void
   onCompareRunSet: () => void
-  onOpenExperiment: () => void
   onRefresh: () => void
-  onClose: () => void
 }
 
-function formatSize(sizeKB: number) {
-  if (!sizeKB) return 'none'
-  if (sizeKB >= 1024 && sizeKB % 1024 === 0) return `${sizeKB / 1024} MB`
-  return `${sizeKB} KB`
-}
+const formatSize = (sizeKB: number) => sizeKB ? capacity(sizeKB) : 'none'
 
 function cacheSummary(profile: HardwareProfile) {
   const levels = profile.details?.cache.levels
   if (!levels) return profile.class
-  return `L1D ${formatSize(levels.l1d.sizeKB)} / L2 ${formatSize(levels.l2.sizeKB)} / ${formatSize(levels.l3.sizeKB)}`
-}
-
-function formatToken(value?: string) {
-  return value ? value.replace(/-/g, ' ') : 'unknown'
+  return [levels.l1d, levels.l2, levels.l3].map(level => formatSize(level.sizeKB)).join(' / ')
 }
 
 function trustSnapshot(profile: HardwareProfile) {
@@ -137,11 +130,12 @@ export function HardwareExplorerModal({
   onApply,
   onToggleRunConfig,
   onCompareRunSet,
-  onOpenExperiment,
   onRefresh,
-  onClose,
 }: HardwareExplorerModalProps) {
+  const moreRef = useDismissableDetails()
+  const closeMore = () => { if (moreRef.current) moreRef.current.open = false }
   const selected = profiles.find(profile => profile.id === selectedId) || profiles[0]
+  const levels = selected?.details?.cache.levels
   const selectedTrust = selected ? trustSnapshot(selected) : null
   const runProfiles = runConfigIds
     .map(profileId => profiles.find(profile => profile.id === profileId))
@@ -160,7 +154,7 @@ export function HardwareExplorerModal({
       format: (value: number) => `${value.toLocaleString()} cycles`,
     },
     {
-      label: 'Widest Core',
+      label: 'Widest core',
       best: bestProfile(diffProfiles, profile => profile.details?.executionCore.issueWidth),
       format: (value: number) => `${value}-wide`,
     },
@@ -172,16 +166,17 @@ export function HardwareExplorerModal({
   ].filter(item => item.best)
 
   return (
-    <div className="batch-modal-overlay" onClick={() => !loading && onClose()}>
+    <section className="batch-modal-overlay product-surface-overlay" aria-labelledby="hardware-explorer-title">
       <div
-        className="batch-modal hardware-explorer-modal"
-        onClick={event => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
+        className="batch-modal hardware-explorer-modal product-surface-panel"
+        role="region"
         aria-labelledby="hardware-explorer-title"
       >
         <div className="batch-modal-header">
-          <span className="batch-modal-title" id="hardware-explorer-title">Hardware Explorer</span>
+          <div className="product-surface-title">
+            <h1 className="batch-modal-title" id="hardware-explorer-title">CPU profiles</h1>
+            <p>Select a model to inspect it. Check the CPUs you want to compare.</p>
+          </div>
           <div className="hardware-explorer-actions">
             <span className="hardware-run-set-count">{runConfigIds.length} selected</span>
             <button
@@ -189,38 +184,44 @@ export function HardwareExplorerModal({
               onClick={onCompareRunSet}
               disabled={loading || runConfigIds.length === 0}
             >
-              Compare Set
+              Compare set
             </button>
             <button
-              className="btn"
-              onClick={onOpenExperiment}
-              disabled={loading || runConfigIds.length === 0}
-            >
-              Experiment
-            </button>
-            <button
-              className="btn"
-              onClick={() => selected && exportHardwareProfilesAsCSV(diffProfiles, selected)}
-              disabled={loading || !selected || diffProfiles.length === 0}
-            >
-              Export CSV
-            </button>
-            <button
-              className="btn"
-              onClick={() => selected && exportHardwareProfilesAsJSON(diffProfiles, selected)}
-              disabled={loading || !selected || diffProfiles.length === 0}
-            >
-              Export JSON
-            </button>
-            <button
-              className="btn"
+              className="btn btn-primary"
               onClick={() => selected && onApply(selected.id)}
               disabled={loading || !selected || selected.id === activeId}
             >
-              Use Profile
+              Use profile
             </button>
-            <button className="btn" onClick={onRefresh} disabled={loading}>Refresh</button>
-            <button className="batch-modal-close" onClick={onClose} aria-label="Close hardware explorer">×</button>
+            <details ref={moreRef} className="actions-more">
+              <summary className="btn">More <span aria-hidden="true">▾</span></summary>
+              <div className="popover-menu">
+                <button
+                  type="button"
+                  className="popover-menu-item"
+                  onClick={() => { if (selected) exportHardwareProfilesAsCSV(diffProfiles, selected); closeMore() }}
+                  disabled={loading || !selected || diffProfiles.length === 0}
+                >
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  className="popover-menu-item"
+                  onClick={() => { if (selected) exportHardwareProfilesAsJSON(diffProfiles, selected); closeMore() }}
+                  disabled={loading || !selected || diffProfiles.length === 0}
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  className="popover-menu-item"
+                  onClick={() => { onRefresh(); closeMore() }}
+                  disabled={loading}
+                >
+                  Refresh profiles
+                </button>
+              </div>
+            </details>
           </div>
         </div>
         <div className="batch-modal-content hardware-explorer-content">
@@ -234,29 +235,28 @@ export function HardwareExplorerModal({
                   className="hardware-profile-row-main"
                   onClick={() => onSelect(profile.id)}
                   aria-pressed={profile.id === selected?.id}
-                  aria-label={`Select hardware profile ${profile.displayName}`}
+                  aria-label={`Select CPU profile ${profile.displayName}`}
                 >
                   <span className="hardware-profile-row-heading">
                     <span className="hardware-profile-row-name">{profile.displayName}</span>
                     {profile.id === activeId && <span className="hardware-profile-current">Current</span>}
                   </span>
-                  <span className="hardware-profile-row-meta">{profile.vendor} / {profile.class}</span>
                   <span className="hardware-profile-row-cache">{cacheSummary(profile)}</span>
                 </button>
-                <label className="hardware-profile-run-toggle" title="Include in compare and experiment runs">
+                <label className="hardware-profile-run-toggle" title="Include in CPU comparisons">
                   <input
                     type="checkbox"
                     checked={runConfigIds.includes(profile.id)}
-                    aria-label={`Include ${profile.displayName} in compare and experiment runs`}
+                    aria-label={`Include ${profile.displayName} in CPU comparisons`}
                     onChange={() => onToggleRunConfig(profile.id)}
                   />
-                  <span>Run</span>
+                  <span>Include</span>
                 </label>
               </div>
             ))}
           </div>
 
-          <div className="hardware-explorer-detail">
+          <div key={selected?.id} className="hardware-explorer-detail">
             {loading && (
               <div className="batch-loading">
                 <span className="loading-spinner" />
@@ -266,61 +266,60 @@ export function HardwareExplorerModal({
             {error && <div className="experiment-error" role="alert">{error}</div>}
             {!loading && !error && selected && (
               <>
-                {selectedTrust && (
-                  <div className="hardware-trust-snapshot" aria-label="Hardware trust snapshot">
-                    <div className="hardware-trust-heading">
-                      <span className="profile-detail-title">Trust Snapshot</span>
-                      <span className={`profile-confidence ${selected.modelConfidence}`}>
-                        {formatToken(selected.modelConfidence)}
-                      </span>
+                <div className="profile-overview">
+                  {levels && <CacheStack levels={[levels.l1d, levels.l2, levels.l3].filter(level => level?.sizeKB > 0)} />}
+                  {selectedTrust && (
+                    <div className="hardware-trust-snapshot" aria-label="Hardware trust snapshot">
+                      <ProfileHeading profile={selected} />
+                      <h3 className="profile-detail-title">Trust snapshot</h3>
+                      <div className="hardware-trust-grid">
+                        <div className="hardware-trust-cell">
+                          <span>Driven fields</span>
+                          <strong>
+                            {selectedTrust.totalFields > 0 ? `${selectedTrust.drivenFields}/${selectedTrust.totalFields}` : 'unknown'}
+                          </strong>
+                        </div>
+                        <div className="hardware-trust-cell">
+                          <span>Calibrated</span>
+                          <strong>{selectedTrust.calibratedFields}</strong>
+                        </div>
+                        <div className="hardware-trust-cell">
+                          <span>Estimated</span>
+                          <strong>{selectedTrust.estimatedFields}</strong>
+                        </div>
+                        <div className="hardware-trust-cell">
+                          <span>Metadata only</span>
+                          <strong>{selectedTrust.metadataFields}</strong>
+                        </div>
+                        <div className="hardware-trust-cell wide">
+                          <span>Validation</span>
+                          <strong>{selected.validation?.source || 'profile metadata'}</strong>
+                        </div>
+                        <div className="hardware-trust-cell wide">
+                          <span>Aliases</span>
+                          <strong>{selected.aliases?.length ? selected.aliases.join(', ') : 'none'}</strong>
+                        </div>
+                      </div>
+                      {selected.validation?.caveats?.length ? (
+                        <div className="hardware-trust-caveats">
+                          <span>Validation caveats</span>
+                          <ul>
+                            {selected.validation.caveats.map(caveat => (
+                              <li key={caveat}>{caveat}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                     </div>
-                    <div className="hardware-trust-grid">
-                      <div className="hardware-trust-cell">
-                        <span>Driven fields</span>
-                        <strong>
-                          {selectedTrust.totalFields > 0 ? `${selectedTrust.drivenFields}/${selectedTrust.totalFields}` : 'unknown'}
-                        </strong>
-                      </div>
-                      <div className="hardware-trust-cell">
-                        <span>Calibrated</span>
-                        <strong>{selectedTrust.calibratedFields}</strong>
-                      </div>
-                      <div className="hardware-trust-cell">
-                        <span>Estimated</span>
-                        <strong>{selectedTrust.estimatedFields}</strong>
-                      </div>
-                      <div className="hardware-trust-cell">
-                        <span>Metadata only</span>
-                        <strong>{selectedTrust.metadataFields}</strong>
-                      </div>
-                      <div className="hardware-trust-cell wide">
-                        <span>Validation</span>
-                        <strong>{selected.validation?.source || 'profile metadata'}</strong>
-                      </div>
-                      <div className="hardware-trust-cell wide">
-                        <span>Aliases</span>
-                        <strong>{selected.aliases?.length ? selected.aliases.join(', ') : 'none'}</strong>
-                      </div>
-                    </div>
-                    {selected.validation?.caveats?.length ? (
-                      <div className="hardware-trust-caveats">
-                        <span>Validation Caveats</span>
-                        <ul>
-                          {selected.validation.caveats.map(caveat => (
-                            <li key={caveat}>{caveat}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                  </div>
-                )}
-                <HardwareProfilePanel profile={selected} />
+                  )}
+                </div>
+                <ProfileDetails profile={selected} />
                 {selected.notes && <div className="hardware-profile-note">{selected.notes}</div>}
                 {diffProfiles.length > 0 && (
                   <div className="hardware-run-set-matrix">
                     <div className="hardware-run-set-header">
                       <div>
-                        <div className="profile-detail-title">Run Set Diff</div>
+                        <div className="profile-detail-title">Run set diff</div>
                         <div className="hardware-run-set-baseline">
                           Compared against {selected.displayName}
                         </div>
@@ -386,6 +385,6 @@ export function HardwareExplorerModal({
           </div>
         </div>
       </div>
-    </div>
+    </section>
   )
 }

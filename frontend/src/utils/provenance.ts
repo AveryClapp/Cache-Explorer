@@ -1,4 +1,5 @@
 import type { CacheResult, HardwareModelContractField, HardwareProfile, ResultProvenance } from '../types'
+import { displaySourcePath } from './sourcePath'
 
 function titleize(value: string | undefined) {
   if (!value) return 'Unknown'
@@ -161,7 +162,8 @@ export function buildReproCommand(result: CacheResult) {
   const source = provenance?.source
   if (!source) return null
 
-  const sourcePath = source.path || 'main.c'
+  // Temp run directories do not exist on the reader's machine; use the file name.
+  const sourcePath = source.path ? displaySourcePath(source.path) : 'main.c'
   const args = ['cache-explore', sourcePath]
   const optLevel = source.optLevel || provenance?.toolchain?.compiler?.optLevel
   if (optLevel) args.push(optLevel)
@@ -171,12 +173,21 @@ export function buildReproCommand(result: CacheResult) {
   }
 
   const compilerPath = compilerDirectory(provenance?.toolchain?.compiler?.path)
-  if (compilerPath) args.push('--compiler', compilerPath)
+  if (compilerPath && !sourcePath.endsWith('.rs')) args.push('--compiler', compilerPath)
 
-  args.push('--config', source.config || result.config)
+  const config = source.config || result.config
+  args.push('--config', config)
+  if (config === 'custom') {
+    if (!result.cacheConfig) return null
+    const { l1d, l2, l3 } = result.cacheConfig
+    args.push('--l1-line', String(l1d.lineSize))
+    for (const [level, cache] of [['l1', l1d], ['l2', l2], ['l3', l3]] as const) {
+      args.push(`--${level}-size`, String(cache.sizeKB * 1024), `--${level}-assoc`, String(cache.assoc))
+    }
+  }
 
   const fidelity = provenance?.fidelity
-  if (fidelity?.prefetch && fidelity.prefetch !== 'none') args.push('--prefetch', fidelity.prefetch)
+  if (fidelity?.prefetch) args.push('--prefetch', fidelity.prefetch)
   if (fidelity?.prefetchDegree && fidelity.prefetchDegree > 0) {
     args.push('--prefetch-degree', String(fidelity.prefetchDegree))
   }

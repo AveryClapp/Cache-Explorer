@@ -1,82 +1,49 @@
+import { CoreModel } from './CoreModel'
+import type { CustomCacheConfig } from '../types'
+import { customLevels, presetLevels, invalidCache } from '../constants/options'
+import { CacheStack } from './CacheStack'
+import { Icon } from './Icon'
+
 interface EmptyStateProps {
+  outdated: boolean
+  config: string
+  customConfig: CustomCacheConfig
   targetSummary: string
-  onRun: () => void
-  onOpenHardware: () => void
-  onOpenWorkloads: () => void
-  onOpenExperiment: () => void
+  onSetup: () => void
+  onCompareCPUs?: () => void
+  onOpenLab?: () => void
+  secondary: boolean
+  onSplit?: () => void
 }
 
-export function EmptyState({
-  targetSummary,
-  onRun,
-  onOpenHardware,
-  onOpenWorkloads,
-  onOpenExperiment,
+export default function EmptyState({
+  outdated, config, customConfig, targetSummary, onSetup,
+  onCompareCPUs, onOpenLab, onSplit, secondary,
 }: EmptyStateProps) {
+  const levels = config === 'custom' ? customLevels(customConfig) : presetLevels(config)
+  const issue = config === 'custom' && invalidCache(customConfig)
   return (
     <div className="empty-state">
-      <div className="empty-state-shell">
-        <div className="empty-state-logo">
-          <div className="logo-layer l3"></div>
-          <div className="logo-layer l2"></div>
-          <div className="logo-layer l1"></div>
-        </div>
-        <div className="empty-state-kicker">Current target</div>
-        <div className="empty-state-target">{targetSummary}</div>
-        <div className="empty-state-trust-strip" aria-label="First-run trust summary">
-          <div className="empty-state-trust-item">
-            <span>First step</span>
-            <strong>Run current code</strong>
-          </div>
-          <div className="empty-state-trust-item">
-            <span>Trust packet</span>
-            <strong>Compiler / profile / fidelity</strong>
-          </div>
-          <div className="empty-state-trust-item">
-            <span>Hand off</span>
-            <strong>Share exact setup</strong>
-          </div>
-        </div>
-        <div className="empty-state-title">Choose a run path</div>
-        <div className="empty-state-desc">
-          The result includes the hardware contract, caveats, and a local repro command.
-        </div>
-        <div className="empty-state-evidence" aria-label="Result evidence preview">
-          <span>Toolchain</span>
-          <span>Model contract</span>
-          <span>Repro command</span>
-        </div>
-        <div className="empty-state-paths">
-          <button className="empty-state-path primary" onClick={onRun}>
-            <span className="empty-state-path-index">01</span>
-            <span className="empty-state-path-copy">
-              <span className="empty-state-path-title">Run buffer</span>
-              <span className="empty-state-path-desc">Analyze the active project.</span>
-            </span>
-          </button>
-          <button className="empty-state-path" onClick={onOpenWorkloads}>
-            <span className="empty-state-path-index">02</span>
-            <span className="empty-state-path-copy">
-              <span className="empty-state-path-title">Verified workload</span>
-              <span className="empty-state-path-desc">Load a snapshot-backed case.</span>
-            </span>
-          </button>
-          <button className="empty-state-path" onClick={onOpenHardware}>
-            <span className="empty-state-path-index">03</span>
-            <span className="empty-state-path-copy">
-              <span className="empty-state-path-title">Hardware map</span>
-              <span className="empty-state-path-desc">Inspect profiles and run sets.</span>
-            </span>
-          </button>
-          <button className="empty-state-path" onClick={onOpenExperiment}>
-            <span className="empty-state-path-index">04</span>
-            <span className="empty-state-path-copy">
-              <span className="empty-state-path-title">Experiment matrix</span>
-              <span className="empty-state-path-desc">Compare variants across hardware.</span>
-            </span>
-          </button>
-        </div>
+      <div className="target-heading">
+        <h2>{config === 'custom' ? 'Custom cache' : 'Processor model'}</h2>
+        <button className="text-action" onClick={onSetup}><Icon name="tune" />Configure</button>
       </div>
+      <p className="empty-state-target">{targetSummary}</p>
+      <CoreModel config={config} />
+      <CacheStack levels={levels} />
+      {issue && <p role="alert" className="cache-error">{issue}</p>}
+      {outdated && <p className="rerun-note" role="status">Code or settings changed. Run again to update the results.</p>}
+      {!secondary && onCompareCPUs && onOpenLab && <nav className="empty-state-links" aria-label="Explore performance">
+        <button className="empty-state-link" onClick={onOpenLab}>
+          <Icon name="tune" /><strong>Hardware Lab</strong><span>Change issue width, prediction or memory latency.</span>
+        </button>
+        <button className="empty-state-link" onClick={onCompareCPUs}>
+          <Icon name="cpu" /><strong>Compare CPUs</strong><span>Run this source on multiple processor models.</span>
+        </button>
+        {onSplit && <button className="empty-state-link" onClick={onSplit}>
+          <Icon name="compare" /><strong>Split editor</strong><span>Compare code, CPU models or optimization flags.</span>
+        </button>}
+      </nav>}
     </div>
   )
 }

@@ -1,62 +1,53 @@
 import * as vscode from 'vscode';
 import WebSocket from 'ws';
 
-export interface CacheResult {
-  levels: {
-    l1d: LevelStats;
-    l1i: LevelStats;
-    l2: LevelStats;
-    l3: LevelStats;
-  };
-  hotLines: HotLine[];
-  suggestions: Suggestion[];
-  totalEvents: number;
-  config: string;
-}
+import { CacheResult, isLoopbackServer, percent, validatedServerUrl } from './profileData';
 
-interface LevelStats {
-  hits: number;
-  misses: number;
-  hitRate: number;
-  writebacks: number;
-}
-
-interface HotLine {
-  file: string;
-  line: number;
-  hits: number;
-  misses: number;
-  missRate: number;
-}
-
-interface Suggestion {
-  severity: 'high' | 'medium' | 'low';
-  type: string;
-  file: string;
-  line: number;
-  message: string;
-  fix?: string;
-}
+const LEGACY_PROFILE_ALIASES: Record<string, string> = {
+  'modern-desktop': 'intel',
+  laptop: 'intel14',
+  server: 'xeon',
+};
 
 export async function profileCurrentFile(
-  document: vscode.TextDocument
+  document: vscode.TextDocument,
+  options: { allowRemotePrompt?: boolean } = {},
 ): Promise<CacheResult | null> {
   const config = vscode.workspace.getConfiguration('cacheExplorer');
   const serverUrl = config.get<string>('serverUrl') || 'ws://localhost:3001/ws';
-  const hardwarePreset = config.get<string>('hardwarePreset') || 'modern-desktop';
+  const endpoint = validatedServerUrl(serverUrl);
+  if (!isLoopbackServer(endpoint)) {
+    if (options.allowRemotePrompt === false) {
+      throw new Error(`Automatic profiling will not send source to remote server ${endpoint.origin}`);
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `Send the complete source file to ${endpoint.origin}?`,
+      { modal: true, detail: 'Only continue if you trust and control this Hardware Explorer server.' },
+      'Send Source',
+    );
+    if (choice !== 'Send Source') return null;
+  }
+  const configuredProfile = config.get<string>('hardwarePreset') || 'educational';
+  const hardwarePreset = LEGACY_PROFILE_ALIASES[configuredProfile] || configuredProfile;
 
   return vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: 'Cache Explorer',
+      title: 'Hardware Explorer',
       cancellable: true,
     },
     async (progress, token) => {
+      const version = document.version;
       return new Promise<CacheResult | null>((resolve, reject) => {
         let ws: WebSocket | null = null;
         let resolved = false;
+        let timeoutHandle: NodeJS.Timeout | undefined;
 
         const cleanup = () => {
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+            timeoutHandle = undefined;
+          }
           if (ws) {
             try {
               ws.close();
@@ -68,7 +59,7 @@ export async function profileCurrentFile(
         };
 
         token.onCancellationRequested(() => {
-          if (ws) {
+          if (ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'cancel' }));
           }
           cleanup();
@@ -81,7 +72,7 @@ export async function profileCurrentFile(
         try {
           progress.report({ message: 'Connecting to server...' });
 
-          ws = new WebSocket(serverUrl);
+          ws = new WebSocket(endpoint.toString());
 
           ws.on('open', () => {
             progress.report({ message: 'Sending code...' });
@@ -109,9 +100,9 @@ export async function profileCurrentFile(
                   break;
 
                 case 'progress':
-                  if (message.events) {
+                  if (message.eventsProcessed != null || message.events != null) {
                     progress.report({
-                      message: `Processing ${message.events.toLocaleString()} events...`,
+                      message: `Processing ${(message.eventsProcessed ?? message.events).toLocaleString()} events...`,
                     });
                   }
                   break;
@@ -119,13 +110,25 @@ export async function profileCurrentFile(
                 case 'result':
                   cleanup();
                   if (!resolved) {
-                    resolved = true;
-
+                    if (document.version !== version || document.isClosed) {
+                      resolved = true;
+                      resolve(null);
+                      return;
+                    }
+                    // Multicore profiles aggregate L1 data under the l1 key.
+                    const levels = message.data?.levels;
+                    if (levels) levels.l1d ??= levels.l1;
+                    if (!levels?.l1d || !levels?.l2) {
+                      resolved = true;
+                      reject(new Error('Invalid cache analysis result'));
+                      return;
+                    }
                     // Apply inline decorations if enabled
                     if (config.get('showInlineAnnotations')) {
                       applyDecorations(document, message.data);
                     }
 
+                    resolved = true;
                     resolve(message.data as CacheResult);
                   }
                   break;
@@ -139,7 +142,11 @@ export async function profileCurrentFile(
                   break;
               }
             } catch (parseError) {
-              console.error('Failed to parse message:', parseError);
+              cleanup();
+              if (!resolved) {
+                resolved = true;
+                reject(parseError);
+              }
             }
           });
 
@@ -159,7 +166,7 @@ export async function profileCurrentFile(
           });
 
           // Timeout after 5 minutes
-          setTimeout(() => {
+          timeoutHandle = setTimeout(() => {
             if (!resolved) {
               cleanup();
               resolved = true;
@@ -219,14 +226,14 @@ function applyDecorations(document: vscode.TextDocument, results: CacheResult) {
       range,
       renderOptions: {
         after: {
-          contentText: ` // ${hotLine.missRate.toFixed(1)}% miss rate (${hotLine.misses} misses)`,
+          contentText: ` // ${percent(hotLine.missRate)} miss rate (${hotLine.misses} misses)`,
         },
       },
     };
 
-    if (hotLine.missRate > 20) {
+    if (hotLine.missRate > 0.20) {
       missDecorations.push(decoration);
-    } else if (hotLine.missRate < 5) {
+    } else if (hotLine.missRate < 0.05) {
       hitDecorations.push(decoration);
     }
   }

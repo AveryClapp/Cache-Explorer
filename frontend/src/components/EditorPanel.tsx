@@ -1,11 +1,96 @@
-import Editor, { DiffEditor } from '@monaco-editor/react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import Editor, { DiffEditor, loader } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
+import * as monaco from 'monaco-editor/editor/editor.api.js'
+import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
+import 'monaco-editor/features/register.all.js'
+import 'monaco-editor/languages/definitions/cpp/register.js'
+import 'monaco-editor/languages/definitions/rust/register.js'
+import { Icon } from './Icon'
 import { FileManager } from './FileManager'
 import type { ProjectFile } from './FileManager'
 import type { Language, Stage } from '../types'
+import { LANGUAGE_LABELS, STAGE_TEXT } from '../constants'
+
+self.MonacoEnvironment = {
+  getWorker: () => new EditorWorker(),
+}
+loader.config({ monaco })
+
+// Resolve Monaco's palette from the same theme as the surrounding panels.
+function setWorkbenchTheme(dark: boolean) {
+  const css = getComputedStyle(document.documentElement)
+  const ink = (token: string) => css.getPropertyValue('--' + token).trim()
+  monaco.editor.defineTheme('hardware', {
+    base: dark ? 'vs-dark' : 'vs', inherit: true,
+    rules: [
+      ['comment', 'text-muted'], ['keyword', 'silicon'], ['keyword.directive', 'silicon'],
+      ['string', 'signal-good'], ['number', 'signal-warning'], ['type', 'signal-info'],
+      ['identifier', 'text-primary'], ['delimiter', 'text-secondary'],
+    ].map(([token, name]) => ({ token, foreground: ink(name).slice(1) })),
+    colors: {
+      'editor.background': ink('void'), 'editor.foreground': ink('text-primary'),
+      'editorLineNumber.foreground': ink('text-muted'), 'editorLineNumber.activeForeground': ink('accent'),
+      'editor.lineHighlightBackground': ink('surface'), 'editor.lineHighlightBorder': ink('surface'),
+      'editorCursor.foreground': ink('accent'), 'editor.selectionBackground': ink('accent') + '40',
+      'editorIndentGuide.background1': ink('border'), 'editorIndentGuide.activeBackground1': ink('border-strong'),
+    },
+  })
+  monaco.editor.setTheme('hardware')
+}
+
+// Detach both project models before Monaco tears down the diff widget.
+function SplitEditor({ code, path, language, options, bind, onChange, split }: {
+  code: string; path: string; language: string; options: editor.IStandaloneEditorConstructionOptions
+  bind: EditorPanelProps['onEditorMount']; onChange: (code: string) => void; split: SplitProps
+}) {
+  const [initial] = useState({ a: code, b: split.code })
+  const instance = useRef<editor.IStandaloneDiffEditor | null>(null)
+  useLayoutEffect(() => () => {
+    const diff = instance.current
+    diff?.setModel(null)
+    instance.current = null
+  }, [])
+  const handlers = useRef({ onChange, split })
+  useLayoutEffect(() => { handlers.current = { onChange, split } })
+  return (
+    <DiffEditor language={language} theme="hardware"
+      original={initial.a} originalModelPath={path} keepCurrentOriginalModel
+      modified={initial.b} modifiedModelPath={split.path} keepCurrentModifiedModel
+      options={{ ...options, originalEditable: !options.readOnly, renderSideBySide: true,
+        diffWordWrap: 'on', fontSize: 13, lineHeight: 21, folding: false,
+        renderOverviewRuler: false, renderGutterMenu: false, glyphMargin: false,
+        scrollbar: { verticalScrollbarSize: 8 },
+        renderSideBySideInlineBreakpoint: 0, enableSplitViewResizing: false,
+        originalAriaLabel: 'Source A', modifiedAriaLabel: 'Source B' }}
+      onMount={(diff, api) => {
+        instance.current = diff
+        const left = diff.getOriginalEditor()
+        const right = diff.getModifiedEditor()
+        bind(left, api)
+        split.mount(right, api)
+        left.onDidFocusEditorText(() => handlers.current.split.select('A'))
+        right.onDidFocusEditorText(() => handlers.current.split.select('B'))
+        left.onDidChangeModelContent(() => handlers.current.onChange(left.getValue()))
+        right.onDidChangeModelContent(() => handlers.current.split.update(right.getValue()))
+      }} />
+  )
+}
+
+interface SplitProps {
+  path: string
+  code: string
+  showB: boolean
+  select: (side: 'A' | 'B') => void
+  controls: React.ReactNode
+  update: (code: string) => void
+  mount: EditorPanelProps['onEditorMount']
+}
 
 interface EditorPanelProps {
+  split?: SplitProps
+  onSplit?: () => void
   // Editor state
   code: string
   language: Language
@@ -31,26 +116,24 @@ interface EditorPanelProps {
   onEditorMount: (editor: editor.IStandaloneCodeEditor, monaco: Monaco) => void
 
   // Status bar
+  gutterLabel?: string
+  outdated: boolean
   isLoading: boolean
   stage: Stage
   progress: { eventsProcessed: number; eventsTotal: number } | null
-  config: string
+  /** Right side of the status bar: backend health and compiler. */
+  environment?: React.ReactNode
   vimMode: boolean
+  otherVimStatusRef: React.RefObject<HTMLDivElement | null>
   vimStatusRef: React.RefObject<HTMLDivElement | null>
+
+  // Examples drawer
+  examplesOpen?: boolean
+  onToggleExamples?: () => void
 
   // Mobile
   isMobile: boolean
   mobilePane: 'editor' | 'results'
-}
-
-const stageText: Record<Stage, string> = {
-  idle: '',
-  connecting: 'Connecting...',
-  preparing: 'Preparing...',
-  compiling: 'Compiling...',
-  running: 'Running...',
-  processing: 'Simulating...',
-  done: ''
 }
 
 function formatCount(n: number): string {
@@ -65,6 +148,7 @@ function clampPercent(value: number) {
 }
 
 export function EditorPanel({
+  split, onSplit,
   code,
   language,
   theme,
@@ -81,15 +165,57 @@ export function EditorPanel({
   onSetMainFile,
   onCodeChange,
   onEditorMount,
+  gutterLabel,
+  outdated,
   isLoading,
   stage,
   progress,
-  config,
-  vimMode,
+  environment,
+  vimMode, otherVimStatusRef,
   vimStatusRef,
+  examplesOpen = false,
+  onToggleExamples,
   isMobile,
   mobilePane,
 }: EditorPanelProps) {
+  useEffect(() => { setWorkbenchTheme(theme === 'dark') }, [theme])
+
+  // Keep the metric column in place across idle, loading and completed runs.
+  const options = useMemo<editor.IStandaloneEditorConstructionOptions>(() => ({
+    minimap: { enabled: false }, fontFamily: '"IBM Plex Mono", Menlo, monospace',
+    fontSize: isMobile ? 13 : 14, lineHeight: isMobile ? 21 : 23, readOnly: isReadOnly,
+    lineNumbersMinChars: 2, lineDecorationsWidth: isMobile ? 38 : 42,
+    showFoldingControls: isMobile ? 'never' : 'mouseover',
+    scrollBeyondLastLine: false, glyphMargin: !isMobile, padding: { top: 18, bottom: 12 },
+    wordWrap: isMobile ? 'on' : 'off', wrappingIndent: 'same',
+  }), [isMobile, isReadOnly])
+
+  const area = useRef<HTMLDivElement>(null)
+  const [narrow, setNarrow] = useState(isMobile)
+  useLayoutEffect(() => {
+    const element = area.current
+    if (!element) return
+    const measure = () => {
+      // A hidden mobile editor has zero width. Keep its mounted model until it returns.
+      if (element.clientWidth) setNarrow(element.clientWidth < 680)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const modelPath = `inmemory://workspace/${activeFileId}`
+  const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null)
+  const showingDiff = Boolean(diffMode && baselineCode)
+  useLayoutEffect(() => () => {
+    // Only the baseline belongs to the diff. The edited model stays with its tab.
+    const diff = diffRef.current
+    if (!diff) return
+    const models = diff.getModel()
+    diff.setModel(null)
+    models?.original.dispose()
+    diffRef.current = null
+  }, [showingDiff, activeFileId])
   const monacoLanguage = language === 'cpp' ? 'cpp' : language === 'rust' ? 'rust' : language === 'zig' ? 'rust' : 'c'
   const processedEvents = Math.max(0, progress?.eventsProcessed ?? 0)
   const totalEvents = Math.max(0, progress?.eventsTotal ?? 0)
@@ -103,14 +229,14 @@ export function EditorPanel({
   const progressPct = hasTotal ? clampPercent((displayProcessedEvents / totalEvents) * 100) : 0
   const statusLabel = isLoading
     ? hasTotal
-      ? `${stageText[stage] || 'Processing...'} ${formatCount(displayProcessedEvents)} / ${formatCount(totalEvents)} events (${Math.round(progressPct)}%)`
+      ? `${STAGE_TEXT[stage] || 'Simulating...'} ${formatCount(displayProcessedEvents)} / ${formatCount(totalEvents)} events (${Math.round(progressPct)}%)`
       : hasProgress
-        ? `${stageText[stage] || 'Processing...'} ${formatCount(displayProcessedEvents)} events`
-        : stageText[stage]
-    : 'Ready'
+        ? `${STAGE_TEXT[stage] || 'Simulating...'} ${formatCount(displayProcessedEvents)} events`
+        : STAGE_TEXT[stage]
+    : outdated ? 'Run again to update results' : 'Ready'
 
   return (
-    <div className={`editor-area${isMobile && mobilePane !== 'editor' ? ' mobile-hidden' : ''}`}>
+    <div ref={area} className={`editor-area${isMobile && mobilePane !== 'editor' ? ' mobile-hidden' : ''}`}>
       {/* Tab Bar */}
       {!isEmbedMode && (
         <div className="tab-bar">
@@ -123,41 +249,78 @@ export function EditorPanel({
             onFileRename={onFileRename}
             onSetMainFile={onSetMainFile}
           />
+          {gutterLabel && !isMobile && (
+            <span className="gutter-label" title="Values beside each source line follow the hot-line ranking">Gutter: {gutterLabel}</span>
+          )}
+          {onSplit && (
+            <button type="button" className={`tab-bar-action split-action${split ? ' active' : ''}`}
+              onClick={onSplit} aria-pressed={!!split} title={split ? 'Close B and keep A' : 'Clone source and settings to compare side by side'}>
+              <Icon name="compare" />{split ? 'Close split' : 'Split'}
+            </button>
+          )}
+          {onToggleExamples && (
+            <button
+              type="button"
+              className={`tab-bar-action${examplesOpen ? ' active' : ''}`}
+              onClick={onToggleExamples}
+              aria-expanded={examplesOpen}
+              aria-controls="examples-sidebar"
+            >
+              <Icon name="book" /> Examples
+            </button>
+          )}
         </div>
       )}
 
+      {split?.controls}
       <div className="editor-container">
-        {diffMode && baselineCode ? (
+        {split && !isMobile && !narrow ? (
+          <SplitEditor key={modelPath} code={code} path={modelPath} language={monacoLanguage} options={options}
+            bind={onEditorMount} onChange={onCodeChange} split={split} />
+        ) : split?.showB ? (
+          <Editor key={split.path} path={split.path} keepCurrentModel saveViewState={false}
+            language={monacoLanguage} theme="hardware" value={split.code}
+            onChange={value => split.update(value ?? '')} onMount={split.mount} options={{ ...options, ariaLabel: 'Source B' }} />
+        ) : diffMode && baselineCode ? (
           <>
             <div className="diff-labels">
               <span className="diff-label baseline">Baseline</span>
               <span className="diff-label current">Current</span>
             </div>
             <DiffEditor
+              key={activeFileId}
               height="calc(100% - 28px)"
               language={monacoLanguage}
-              theme={theme === 'dark' ? 'vs-dark' : 'light'}
+              theme="hardware"
+              keepCurrentOriginalModel
+              keepCurrentModifiedModel
               original={baselineCode}
+              modifiedModelPath={modelPath}
               modified={code}
-              onMount={(editor) => {
+              onMount={(editor, monaco) => {
+                diffRef.current = editor
                 const modifiedEditor = editor.getModifiedEditor()
+                onEditorMount(modifiedEditor, monaco)
                 modifiedEditor.onDidChangeModelContent(() => {
                   const newValue = modifiedEditor.getValue()
                   onCodeChange(newValue)
                 })
               }}
-              options={{ minimap: { enabled: false }, fontSize: 13, readOnly: false, originalEditable: false, renderSideBySide: true }}
+              options={options}
             />
           </>
         ) : (
           <Editor
+            path={modelPath}
+            keepCurrentModel
+            saveViewState={false}
             height="100%"
             language={monacoLanguage}
-            theme={theme === 'dark' ? 'vs-dark' : 'light'}
+            theme="hardware"
             value={code}
             onChange={(value) => !isReadOnly && onCodeChange(value || '')}
             onMount={onEditorMount}
-            options={{ minimap: { enabled: false }, fontSize: 13, lineNumbers: 'on', scrollBeyondLastLine: false, glyphMargin: true, readOnly: isReadOnly }}
+            options={split ? { ...options, ariaLabel: 'Source A' } : options}
           />
         )}
       </div>
@@ -168,7 +331,7 @@ export function EditorPanel({
           <div className="status-bar-left">
             <span className={`status-item analysis-status${isLoading ? ' active' : ''}`}>
               <span className={`status-indicator ${isLoading ? 'running' : 'idle'}`} />
-              <span className="status-text">{statusLabel}</span>
+              <span className="status-text" role={outdated ? "status" : undefined}>{statusLabel}</span>
               {isLoading && hasProgress && (
                 <span
                   className={`analysis-progress${hasTotal ? '' : ' indeterminate'}`}
@@ -191,15 +354,20 @@ export function EditorPanel({
                 </span>
               )}
             </span>
-            <span className="status-item">{language.toUpperCase()}</span>
+            <span className="status-item">{LANGUAGE_LABELS[language]}</span>
           </div>
           <div className="status-bar-right">
             {vimMode && <span className="status-item">VIM</span>}
-            <span className="status-item">{config}</span>
+            {environment}
           </div>
         </div>
       )}
-      {vimMode && !isEmbedMode && <div ref={vimStatusRef} className="vim-status-bar" />}
+      {vimMode && !isEmbedMode && (
+        <div className="vim-status-bar">
+          <div hidden={split?.showB}><div ref={vimStatusRef} /></div>
+          {split && <div hidden={!split.showB}><div ref={otherVimStatusRef} /></div>}
+        </div>
+      )}
     </div>
   )
 }

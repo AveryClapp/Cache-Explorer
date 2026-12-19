@@ -3,17 +3,11 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BACKEND_DIR="$(dirname "$SCRIPT_DIR")"
-
-PASS="${CACHE_EXPLORER_PASS:-$BACKEND_DIR/llvm-pass/build/CacheProfiler.so}"
-RUNTIME="${CACHE_EXPLORER_RUNTIME:-$BACKEND_DIR/runtime/build/libcache-explorer-rt.a}"
-RUNTIME_INC="$BACKEND_DIR/runtime"
-CACHE_SIM="${CACHE_EXPLORER_SIM:-$BACKEND_DIR/cache-simulator/build/cache-sim}"
 
 usage() {
   echo "Usage: cache-explore make [options] [target] [make-args...]"
   echo ""
-  echo "Build a Makefile target with Cache Explorer instrumentation."
+  echo "Build a Makefile target with Hardware Explorer instrumentation."
   echo "This overrides CC/CXX to use instrumented compilation."
   echo ""
   echo "Options:"
@@ -49,45 +43,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Build compiler flags
-CFLAGS="-fpass-plugin=$PASS -g -I$RUNTIME_INC"
-LDFLAGS="$RUNTIME"
-
-if [[ -z "$INCLUDE_STL" ]]; then
-  # STL filtering is default (faster)
-  :
-else
-  CFLAGS="$CFLAGS -DCACHE_EXPLORER_INCLUDE_STL=1"
+if [[ -n "$INCLUDE_STL" ]]; then
+  export CPPFLAGS="${CPPFLAGS:-} -DCACHE_EXPLORER_INCLUDE_STL=1"
 fi
 
-echo "=== Cache Explorer Make Integration ===" >&2
+# Command-line variables also override a Makefile's default CC/CXX assignments.
+# The wrappers preserve the project's flags and add the runtime only at link time.
 echo "Building with instrumentation..." >&2
-echo "" >&2
+make "CC=\"$SCRIPT_DIR/cache-explore-cc\"" "CXX=\"$SCRIPT_DIR/cache-explore-cxx\"" "${MAKE_ARGS[@]}" >&2
 
-# Run make with overridden compilers
-CC="clang" \
-CXX="clang++" \
-CFLAGS="$CFLAGS" \
-CXXFLAGS="$CFLAGS" \
-LDFLAGS="$LDFLAGS" \
-make "${MAKE_ARGS[@]}"
-
-echo "" >&2
-echo "Build complete." >&2
-
-# Optionally run and analyze
 if [[ -n "$RUN_BINARY" ]]; then
-  echo "" >&2
-  echo "=== Analyzing $RUN_BINARY ===" >&2
-
-  if [[ ! -x "$RUN_BINARY" ]]; then
-    echo "Error: Binary not found or not executable: $RUN_BINARY" >&2
-    exit 1
-  fi
-
-  "$RUN_BINARY" 2>&1 | "$CACHE_SIM" --config "$CONFIG" $JSON_OUTPUT
-else
-  echo "" >&2
-  echo "To analyze, run:" >&2
-  echo "  ./your_binary 2>&1 | $CACHE_SIM --config $CONFIG" >&2
+  exec "$SCRIPT_DIR/cache-explore-run" --config "$CONFIG" $JSON_OUTPUT "$RUN_BINARY"
 fi
+echo "To analyze, run: cache-explore run ./your_binary --config $CONFIG" >&2

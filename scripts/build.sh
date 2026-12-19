@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+cd "$(dirname "$0")/.."
 BUILD_TYPE="${1:-Debug}"
 
 find_llvm_dir() {
@@ -32,7 +33,7 @@ find_llvm_dir() {
     return 1
 }
 
-echo "=== Building Cache Explorer ==="
+echo "=== Building Hardware Explorer Preview ==="
 echo "Build type: $BUILD_TYPE"
 
 mkdir -p build
@@ -71,6 +72,5 @@ ninja
 
 echo ""
 echo "=== Build Complete ==="
-echo "LLVM Pass: build/backend/llvm-pass/CacheProfiler.so (if built)"
-echo "Server: build/backend/server/cache-explorer-server (if built)"
-echo "CLI: build/backend/cli/cache-explorer (if built)"
+echo "CLI: backend/scripts/hardware-explore"
+echo "Tests: ctest --test-dir build --output-on-failure"

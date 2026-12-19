@@ -1,12 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { RUN_SHORTCUT_LABEL } from "../constants/options";
+import { Icon } from "./Icon";
+import { useDismissableDetails } from "../hooks/useDismissableDetails";
+import type { ReactNode } from "react";
 import type { CacheResult, EnvironmentHealth, Stage } from "../types";
+import { EnvironmentStatus } from "./EnvironmentStatus";
+import { STAGE_TEXT } from "../constants";
+import { productHref, type ProductArea } from "../utils/productArea";
 
 interface HeaderProps {
+  activeProductArea: ProductArea;
+  split: boolean;
+  hasBuilds: boolean;
   theme: "dark" | "light";
   diffMode: boolean;
   baselineResult: CacheResult | null;
   result: CacheResult | null;
   isLoading: boolean;
+  runIssue: string;
   stage: Stage;
   environmentHealth: EnvironmentHealth | null;
   environmentHealthError: string | null;
@@ -16,93 +26,128 @@ interface HeaderProps {
   onSetDiffMode: (mode: boolean) => void;
   onSetBaseline: (result: CacheResult) => void;
   onClearBaseline: () => void;
-  onCompareHardware: () => void;
+  onOpenAnalyze: () => void;
+  onNavigate: (area: ProductArea) => void;
   onExploreHardware: () => void;
   onOpenWorkloads: () => void;
-  onRunExperiment: () => void;
+  onPreloadProductArea: (area: ProductArea) => void;
   onRun: () => void;
   onCancel: () => void;
+  /** The run setup control, shown beside Run analysis. */
+  runSetup?: ReactNode;
 }
 
-const stageText: Record<Stage, string> = {
-  idle: "",
-  connecting: "Connecting...",
-  preparing: "Preparing...",
-  compiling: "Compiling...",
-  running: "Running...",
-  processing: "Processing...",
-  done: "",
-};
-
-function healthTone(health: EnvironmentHealth | null, error: string | null) {
-  if (error) return "offline";
-  if (!health) return "checking";
-  if (health.status === "healthy") return "healthy";
-  if (health.status === "degraded") return "degraded";
-  return "offline";
-}
-
-function healthLabel(health: EnvironmentHealth | null, error: string | null) {
-  if (error) return "Offline";
-  if (!health) return "Checking";
-  if (health.status === "healthy") return "Healthy";
-  if (health.status === "degraded") return "Degraded";
-  return "Unhealthy";
-}
-
-function sandboxLabel(health: EnvironmentHealth | null) {
-  if (health?.sandbox === "enabled") return "Sandbox";
-  if (health?.sandbox === "disabled") return "Direct";
-  return "Mode ?";
-}
-
-function checksLabel(health: EnvironmentHealth | null) {
-  if (!health?.checks) return "";
-  return Object.entries(health.checks)
-    .map(([key, value]) => `${key}: ${value}`)
-    .join("\n");
-}
-
-function EnvironmentStatus({
-  health,
-  error,
-  selectedCompiler,
-  compilerCount,
+function MoreMenu({
+  links,
+  activeProductArea,
+  onPreload,
 }: {
-  health: EnvironmentHealth | null;
-  error: string | null;
-  selectedCompiler: string;
-  compilerCount: number;
+  links: { area: ProductArea; label: string; open: () => void }[];
+  activeProductArea: ProductArea;
+  onPreload: (area: ProductArea) => void;
 }) {
-  const tone = healthTone(health, error);
-  const label = healthLabel(health, error);
-  const mode = sandboxLabel(health);
-  const compiler = selectedCompiler || (compilerCount > 0 ? `${compilerCount} compilers` : "Compiler ?");
-  const title = [
-    `Backend: ${label}`,
-    `Execution: ${mode}`,
-    selectedCompiler ? `Compiler: ${selectedCompiler}` : `Compilers: ${compilerCount || "unknown"}`,
-    health?.version ? `Version: ${health.version}` : "",
-    error ? `Error: ${error}` : "",
-    checksLabel(health),
-  ].filter(Boolean).join("\n");
+  const ref = useDismissableDetails();
+  const active = links.find((link) => link.area === activeProductArea);
 
   return (
-    <div className={`environment-status ${tone}`} title={title} role="status" aria-label={`Environment ${label}`}>
-      <span className="environment-status-dot" />
-      <span className="environment-status-main">{label}</span>
-      <span className="environment-status-chip">{mode}</span>
-      <span className="environment-status-compiler">{compiler}</span>
-    </div>
+    <details ref={ref} className="header-more">
+      <summary className={`header-nav-item${active ? " active" : ""}`}>
+        {active ? active.label : "More"}
+        <span className="header-more-caret" aria-hidden="true">▾</span>
+      </summary>
+      <div className="popover-menu">
+        {links.map(({ area, label, open }) => (
+          <a
+            key={area}
+            href={productHref(area)}
+            className={`popover-menu-item${activeProductArea === area ? " active" : ""}`}
+            aria-current={activeProductArea === area ? "page" : undefined}
+            onClick={(event) => {
+              event.preventDefault();
+              if (ref.current) ref.current.open = false;
+              open();
+            }}
+            onPointerEnter={() => onPreload(area)}
+            onFocus={() => onPreload(area)}
+          >
+            {label}
+          </a>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+/** Baseline actions, tucked behind the caret beside Run analysis. */
+function RunMenu({
+  result,
+  baselineResult,
+  diffMode,
+  onSetBaseline,
+  onSetDiffMode,
+  onClearBaseline,
+}: {
+  result: CacheResult | null;
+  baselineResult: CacheResult | null;
+  diffMode: boolean;
+  onSetBaseline: (result: CacheResult) => void;
+  onSetDiffMode: (mode: boolean) => void;
+  onClearBaseline: () => void;
+}) {
+  const ref = useDismissableDetails();
+  const act = (action: () => void) => () => {
+    if (ref.current) ref.current.open = false;
+    action();
+  };
+
+  return (
+    <details ref={ref} className="run-menu">
+      <summary className="btn-primary run-menu-toggle" aria-label="Baseline options" title="Baseline options">
+        <span aria-hidden="true">▾</span>
+        {baselineResult && <span className="run-menu-dot" aria-hidden="true" />}
+      </summary>
+      <div className="popover-menu" role="menu">
+        <button
+          type="button"
+          role="menuitem"
+          className="popover-menu-item"
+          disabled={!result}
+          title="Keep this result; later runs can be compared against it"
+          onClick={act(() => result && onSetBaseline(result))}
+        >
+          {baselineResult ? "Replace baseline with this result" : "Set this result as baseline"}
+        </button>
+        {baselineResult && (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="popover-menu-item"
+              disabled={!result}
+              onClick={act(() => onSetDiffMode(!diffMode))}
+            >
+              {diffMode ? "Stop comparing" : "Compare to baseline"}
+            </button>
+            <button type="button" role="menuitem" className="popover-menu-item" onClick={act(onClearBaseline)}>
+              Clear baseline
+            </button>
+          </>
+        )}
+      </div>
+    </details>
   );
 }
 
 export function Header({
+  activeProductArea,
+  split,
+  hasBuilds,
   theme,
   diffMode,
   baselineResult,
   result,
   isLoading,
+  runIssue,
   stage,
   environmentHealth,
   environmentHealthError,
@@ -112,191 +157,87 @@ export function Header({
   onSetDiffMode,
   onSetBaseline,
   onClearBaseline,
-  onCompareHardware,
+  onOpenAnalyze,
+  onNavigate,
   onExploreHardware,
   onOpenWorkloads,
-  onRunExperiment,
+  onPreloadProductArea,
   onRun,
   onCancel,
+  runSetup,
 }: HeaderProps) {
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const toolsMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!toolsOpen) return;
-
-    const handlePointerDown = (event: MouseEvent) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(event.target as Node)) {
-        setToolsOpen(false);
-      }
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setToolsOpen(false);
-    };
-
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [toolsOpen]);
-
-  const runToolAction = (action: () => void) => {
-    setToolsOpen(false);
-    action();
-  };
+  const productLinks = [
+    { area: "analyze" as ProductArea, label: "Analyze", open: onOpenAnalyze, active: activeProductArea === "analyze" },
+    { area: "profiles" as ProductArea, label: "CPU profiles", open: onExploreHardware, active: activeProductArea === "profiles" },
+  ];
+  const moreLinks = [
+    { area: "comparisons" as const, label: "Across CPUs", open: () => onNavigate("comparisons") },
+    { area: "lab" as const, label: "Hardware Lab", open: () => onNavigate("lab") },
+    { area: "latency" as const, label: "Latency", open: () => onNavigate("latency") },
+    ...(hasBuilds ? [{ area: "experiments" as const, label: "Saved builds", open: () => onNavigate("experiments") }] : []),
+    { area: "workloads" as ProductArea, label: "Workloads", open: onOpenWorkloads },
+    { area: "binary" as ProductArea, label: "Binary profiles", open: () => onNavigate("binary") },
+  ];
 
   return (
-    <header className="header">
+    <header className="header" data-view={activeProductArea} aria-label="Hardware Explorer Preview">
       <div className="header-left">
         <div className="logo">
-          <div className="logo-mark">
-            <div className="logo-layer l3"></div>
-            <div className="logo-layer l2"></div>
-            <div className="logo-layer l1"></div>
-          </div>
-          <span className="logo-title">Cache Explorer</span>
+          <img src="/favicon.svg" width="29" height="29" alt="" />
+          <span className="logo-copy"><span className="logo-title">Hardware Explorer</span>
+            <span className="preview-badge">Preview</span>
+          </span>
         </div>
       </div>
 
+      <nav className="header-nav" aria-label="Product">
+        {productLinks.map(({ area, label, open, active }) => (
+          <a
+            key={label}
+            href={productHref(area)}
+            className={`header-nav-item${active ? " active" : ""}`}
+            onClick={(event) => {
+              event.preventDefault();
+              open();
+            }}
+            onPointerEnter={() => onPreloadProductArea(area)}
+            onFocus={() => onPreloadProductArea(area)}
+            aria-current={active ? "page" : undefined}
+          >
+            <Icon name={area === "profiles" ? "cpu" : "analyze"} />
+            {label}
+          </a>
+        ))}
+        <MoreMenu links={moreLinks} activeProductArea={activeProductArea} onPreload={onPreloadProductArea} />
+      </nav>
+
       <div className="header-center">
+        {activeProductArea !== 'binary' &&
         <EnvironmentStatus
           health={environmentHealth}
           error={environmentHealthError}
           selectedCompiler={selectedCompiler}
           compilerCount={compilerCount}
-        />
-        {diffMode && baselineResult && (
-          <div className="diff-mode-badge" title="Comparing against baseline">
-            <span className="diff-mode-icon">⇄</span>
-            <span className="diff-mode-text">Diff Mode</span>
-            <button
-              className="diff-mode-exit"
-              onClick={() => onSetDiffMode(false)}
-              title="Exit diff mode"
-              aria-label="Exit diff mode"
-            >
-              ×
-            </button>
-          </div>
-        )}
+          onlyWhenUnhealthy
+        />}
       </div>
 
       <div className="header-right">
-        <button
-          className="btn-icon"
-          onClick={onToggleTheme}
-          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-          aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-        >
-          {theme === "dark" ? "☀" : "☾"}
-        </button>
+        {activeProductArea === 'analyze' && runSetup}
 
-        {!isLoading && (
-          <div className="header-tools" ref={toolsMenuRef}>
-            <button
-              type="button"
-              className={`btn-tools${toolsOpen ? " active" : ""}`}
-              onClick={() => setToolsOpen(open => !open)}
-              title="Open hardware, workload, and experiment tools"
-              aria-label="Tools"
-              aria-haspopup="menu"
-              aria-expanded={toolsOpen}
-              aria-controls="header-tools-menu"
-            >
-              Tools
-              <span className="btn-tools-caret" aria-hidden="true">{toolsOpen ? "▲" : "▼"}</span>
-            </button>
-            {toolsOpen && (
-              <div className="header-tools-menu" id="header-tools-menu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="header-tool-item"
-                  onClick={() => runToolAction(onCompareHardware)}
-                  aria-label="Hardware"
-                >
-                  <span className="header-tool-name">Hardware</span>
-                  <span className="header-tool-desc">Compare the selected run set.</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="header-tool-item"
-                  onClick={() => runToolAction(onOpenWorkloads)}
-                  aria-label="Workloads"
-                >
-                  <span className="header-tool-name">Workloads</span>
-                  <span className="header-tool-desc">Load verified, snapshot-backed cases.</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="header-tool-item"
-                  onClick={() => runToolAction(onExploreHardware)}
-                  aria-label="Explore"
-                >
-                  <span className="header-tool-name">Explore</span>
-                  <span className="header-tool-desc">Inspect profiles, contracts, and caveats.</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="header-tool-item"
-                  onClick={() => runToolAction(onRunExperiment)}
-                  aria-label="Experiment"
-                >
-                  <span className="header-tool-name">Experiment</span>
-                  <span className="header-tool-desc">Compare variants across hardware.</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Compare button - visible when result exists */}
-        {result && !isLoading && (
+        {activeProductArea === 'analyze' && diffMode && (
           <button
-            onClick={() => {
-              if (!baselineResult) {
-                onSetBaseline(result);
-              } else if (diffMode) {
-                onSetDiffMode(false);
-              } else {
-                onSetDiffMode(true);
-              }
-            }}
-            className={`btn-compare ${baselineResult ? (diffMode ? "active" : "has-baseline") : ""}`}
-            title={
-              !baselineResult
-                ? "Set current result as baseline for comparison"
-                : diffMode
-                  ? "Exit comparison mode"
-                  : "Compare with baseline"
-            }
+            type="button"
+            className="baseline-chip"
+            onClick={() => onSetDiffMode(false)}
+            title="Stop comparing with the baseline"
           >
-            {!baselineResult
-              ? "Set Baseline"
-              : diffMode
-                ? "Exit Compare"
-                : "Compare"}
-          </button>
-        )}
-        {baselineResult && !diffMode && (
-          <button
-            onClick={onClearBaseline}
-            className="btn-icon btn-clear-baseline"
-            title="Clear baseline"
-            aria-label="Clear comparison baseline"
-          >
-            ×
+            Comparing to baseline
+            <span aria-hidden="true">×</span>
           </button>
         )}
 
-        {isLoading ? (
+        {activeProductArea === 'analyze' && (isLoading ? (
           <button
             onClick={onCancel}
             className="btn-cancel"
@@ -304,14 +245,44 @@ export function Header({
             aria-label="Cancel analysis"
           >
             <span className="btn-spinner" />
-            {stageText[stage]}
+            {STAGE_TEXT[stage]}
             <span className="cancel-x">×</span>
           </button>
-        ) : (
-          <button onClick={onRun} className="btn-primary">
-            Execute
+        ) : split ? (
+          <button onClick={onRun} className="btn-primary" disabled={!!runIssue} title={runIssue || `Run both (${RUN_SHORTCUT_LABEL})`}>
+            <Icon name="play" />Run both
           </button>
-        )}
+        ) : (
+          <div className="run-split">
+            <button onClick={onRun} className="btn-primary" disabled={!!runIssue} title={runIssue || `Run analysis (${RUN_SHORTCUT_LABEL})`}>
+              <Icon name="play" />Run analysis
+            </button>
+            <RunMenu
+              result={result}
+              baselineResult={baselineResult}
+              diffMode={diffMode}
+              onSetBaseline={onSetBaseline}
+              onSetDiffMode={onSetDiffMode}
+              onClearBaseline={onClearBaseline}
+            />
+          </div>
+        ))}
+
+        <button
+          className="btn-icon"
+          onClick={onToggleTheme}
+          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+          aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+            {theme === "dark" ? (
+              <>
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+              </>
+            ) : <path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z" />}
+          </svg>
+        </button>
       </div>
     </header>
   );

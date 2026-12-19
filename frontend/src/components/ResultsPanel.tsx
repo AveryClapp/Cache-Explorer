@@ -1,26 +1,69 @@
-import type { editor } from 'monaco-editor'
+import { coverageIssue } from '../utils/resultQuality'
+import type { LineMetric } from '../utils/lineMetrics'
+import type { FileTab } from '../types'
 import type { CacheResult, ErrorResult, Stage } from '../types'
-import {
-  ErrorDisplay,
-  MetricCards,
-  DiffSummary,
-  BottleneckSummaryPanel,
-  CacheHierarchyViz,
-  PrefetchStatsPanel,
-  AdvancedStatsPanel,
-  ExecutionEnginePanel,
-  HardwareProfilePanel,
-  LevelDetail,
-  ResultProvenancePanel,
-  TLBDetail,
-  FalseSharingDisplay,
-  HotLinesPanel,
-  SuggestionsPanel,
-  SourceAnnotationsPanel,
-  CacheGrid,
-  LoadingState,
-  EmptyState,
-} from './index'
+import { ErrorDisplay } from './ErrorDisplay'
+import { MetricCards } from './MetricCards'
+import { DiffSummary } from './DiffSummary'
+import { BottleneckSummaryPanel } from './BottleneckSummaryPanel'
+import { ResultProvenancePanel } from './ResultProvenancePanel'
+import { TraceCompletenessNotice } from './TraceCompletenessNotice'
+import { FalseSharingDisplay } from './FalseSharingDisplay'
+import { HotLinesPanel } from './HotLinesPanel'
+import { SuggestionsPanel } from './SuggestionsPanel'
+import { LoadingState } from './LoadingState'
+import { Icon } from './Icon'
+import type { CustomCacheConfig } from '../types'
+import { lazy, Suspense, useLayoutEffect, useRef, type ReactNode } from 'react'
+
+const ReportDetails = lazy(() => import('./ReportDetails'))
+const EmptyState = lazy(() => import('./EmptyState'))
+
+// Resize the pane without re-rendering the report or the Monaco model.
+function Pane({ mobile, hidden, children }: { mobile: boolean; hidden: boolean; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null)
+  const handle = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = panel.current
+    const grip = handle.current
+    if (!el || !grip) return
+    const observer = new ResizeObserver(() => {
+      grip.setAttribute('aria-valuemax', String(window.innerWidth - 360))
+      grip.setAttribute('aria-valuenow', String(el.offsetWidth))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [mobile])
+  const resize = (pixels?: number) => {
+    if (!panel.current) return
+    const width = Math.max(340, Math.min(window.innerWidth - 360, pixels ?? 0))
+    panel.current.style.width = pixels === undefined ? '' : `${width}px`
+  }
+
+  return (
+    <div ref={panel} className={`results-panel${hidden ? ' mobile-hidden' : ''}`}>
+      {!mobile && (
+        <div ref={handle} className="pane-handle" role="separator" tabIndex={0}
+          aria-label="Analysis pane width" aria-orientation="vertical" aria-valuemin={340}
+          title="Drag or use arrow keys to resize. Double-click to reset."
+          onDoubleClick={() => resize()}
+          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={e => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(window.innerWidth - e.clientX)
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Enter') resize()
+            else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault()
+              resize(panel.current!.offsetWidth + (e.key === 'ArrowLeft' ? 32 : -32))
+            }
+          }}
+        />
+      )}
+      {children}
+    </div>
+  )
+}
 
 interface ResultsPanelProps {
   result: CacheResult | null
@@ -31,21 +74,24 @@ interface ResultsPanelProps {
   stage: Stage
   longRunning: boolean
   diffMode: boolean
-  showDetails: boolean
-  onToggleDetails: () => void
-  code: string
+  outdated: boolean
+  files: FileTab[]
   selectedHotLineFile: string
   onHotLineFileChange: (file: string) => void
-  editorRef: React.RefObject<editor.IStandaloneCodeEditor | null>
-  copied: boolean
-  onShare: () => void
-  onExportJSON?: () => void
-  onExportCSV?: () => void
+  lineMetric: LineMetric
+  onLineMetricChange: (metric: LineMetric) => void
+  onJump: (id: string, line: number) => void
+  setup: ReactNode
+  actions: ReactNode
   targetSummary: string
-  onRun: () => void
-  onOpenHardware: () => void
-  onOpenWorkloads: () => void
-  onOpenExperiment: () => void
+  onSetup: () => void
+  config: string
+  customConfig: CustomCacheConfig
+  onCompareCPUs?: () => void
+  onOpenLab?: () => void
+  onSplit?: () => void
+  comparison?: ReactNode
+  secondary: boolean
   isMobile: boolean
   mobilePane: 'editor' | 'results'
 }
@@ -59,116 +105,87 @@ export function ResultsPanel({
   stage,
   longRunning,
   diffMode,
-  showDetails,
-  onToggleDetails,
-  code,
+  outdated,
+  files,
   selectedHotLineFile,
   onHotLineFileChange,
-  editorRef,
-  copied,
-  onShare,
-  onExportJSON,
-  onExportCSV,
+  lineMetric,
+  onLineMetricChange,
+  onJump,
+  setup, actions,
   targetSummary,
-  onRun,
-  onOpenHardware,
-  onOpenWorkloads,
-  onOpenExperiment,
+  onSetup, config, customConfig,
+  onCompareCPUs,
+  onOpenLab,
+  onSplit, comparison, secondary,
   isMobile,
   mobilePane,
 }: ResultsPanelProps) {
-  const execution = result?.subsystems?.execution ?? result?.execution
+  const scroll = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0
+  }, [result, error, isLoading])
+  const comparable = !coverageIssue(result) && !coverageIssue(baselineResult)
+
+  if (setup) return <Pane mobile={isMobile} hidden={false}>{setup}</Pane>
 
   return (
-    <div className={`results-panel${isMobile && mobilePane !== 'results' ? ' mobile-hidden' : ''}`}>
-      <div className="results-header">
-        <span className="results-title">Analysis Results</span>
-        <div className="results-actions">
-          {result && (
-            <>
-              <button className="btn btn-small" onClick={onExportJSON} title="Download JSON">
-                JSON
-              </button>
-              <button className="btn btn-small" onClick={onExportCSV} title="Download CSV">
-                CSV
-              </button>
-            </>
-          )}
-          <button className="btn btn-small" onClick={onShare} title="Copy link">
-            {copied ? 'Copied!' : 'Share'}
-          </button>
+    <Pane mobile={isMobile} hidden={isMobile && mobilePane !== 'results'}>
+      {actions && (
+        <div className="results-header">
+          <span className="results-title"><Icon name="chart" />{result ? "Results" : "Analysis"}</span>
+          {actions}
         </div>
-      </div>
-      <div className="results-scroll">
-        {error && <ErrorDisplay error={error} />}
+      )}
+      <div className="results-scroll" ref={scroll}>
+        {comparison}
+        {error && <ErrorDisplay error={error} files={files} onJump={onJump} />}
 
         {result && (
           <>
+            {/* Partial trace: abnormal exit or event limit */}
+            <TraceCompletenessNotice completeness={result.traceCompleteness} />
+
             {/* Diff Summary Panel */}
             {diffMode && baselineResult && (
               <DiffSummary result={result} baselineResult={baselineResult} baselineConfig={baselineConfig} />
             )}
 
-            {/* Metric Cards */}
-            <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode} />
+            {/* The answer first, then the numbers behind it */}
+            {result.events === 0
+              ? <p role="status">No events were recorded. Try running without sampling.</p>
+              : result.summary && <BottleneckSummaryPanel files={files} onJump={onJump} summary={result.summary} execution={result.subsystems?.execution ?? result.execution} coverage={coverageIssue(result)} />}
+            {!secondary && onCompareCPUs && onOpenLab && <div className="report-actions">
+              {onSplit && <button className="text-action" onClick={onSplit}><Icon name="compare" />Split editor</button>}
+              <button className="text-action" onClick={onCompareCPUs}><Icon name="cpu" />Compare CPUs</button>
+              <button className="text-action" onClick={onOpenLab}><Icon name="tune" />Hardware Lab</button>
+            </div>}
 
-            {/* Result Fidelity */}
-            <ResultProvenancePanel result={result} />
+            {/* Source lines with the most misses: the primary answer */}
+            <HotLinesPanel
+              hotLines={result.hotLines}
+              baselineHotLines={diffMode && baselineResult ? baselineResult.hotLines : undefined}
+              diffMode={diffMode && comparable}
+              files={files}
+              selectedFile={selectedHotLineFile}
+              onFileChange={onHotLineFileChange}
+              metric={lineMetric}
+              onMetricChange={onLineMetricChange}
+              onJump={onJump}
+            />
 
-            {/* Hardware Bottleneck Summary */}
-            {result.summary && <BottleneckSummaryPanel summary={result.summary} />}
+            <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
+            {result.suggestions && <SuggestionsPanel suggestions={result.suggestions} />}
 
-            {/* Hardware Profile */}
-            {result.profile && <HardwareProfilePanel profile={result.profile} cacheConfig={result.cacheConfig} />}
-
-            {/* Cache Hierarchy Visualization */}
-            <CacheHierarchyViz result={result} baselineResult={baselineResult} diffMode={diffMode} />
-
-            {/* Prefetch Stats */}
-            {result.prefetch && <PrefetchStatsPanel stats={result.prefetch} />}
-
-            {/* Advanced Stats */}
-            {result.advancedStats && <AdvancedStatsPanel stats={result.advancedStats} />}
-
-            {/* Execution Engine */}
-            {execution && <ExecutionEnginePanel execution={execution} />}
-
-            {/* Source Annotations */}
-            {result.sourceAnnotations && <SourceAnnotationsPanel annotations={result.sourceAnnotations} />}
-
-            {/* Toggle Buttons */}
-            <div className="toggle-buttons" style={{ margin: 'var(--space-4) 0' }}>
-              <button
-                className={`btn ${showDetails ? 'active' : ''}`}
-                onClick={onToggleDetails}
-                aria-expanded={showDetails}
-                aria-controls="result-detail-sections"
-              >
-                {showDetails ? '▼ Details' : '▶ Details'}
-              </button>
-            </div>
-
-            {showDetails && (
-              <div id="result-detail-sections">
-                <div className="details-grid">
-                  <LevelDetail name="L1 Data" stats={result.levels.l1d || result.levels.l1!} />
-                  {result.levels.l1i && <LevelDetail name="L1 Instruction" stats={result.levels.l1i} />}
-                  <LevelDetail name="L2" stats={result.levels.l2} />
-                  {(result.cacheConfig?.l3?.sizeKB ?? 0) > 0 && <LevelDetail name="L3" stats={result.levels.l3} />}
-                </div>
-                {result.tlb && (
-                  <div className="tlb-grid">
-                    <TLBDetail name="Data TLB" stats={result.tlb.dtlb} />
-                    <TLBDetail name="Instruction TLB" stats={result.tlb.itlb} />
-                  </div>
-                )}
-              </div>
+            {result.coherence?.falseSharingLimited && (
+              <p role="status" className="trace-completeness-notice warning">
+                False sharing history reached its limit. Some shared lines and earlier accesses may be missing.
+              </p>
             )}
-
-            {result.coherence && result.coherence.falseSharingEvents > 0 && (
+            {result.coherence && result.coherence.falseSharingEvents > 0 && !result.falseSharing?.length && (
               <div className="panel warning">
                 <div className="panel-header">
-                  <span className="panel-title">False Sharing Detected</span>
+                  <span className="panel-title">Possible false sharing</span>
                   <span className="panel-badge">{result.coherence.falseSharingEvents}</span>
                 </div>
               </div>
@@ -181,42 +198,30 @@ export function ResultsPanel({
               />
             )}
 
-            <HotLinesPanel
-              hotLines={result.hotLines}
-              baselineHotLines={diffMode && baselineResult ? baselineResult.hotLines : undefined}
-              diffMode={diffMode}
-              code={code}
-              selectedFile={selectedHotLineFile}
-              onFileChange={onHotLineFileChange}
-              editorRef={editorRef}
-            />
+            <Suspense fallback={null}>
+              <ReportDetails result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
+            </Suspense>
 
-            {result.suggestions && <SuggestionsPanel suggestions={result.suggestions} />}
-
-            {result.cacheState && (
-              <div className="panel">
-                <div className="panel-header">
-                  <span className="panel-title">L1 Cache Grid</span>
-                  <span className="panel-badge">Final State</span>
-                </div>
-                <CacheGrid cacheState={result.cacheState.l1d} />
-              </div>
-            )}
+            {/* How this result was produced */}
+            <ResultProvenancePanel result={result} />
           </>
         )}
 
         {isLoading && <LoadingState stage={stage} longRunning={longRunning} />}
 
         {!result && !error && !isLoading && (
-          <EmptyState
-            targetSummary={targetSummary}
-            onRun={onRun}
-            onOpenHardware={onOpenHardware}
-            onOpenWorkloads={onOpenWorkloads}
-            onOpenExperiment={onOpenExperiment}
-          />
+          <Suspense fallback={null}>
+            <EmptyState
+              outdated={outdated}
+              targetSummary={targetSummary}
+              onSetup={onSetup} config={config} customConfig={customConfig}
+              onCompareCPUs={onCompareCPUs}
+              onOpenLab={onOpenLab}
+              onSplit={onSplit} secondary={secondary}
+            />
+          </Suspense>
         )}
       </div>
-    </div>
+    </Pane>
   )
 }

@@ -1,8 +1,12 @@
 name: Bug Report
-description: Report a reproducible bug in Cache Explorer.
+description: Report a reproducible bug in Hardware Explorer Preview.
 title: "[Bug]: "
-labels: ["bug", "needs-triage"]
+labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. Use synthetic examples. Remove credentials, workspace links, private paths, proprietary source and raw production data from logs and screenshots. For sensitive reports see the [security policy](https://github.com/AveryClapp/Cache-Explorer/security/policy).
   - type: markdown
     attributes:
       value: |
@@ -13,7 +17,7 @@ body:
     attributes:
       label: Preflight
       options:
-        - label: I searched existing issues and discussions.
+        - label: I searched existing issues.
           required: true
         - label: This is not a security vulnerability.
           required: true
@@ -81,7 +85,7 @@ body:
     id: node
     attributes:
       label: Node.js version
-      placeholder: node 20.18.0
+      placeholder: node 22.12.0
 
   - type: input
     id: browser

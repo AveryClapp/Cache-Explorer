@@ -11,8 +11,24 @@ CONFIG="${3:-intel}"
 OPT_LEVEL="${4:--O0}"
 PREFETCH="${5:-none}"
 SAMPLE_RATE="${6:-1}"
-EVENT_LIMIT="${7:-5000000}"
+EVENT_LIMIT="${7:-2000000}"
 FAST_MODE="${8:-0}"
+CACHE_SEGMENTS="${9:-0}"
+
+# Keep simulator cache geometry separate from compiler preprocessor flags.
+EXTRA_SIM_ARGS=()
+DEFINES=()
+EXTRA=("${@:10}")
+for ((i=0; i<${#EXTRA[@]}; i++)); do
+    case "${EXTRA[i]}" in
+        --l1-size|--l1-assoc|--l1-line|--l2-size|--l2-assoc|--l3-size|--l3-assoc)
+            [[ "${EXTRA[i+1]}" =~ ^[0-9]+$ ]] || exit 2
+            EXTRA_SIM_ARGS+=("${EXTRA[i]}" "${EXTRA[i+1]}")
+            i=$((i+1)) ;;
+        -D*) DEFINES+=("${EXTRA[i]}") ;;
+        *) exit 2 ;;
+    esac
+done
 
 # Paths
 PASS="/opt/cache-explorer/CacheProfiler.so"
@@ -173,7 +189,7 @@ else
             ;;
     esac
 
-    COMPILE_OUTPUT=$($COMPILER $OPT_LEVEL \
+    COMPILE_OUTPUT=$($COMPILER "$OPT_LEVEL" "${DEFINES[@]}" \
         -fpass-plugin="$PASS" \
         -g \
         "$CODE_FILE" "$RT" \
@@ -190,22 +206,20 @@ fi
 # Run instrumented binary and pipe directly to cache-sim
 echo '{"type": "progress", "stage": "running"}' >&2
 
-# Use text mode (stdout) and pipe directly to cache-sim
-export CACHE_EXPLORER_OUTPUT="-"
+# Keep program output separate from the runtime trace on descriptor 3.
+export HARDWARE_EXPLORER_TRACE=/dev/fd/3
 export CACHE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE"
 export CACHE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT"
 
-# Build simulator arguments
-SIM_ARGS="--config $CONFIG --prefetch $PREFETCH --json --stream"
-if [ "$FAST_MODE" = "1" ]; then
-    SIM_ARGS="$SIM_ARGS --fast"
-fi
+SIM_ARGS=(--config "$CONFIG" --prefetch "$PREFETCH" --prefetch-degree 2 --json "${EXTRA_SIM_ARGS[@]}")
+if [[ "$LANGUAGE" != zig ]]; then SIM_ARGS+=(--expect-trace-end); fi
+if [[ "$FAST_MODE" == 1 ]]; then SIM_ARGS+=(--fast); fi
+if [[ "$CACHE_SEGMENTS" == 1 ]]; then SIM_ARGS+=(--cache-segments); fi
 
-# Run with timeout, pipe output directly to simulator
-timeout 10s "$OUTPUT_BIN" 2>/dev/null | $SIM $SIM_ARGS || {
-    EXIT_CODE=$?
-    if [ $EXIT_CODE -eq 124 ]; then
-        echo '{"error": "Execution timeout (10s limit)", "type": "timeout"}'
-        exit 0
-    fi
-}
+# A legitimate program can return any byte, including 124. Normalize its
+# return inside timeout so a deadline is distinct even without a Zig trailer.
+set +e
+timeout -k 1s 10s sh -c '"$1"; exit 0' _ "$OUTPUT_BIN" 3>&1 >/dev/null 2>/dev/null | "$SIM" "${SIM_ARGS[@]}"
+status=("${PIPESTATUS[@]}")
+if (( status[0] != 0 )); then exit "${status[0]}"; fi
+exit "${status[1]}"

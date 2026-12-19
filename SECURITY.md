@@ -1,8 +1,15 @@
 # Security Policy
 
-Cache Explorer compiles and may execute local source code. Please treat
+Hardware Explorer Preview (formerly Cache Explorer) compiles and may execute
+local source code. Please treat
 sandboxing, subprocess execution, temporary files, release artifacts, and
 downloaded binaries as security-sensitive areas.
+
+Direct execution is for trusted local use only. A hosted deployment must set
+`HARDWARE_EXPLORER_DEPLOYMENT_MODE=hosted` and
+`HARDWARE_EXPLORER_ENABLE_SANDBOX=1`; startup is refused if the sandbox image or
+Docker daemon is unavailable. Comparison and experiment endpoints are not
+offered in hosted sandbox mode yet.
 
 ## Supported Versions
 
@@ -18,15 +25,13 @@ Older releases are best-effort only.
 Please do not report security vulnerabilities in public issues, pull requests,
 or discussions.
 
-Preferred path:
+Check the repository's [Security page](https://github.com/AveryClapp/Cache-Explorer/security).
+If **Report a vulnerability** is available, use that private form. Otherwise
+[request a private channel](https://github.com/AveryClapp/Cache-Explorer/issues/new?template=contact.yml)
+with no details. The request itself is public. Wait for a maintainer to provide
+a private channel before sending any information about the issue.
 
-1. Open a private GitHub security advisory:
-   `https://github.com/AveryClapp/Cache-Explorer/security/advisories/new`
-2. Include a concise description, affected versions, reproduction steps, and
-   impact.
-3. If private advisories are unavailable, contact the maintainer through the
-   contact information on the GitHub profile and avoid posting exploit details
-   publicly.
+In private, include affected versions, impact and a minimal reproduction.
 
 You should receive an initial response within 7 days. If the report is valid,
 maintainers will coordinate a fix, release notes, and any needed credit.
@@ -49,7 +54,7 @@ Out of scope:
 - Running intentionally untrusted code in direct local development mode.
 - Resource-heavy workloads when stress mode or large event limits were
   explicitly requested.
-- Vulnerabilities in unsupported local toolchains outside Cache Explorer's
+- Vulnerabilities in unsupported local toolchains outside Hardware Explorer's
   control.
 
 ## Safe Disclosure

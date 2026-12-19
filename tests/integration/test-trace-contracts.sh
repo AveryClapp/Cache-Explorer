@@ -1,0 +1,54 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+sim=backend/cache-simulator/build/cache-sim
+legacy='L 0x1000 4 main.c:1 T1\n'
+capture=(backend/scripts/cache-explore run --json)
+if "${capture[@]}" /usr/bin/printf "$legacy" 2>&1; then
+  echo 'Program output must not silently become an empty measurement' >&2
+  exit 1
+fi
+"${capture[@]}" --legacy-stdout /usr/bin/printf "$legacy" | jq -e '.events == 1'
+for limit in 0 2000001 99999999999999999999 invalid; do
+  diagnostic=$(bash backend/scripts/cache-explore-pin --max "$limit" /usr/bin/true 2>&1) && exit 1
+  [[ "$diagnostic" == *'--max must be an integer'* ]]
+done
+
+# Exercise the legacy wrapper without a Pin SDK or a platform-specific binary.
+python3 - <<'PYTEST'
+from pathlib import Path
+import json, os, shutil, subprocess, tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    backend = Path(tmp) / 'backend'
+    wrapper = backend / 'scripts/cache-explore-pin'
+    tool = backend / 'pin-tool/obj-intel64/cache_profiler.so'
+    sim = backend / 'cache-simulator/build/cache-sim'
+    for file in [wrapper, tool, sim]:
+        file.parent.mkdir(parents=True)
+    shutil.copy('backend/scripts/cache-explore-pin', wrapper)
+    tool.touch()
+    sim.symlink_to(Path('backend/cache-simulator/build/cache-sim').resolve())
+    pin = Path(tmp) / 'pin'
+    pin.write_text(r'''#!/bin/bash
+[[ $3 == -o && $5 == -max && $6 == 2000000 ]] || exit 1
+printf 'L 0x1000 4 main.c:1 T1\n' > "$4"
+''')
+    pin.chmod(0o755)
+    trace = Path(tmp) / 'trace'
+    result = subprocess.check_output(['bash', wrapper, '--output', trace, '--json', '/usr/bin/true'],
+                                     env={**os.environ, 'PIN_ROOT': tmp})
+    assert json.loads(result)['events'] == 1 and trace.stat().st_size > 0
+PYTEST
+
+score() {
+  printf '%b' "$1" | "$sim" --json --expect-trace-end | jq -e -f action/complete-trace.jq >/dev/null
+}
+score "${legacy}# hardware-explorer-end 1 1\n"
+for trailer in '' '# hardware-explorer-end 1 10' '# hardware-explorer-end 2 2'; do
+  if score "$legacy$trailer\n"; then
+    echo "Accepted incomplete measurement: $trailer" >&2
+    exit 1
+  fi
+done
+echo 'Trace contracts passed.'

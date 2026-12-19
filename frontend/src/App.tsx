@@ -1,46 +1,53 @@
-import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useProjectModels, useVim } from './hooks/useProjectModels'
+import { useComparison, compareProfiles, postAnalysis, readApiFailureMessage, type ComparisonRow } from './hooks/useComparison'
+import { lazy, Suspense, useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
 import './styles/index.css'
 
 // Components
 import {
-  Header,
-  SettingsToolbar,
-  ExamplesSidebar,
-  ResultsPanel,
-  EditorPanel,
-} from './components'
-import type { ProjectFile, CommandItem, ExampleLangFilter } from './components'
+  type ProjectFile,
+} from './components/FileManager'
+import type { CommandItem } from './components/CommandPalette'
+import type { ExampleLangFilter } from './components/ExamplesSidebar'
+import { Header } from './components/Header'
+import type { ProductArea } from './utils/productArea'
+import { RunSetupButton, SettingsToolbar } from './components/SettingsToolbar'
+import { EnvironmentStatus } from './components/EnvironmentStatus'
+import { ExamplesSidebar } from './components/ExamplesSidebar'
+import { ExportMenu } from './components/ExportMenu'
+import { invalidCache, isApple, RUN_SHORTCUT_LABEL } from './constants/options'
+import { Icon } from './components/Icon'
+import { ResultsPanel } from './components/ResultsPanel'
+import type { HotspotBundle } from './binary/hotspots'
+import type { LatencySession } from './components/Latency'
+import type { LabScenario } from './lab/scenario'
 
 // Types
 import type {
   CacheResult,
-  ErrorResult,
   HardwareExperimentResult,
   HardwareProfile,
   EnvironmentHealth,
   Language,
   FileTab,
-  Stage,
   DefineEntry,
   CustomCacheConfig,
   PrefetchPolicy,
-  SourceAnnotation,
   ShareableState,
   ExperimentVariantSource,
   WorkloadSnapshot,
   WorkloadVerificationResponse,
   WorkloadHistoryResponse,
+  HotLine,
 } from './types'
 
 // Constants
 import {
   DEFAULT_EXAMPLE,
   EXAMPLES,
-  EXPERIMENT_TEMPLATES,
   API_BASE,
-  WS_URL,
   PREFETCH_DEFAULTS,
   CONFIG_NAMES,
   HARDWARE_OPTIONS,
@@ -49,16 +56,26 @@ import {
 
 // Hooks
 import {
-  createFileTab,
-  getFileExtension,
-  normalizeProgressMessage,
   useBaseline,
-  useThrottledProgress,
+  useAnalysis,
 } from './hooks'
+import { PairResults, ReportSwitch, SplitSettings } from './components/SideBySide'
+import { createFileTab, getFileExtension, sourcePayload } from './utils/file'
 
 // Utilities
-import { fuzzyMatch } from './utils/formatting'
-import { encodeState, decodeState } from './utils/state'
+import { decodeState } from './utils/state'
+import { matchesEditorFile } from './utils/sourcePath'
+import {
+  DEFAULT_LINE_METRIC,
+  availableLineMetrics,
+  formatMetricCount,
+  isLineMetric,
+  lineMetricInfo,
+  lineMetricValue,
+  lineHeat,
+  reportedTotal,
+  type LineMetric,
+} from './utils/lineMetrics'
 import {
   exportAsJSON,
   exportAsCSV,
@@ -68,31 +85,61 @@ import {
   exportExperimentAsJSON,
 } from './utils/export'
 
-const CommandPalette = lazy(() => import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })))
-const BatchResultsModal = lazy(() => import('./components/BatchResultsModal').then(module => ({ default: module.BatchResultsModal })))
-const ExperimentResultsModal = lazy(() => import('./components/ExperimentResultsModal').then(module => ({ default: module.ExperimentResultsModal })))
-const HardwareExplorerModal = lazy(() => import('./components/HardwareExplorerModal').then(module => ({ default: module.HardwareExplorerModal })))
-const WorkloadCatalogModal = lazy(() => import('./components/WorkloadCatalogModal').then(module => ({ default: module.WorkloadCatalogModal })))
 
-function annotationClass(annotation: SourceAnnotation) {
-  return `hw-${annotation.subsystem} ${annotation.severity}`
+const loadCommandPalette = () => import('./components/CommandPalette').then(module => ({ default: module.CommandPalette }))
+const loadEditorPanel = () => import('./components/EditorPanel').then(module => ({ default: module.EditorPanel }))
+const loadBatchResults = () => import('./components/BatchResultsModal').then(module => ({ default: module.BatchResultsModal }))
+const loadExperimentResults = () => import('./components/ExperimentResultsModal').then(module => ({ default: module.ExperimentResultsModal }))
+const loadHardwareExplorer = () => import('./components/HardwareExplorerModal').then(module => ({ default: module.HardwareExplorerModal }))
+const loadWorkloadCatalog = () => import('./components/WorkloadCatalogModal').then(module => ({ default: module.WorkloadCatalogModal }))
+const loadBinaryProfiles = () => import('./components/BinaryProfiles').then(module => ({ default: module.BinaryProfiles }))
+const loadLatency = () => import('./components/Latency')
+const Latency = lazy(loadLatency)
+const loadHardwareLab = () => import('./components/HardwareLab').then(module => ({ default: module.HardwareLab }))
+
+const CommandPalette = lazy(loadCommandPalette)
+const EditorPanel = lazy(loadEditorPanel)
+const BatchResultsModal = lazy(loadBatchResults)
+const ExperimentResultsModal = lazy(loadExperimentResults)
+const HardwareExplorerModal = lazy(loadHardwareExplorer)
+const WorkloadCatalogModal = lazy(loadWorkloadCatalog)
+const BinaryProfiles = lazy(loadBinaryProfiles)
+const HardwareLab = lazy(loadHardwareLab)
+
+function preloadProductArea(area: ProductArea) {
+  if (area === 'analyze') void loadEditorPanel()
+  if (area === 'profiles') void loadHardwareExplorer()
+  if (area === 'comparisons') void loadBatchResults()
+  if (area === 'workloads') void loadWorkloadCatalog()
+  if (area === 'experiments') void loadExperimentResults()
+  if (area === 'binary') void loadBinaryProfiles()
+  if (area === 'latency') void loadLatency()
+  if (area === 'lab') void loadHardwareLab()
 }
 
-function annotationBadge(annotation: SourceAnnotation) {
-  const subsystem = annotation.subsystem
-    ? annotation.subsystem[0].toUpperCase() + annotation.subsystem.slice(1)
-    : 'Hardware'
-  const share = (annotation.metrics.share * 100).toFixed(0)
-  return `${subsystem} ${share}%`
+
+function compactCount(value: number) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 10_000) return `${Math.round(value / 1000)}k`
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
+  return String(value)
 }
 
-function readApiFailureMessage(data: unknown, fallback: string) {
-  if (data && typeof data === 'object') {
-    const candidate = data as { message?: unknown; error?: unknown }
-    if (typeof candidate.message === 'string' && candidate.message.trim()) return candidate.message
-    if (typeof candidate.error === 'string' && candidate.error.trim()) return candidate.error
+function formatShare(share: number) {
+  return share >= 0.1 ? `${Math.round(share * 100)}%` : `${(share * 100).toFixed(1)}%`
+}
+
+// Per-line miss counts render through generated ::after rules so they sit in
+// Monaco's line-decoration gutter next to the line numbers.
+function setMissGutterRules(css: string) {
+  const id = 'miss-gutter-rules'
+  let style = document.getElementById(id)
+  if (!style) {
+    style = document.createElement('style')
+    style.id = id
+    document.head.appendChild(style)
   }
-  return fallback
+  if (style.textContent !== css) style.textContent = css
 }
 
 const BATCH_HARDWARE_CONFIGS = ['educational', 'intel', 'amd', 'apple']
@@ -108,6 +155,14 @@ const HARDWARE_CONFIG_ALIASES: Record<string, string> = {
   raspberry: 'rpi4',
 }
 const STRESS_WORKLOAD_VARIANT_TIMEOUT_MS = 30000
+const LINE_METRIC_STORAGE_KEY = 'cache-explorer-line-metric'
+const PRODUCT_AREAS = new Set<ProductArea>(['analyze', 'profiles', 'comparisons', 'workloads', 'experiments', 'binary', 'lab', 'latency'])
+
+function productAreaFromLocation(): ProductArea {
+  if (typeof window === 'undefined') return 'analyze'
+  const area = new URLSearchParams(window.location.search).get('view') as ProductArea | null
+  return area && PRODUCT_AREAS.has(area) ? area : 'analyze'
+}
 
 function hardwareConfigsOrDefault(configs: string[]) {
   return sanitizeHardwareRunSet(configs).configs
@@ -176,6 +231,10 @@ function formatCompactCount(value: number) {
   return value.toLocaleString()
 }
 
+function cloneProject(files: FileTab[], config: string, optLevel: string, customConfig = defaultCustomConfig) {
+  return { config, optLevel, customConfig, source: Object.fromEntries(files.map(f => [f.id, f.code])), dirty: false }
+}
+
 function App() {
   // Embed mode detection from URL params
   const urlParams = new URLSearchParams(window.location.search)
@@ -186,6 +245,12 @@ function App() {
   const [files, setFiles] = useState<FileTab[]>(() => [
     createFileTab('main.c', DEFAULT_EXAMPLE, 'c')
   ])
+  // A remains the open project. B shares the file list but owns a snapshot of the text.
+  const [copy, setCopy] = useState<ReturnType<typeof cloneProject> | null>(() =>
+    !isEmbedMode && urlParams.get('view') === 'experiments' && !urlParams.has('s')
+      ? cloneProject(files, 'educational', '-O0') : null)
+  const trackModel = useProjectModels(files, !!copy)
+  const [side, setSide] = useState<'A' | 'B'>('A')
   const [activeFileId, setActiveFileId] = useState<string>(() => files[0]?.id || '')
   const [mainFileId, setMainFileId] = useState<string>(() => files[0]?.id || '')
 
@@ -194,11 +259,15 @@ function App() {
   const code = activeFile?.code || ''
   const language = activeFile?.language || 'c'
 
+  const [experimentVariantSources, setExperimentVariantSources] = useState<ExperimentVariantSource[] | null>(null)
+  const [experimentVariantSourceLabel, setExperimentVariantSourceLabel] = useState<string | null>(null)
+
   // File management functions
   const updateActiveCode = useCallback((newCode: string) => {
     setFiles(prev => prev.map(f =>
       f.id === activeFileId ? { ...f, code: newCode } : f
     ))
+    setExperimentVariants(null)
     setExperimentVariantSources(null)
     setExperimentVariantSourceLabel(null)
   }, [activeFileId])
@@ -213,17 +282,28 @@ function App() {
     }))
   }, [activeFileId])
 
+  const originalFiles = useRef(files)
   const closeFile = useCallback((id: string) => {
     if (files.length <= 1) return // Don't close last file
     const idx = files.findIndex(f => f.id === id)
-    setFiles(prev => prev.filter(f => f.id !== id))
-    // If closing active file, switch to adjacent
-    if (id === activeFileId) {
-      const newIdx = Math.min(idx, files.length - 2)
-      const newActive = files.filter(f => f.id !== id)[newIdx]
-      if (newActive) setActiveFileId(newActive.id)
+    if (idx < 0) return
+    const file = files[idx]
+    const original = originalFiles.current.find(f => f.id === id)?.code ?? ''
+    if (file.code !== original || (copy && copy.source[id] !== original)) {
+      const scope = copy ? ' in both editors' : ''
+      if (!window.confirm(`Close ${file.name}${scope} and discard unsaved edits?`)) return
     }
-  }, [files, activeFileId])
+    const remaining = files.filter(f => f.id !== id)
+    setFiles(remaining)
+    if (copy) {
+      const source = { ...copy.source }
+      delete source[id]
+      setCopy({ ...copy, source })
+    }
+    const next = remaining[Math.min(idx, remaining.length - 1)]
+    if (id === activeFileId) setActiveFileId(next.id)
+    if (id === mainFileId) setMainFileId(next.id)
+  }, [files, activeFileId, mainFileId, copy])
 
   const renameFile = useCallback((id: string, name: string) => {
     setFiles(prev => prev.map(f =>
@@ -235,12 +315,18 @@ function App() {
   const createFile = useCallback((name: string, language: Language) => {
     const newFile = createFileTab(name, '', language)
     setFiles(prev => [...prev, newFile])
+    setCopy(prev => prev && { ...prev, source: { ...prev.source, [newFile.id]: '' } })
     setActiveFileId(newFile.id)
   }, [])
 
   const loadExampleByKey = useCallback((exampleKey: string) => {
     const example = EXAMPLES[exampleKey]
-    if (!example) return
+    if (!example) return false
+    if ((copy?.dirty || files !== originalFiles.current) && !window.confirm('Replace your open files with this example? Unsaved edits will be lost.')) return false
+    setCopy(null)
+    setSide('A')
+    setExamplesOpen(false)
+    setExperimentVariants(null)
     setExperimentVariantSources(null)
     setExperimentVariantSourceLabel(null)
 
@@ -251,17 +337,20 @@ function App() {
       }))
       const mainFile = newFiles.find(file => file.isMain) || newFiles[0]
       if (!mainFile) return
+      originalFiles.current = newFiles
       setFiles(newFiles)
       setActiveFileId(mainFile.id)
       setMainFileId(mainFile.id)
-      return
+      return true
     }
 
     const newFile = createFileTab(`main${getFileExtension(example.language)}`, example.code, example.language)
-    setFiles([newFile])
+    originalFiles.current = [newFile]
+    setFiles(originalFiles.current)
     setActiveFileId(newFile.id)
     setMainFileId(newFile.id)
-  }, [])
+    return true
+  }, [files, copy?.dirty])
 
   // Convert files to ProjectFile format for FileManager
   const projectFiles: ProjectFile[] = useMemo(() =>
@@ -284,32 +373,40 @@ function App() {
   const [environmentHealth, setEnvironmentHealth] = useState<EnvironmentHealth | null>(null)
   const [environmentHealthError, setEnvironmentHealthError] = useState<string | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('cache-explorer-theme')
-      if (saved === 'light' || saved === 'dark') return saved
-    }
-    return 'dark'
+    try { return localStorage.getItem('cache-explorer-theme') === 'light' ? 'light' : 'dark' }
+    catch { return 'dark' }
   })
-  const [result, setResult] = useState<CacheResult | null>(null)
-  const [stage, setStage] = useState<Stage>('idle')
-  const [error, setError] = useState<ErrorResult | null>(null)
-  const wsRef = useRef<WebSocket | null>(null)
-  const abortControllerRef = useRef<AbortController | null>(null)
-  const longRunTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const analysisActiveRef = useRef(false)
-  const fallbackStartedRef = useRef(false)
   const [customConfig, setCustomConfig] = useState<CustomCacheConfig>(defaultCustomConfig)
   const [defines, setDefines] = useState<DefineEntry[]>([])
   const [exampleLangFilter, setExampleLangFilter] = useState<ExampleLangFilter>('all')
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  // Examples are a picker, not a pane: closed until asked for.
+  const [examplesOpen, setExamplesOpen] = useState(false)
+  const [runSetupOpen, setRunSetupOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [showDetails, setShowDetails] = useState(false)
   const [sampleRate, setSampleRate] = useState(1)  // 1 = no sampling
   const [fastMode, setFastMode] = useState(false)  // false = full 3C tracking
   const [cacheSegments, setCacheSegments] = useState(false)
-  const [eventLimit, setEventLimit] = useState(1000000)  // Default 1M events
-  const [longRunning, setLongRunning] = useState(false)
-  const { progress, queueProgress, clearProgress } = useThrottledProgress()
+  const [requestedLimit, setEventLimit] = useState(1000000)  // Default 1M events
+  const eventLimit = Math.min(requestedLimit || 2000000, 2000000)
+  const runKey = useCallback((files: FileTab[], cpu = config, opt = optLevel, geometry = customConfig) => JSON.stringify([
+    files, cpu, opt, prefetchPolicy, selectedCompiler, cpu === 'custom' ? geometry : null,
+    defines, sampleRate, fastMode, cacheSegments, eventLimit,
+  ]), [config, optLevel, prefetchPolicy, selectedCompiler, customConfig,
+    defines, sampleRate, fastMode, cacheSegments, eventLimit])
+  const runInputs = useMemo(() => runKey(files), [files, runKey])
+  const primary = useAnalysis(runInputs)
+  const otherFiles = useMemo(() => copy ? files.map(file => ({
+    ...file, code: copy.source[file.id] ?? file.code,
+  })) : files, [copy, files])
+  const otherInputs = useMemo(() => copy ? runKey(otherFiles, copy.config, copy.optLevel, copy.customConfig) : null, [copy, otherFiles, runKey])
+  const secondary = useAnalysis(otherInputs)
+  const paired = primary.pair === secondary.pair && primary.result && secondary.result
+    ? { a: primary.result, b: secondary.result } : null
+  const showB = !!copy && side === 'B'
+  const { result, error, outdated, longRunning } = showB ? secondary : primary
+  const { stage, progress } = !copy || primary.stage !== 'idle' ? primary : secondary
+  const isLoading = stage !== 'idle'
+  const cancelAnalysis = () => { primary.cancelAnalysis(); secondary.cancelAnalysis() }
 
   // Use baseline hook for persistent comparison mode
   const {
@@ -320,33 +417,65 @@ function App() {
     setBaseline: setBaselineFromHook,
     clearBaseline: clearBaselineHook,
   } = useBaseline(files)
-  const [baselineCode, setBaselineCode] = useState<string | null>(null)
+  // Match the source diff to the active tab, including after a hot-line jump.
+  const [baselineFiles, setBaselineFiles] = useState<FileTab[]>([])
+  const baselineCode = baselineFiles.find(file => file.name === activeFile.name)?.code ?? null
+  // A fresh result while a baseline exists is a comparison: show it as one.
+  const comparedResults = useRef(new WeakSet<CacheResult>())
+  useEffect(() => {
+    if (copy || !result || !baselineResult || result === baselineResult) return
+    if (comparedResults.current.has(result)) return
+    comparedResults.current.add(result)
+    setDiffMode(true)
+  }, [copy, result, baselineResult, setDiffMode])
   const [vimMode, setVimMode] = useState(false)  // Vim keybindings toggle
   const [showCommandPalette, setShowCommandPalette] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0)
-  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768)
+  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 768)
   const [mobilePane, setMobilePane] = useState<'editor' | 'results'>('editor')
+  const runningOnMobile = useRef(false)
+  // On phones the results pane is hidden behind a toggle; show it when a run finishes.
+  useEffect(() => {
+    if (isLoading) {
+      runningOnMobile.current = true
+      return
+    }
+    if (isMobile && runningOnMobile.current && (result || error)) {
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+      setMobilePane('results')
+    }
+    runningOnMobile.current = false
+  }, [isMobile, result, error, isLoading])
   const [selectedHotLineFile, setSelectedHotLineFile] = useState<string>('')  // File filter for hot lines
-  const [batchResults, setBatchResults] = useState<{config: string; result: CacheResult}[]>([])
-  const [batchError, setBatchError] = useState<string | null>(null)
-  const [showBatchModal, setShowBatchModal] = useState(false)
-  const [batchRunning, setBatchRunning] = useState(false)
-  const [experimentResult, setExperimentResult] = useState<HardwareExperimentResult | null>(null)
-  const [showExperimentModal, setShowExperimentModal] = useState(false)
-  const [experimentRunning, setExperimentRunning] = useState(false)
-  const [experimentError, setExperimentError] = useState<string | null>(null)
-  const [experimentVariants, setExperimentVariants] = useState('direct\ntiled:RUN_TILED=1')
-  const [experimentVariantSources, setExperimentVariantSources] = useState<ExperimentVariantSource[] | null>(null)
-  const [experimentVariantSourceLabel, setExperimentVariantSourceLabel] = useState<string | null>(null)
-  const [selectedExperimentTemplateId, setSelectedExperimentTemplateId] = useState(EXPERIMENT_TEMPLATES[0]?.id || '')
+  // One per-line metric drives both the hot-lines list and the editor gutter.
+  const [preferredLineMetric, setPreferredLineMetric] = useState<LineMetric>(() => {
+    try {
+      const stored = localStorage.getItem(LINE_METRIC_STORAGE_KEY)
+      return isLineMetric(stored) ? stored : 'stallCycles'
+    } catch {
+      return DEFAULT_LINE_METRIC
+    }
+  })
+  const lineMetric: LineMetric = result && availableLineMetrics(result.hotLines).includes(preferredLineMetric)
+    ? preferredLineMetric
+    : DEFAULT_LINE_METRIC
+  const updateLineMetric = useCallback((metric: LineMetric) => {
+    setPreferredLineMetric(metric)
+    try { localStorage.setItem(LINE_METRIC_STORAGE_KEY, metric) } catch { /* per-viewer convenience only */ }
+  }, [])
+  const [requestedArea, setActiveProductArea] = useState<ProductArea>(productAreaFromLocation)
+  const [binaryProfile, setBinaryProfile] = useState<HotspotBundle | null>(null)
+  const [latency, setLatency] = useState<LatencySession | null>(null)
+  const [labScenario, setLabScenario] = useState<LabScenario | null>(null)
+  const [experimentVariants, setExperimentVariants] = useState<string | null>(null)
+  const activeProductArea = isEmbedMode || (requestedArea === 'experiments' && experimentVariants === null) ? 'analyze' : requestedArea
   const [hardwareProfiles, setHardwareProfiles] = useState<HardwareProfile[]>([])
-  const [showHardwareExplorer, setShowHardwareExplorer] = useState(false)
   const [hardwareProfilesLoading, setHardwareProfilesLoading] = useState(false)
   const [hardwareProfilesError, setHardwareProfilesError] = useState<string | null>(null)
   const [selectedHardwareProfileId, setSelectedHardwareProfileId] = useState('')
   const [runHardwareConfigIds, setRunHardwareConfigIds] = useState<string[]>(readStoredHardwareRunSet)
-  const [showWorkloadCatalog, setShowWorkloadCatalog] = useState(false)
   const [includeStressWorkloads, setIncludeStressWorkloads] = useState(false)
   const [workloads, setWorkloads] = useState<WorkloadSnapshot[]>([])
   const [workloadsLoading, setWorkloadsLoading] = useState(false)
@@ -356,13 +485,42 @@ function App() {
   const [workloadHistory, setWorkloadHistory] = useState<WorkloadHistoryResponse | null>(null)
   const [workloadHistoryLoading, setWorkloadHistoryLoading] = useState(false)
   const [workloadHistoryError, setWorkloadHistoryError] = useState<string | null>(null)
-  const [batchTotal, setBatchTotal] = useState(BATCH_HARDWARE_CONFIGS.length)
+  // JSON escapes literal line breaks. Join independent key parts without
+  // serializing the full project again for each comparison mode.
+  const batchKey = runInputs + '\n' + useMemo(() => JSON.stringify(runHardwareConfigIds), [runHardwareConfigIds])
+  const experimentKey = batchKey + '\n' + useMemo(() => JSON.stringify([
+    experimentVariants, experimentVariantSources,
+  ]), [experimentVariants, experimentVariantSources])
+  const { run: compare, value: batchResults = [], running: batchRunning, error: batchError } = useComparison<ComparisonRow[]>(batchKey)
+  const { run: experiment, reset: resetExperiment, value: experimentResult, running: experimentRunning, error: experimentError } =
+    useComparison<HardwareExperimentResult>(experimentKey)
   const commandInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
+  const otherEditor = useRef<editor.IStandaloneCodeEditor | null>(null)
+  const reportEditor = showB ? otherEditor : editorRef
   const monacoRef = useRef<Monaco | null>(null)
-  const decorationsRef = useRef<string[]>([])  // For hover/miss decorations
-  const vimStatusRef = useRef<HTMLDivElement>(null)
-  const vimModeRef = useRef<{ dispose: () => void } | null>(null)
+
+  useEffect(() => {
+    if (activeProductArea !== 'analyze') {
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+    }
+  }, [activeProductArea])
+
+  const navigateProductArea = useCallback((area: ProductArea, historyMode: 'push' | 'replace' = 'push') => {
+    setActiveProductArea(area)
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (area === 'analyze') url.searchParams.delete('view')
+    else url.searchParams.set('view', area)
+    window.history[historyMode === 'replace' ? 'replaceState' : 'pushState']({}, '', url)
+  }, [])
+
+  useEffect(() => {
+    const handlePopState = () => setActiveProductArea(productAreaFromLocation())
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   const shareState = useMemo<ShareableState>(() => ({
     code,
@@ -386,9 +544,11 @@ function App() {
     cacheSegments,
     customConfig: config === 'custom' ? customConfig : undefined,
     runHardwareConfigIds,
-    experimentVariants,
+    experimentVariants: experimentVariants ?? undefined,
+    experimentVariantSources: experimentVariantSources ?? undefined,
+    experimentVariantSourceLabel: experimentVariantSourceLabel ?? undefined,
   }), [
-    activeFileId,
+    activeFile?.name,
     cacheSegments,
     code,
     config,
@@ -396,6 +556,8 @@ function App() {
     defines,
     eventLimit,
     experimentVariants,
+    experimentVariantSources,
+    experimentVariantSourceLabel,
     fastMode,
     files,
     language,
@@ -408,25 +570,27 @@ function App() {
   ])
 
   // Theme sync
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
-    localStorage.setItem('cache-explorer-theme', theme)
+    try { localStorage.setItem('cache-explorer-theme', theme) } catch { /* storage is optional */ }
   }, [theme])
 
   useEffect(() => {
-    localStorage.setItem(HARDWARE_RUN_SET_STORAGE_KEY, JSON.stringify(runHardwareConfigIds))
+    try { localStorage.setItem(HARDWARE_RUN_SET_STORAGE_KEY, JSON.stringify(runHardwareConfigIds)) } catch { /* storage is optional */ }
   }, [runHardwareConfigIds])
 
   const addEnvironmentNotice = useCallback((notice: string) => {
     setEnvironmentNotices(prev => prev.includes(notice) ? prev : [...prev, notice])
   }, [])
 
-  const targetSummary = useMemo(() => {
-    const hardwareName = CONFIG_NAMES[config] || config
-    const prefetchLabel = prefetchPolicy === 'none' ? 'no prefetch' : `${prefetchPolicy} prefetch`
-    const limitLabel = eventLimit > 0 ? `${formatCompactCount(eventLimit)} events` : 'full trace'
-    return `${hardwareName} / ${optLevel} / ${prefetchLabel} / ${limitLabel}`
-  }, [config, eventLimit, optLevel, prefetchPolicy])
+  const traceSettings = [
+    `${prefetchPolicy === 'none' ? 'no' : prefetchPolicy} prefetch`, `${formatCompactCount(eventLimit)} events`,
+  ].join(', ')
+  const runSettings = `${optLevel}, ${traceSettings}`
+  const reportGeometry = showB ? copy.customConfig : customConfig
+  const reportConfig = showB ? copy.config : config
+  const reportOpt = showB ? copy.optLevel : optLevel
+  const targetSummary = `${CONFIG_NAMES[reportConfig] || reportConfig} at ${reportOpt}, ${traceSettings}`
 
   // Fetch default compiler on mount
   useEffect(() => {
@@ -495,70 +659,98 @@ function App() {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark')
   }, [])
 
-  const handleEditorMount = (editor: editor.IStandaloneCodeEditor, monaco: Monaco) => {
-    editorRef.current = editor
-    monacoRef.current = monaco
+  const [editorVersion, setEditorVersion] = useState(0)
+  const vimStatusRef = useVim(vimMode, editorRef, editorVersion)
+  const otherVimStatusRef = useVim(vimMode, otherEditor, editorVersion)
+  const [jump, setJump] = useState<{ id: string; line: number } | null>(null)
+  useEffect(() => {
+    if (!jump || jump.id !== activeFileId || !reportEditor.current) return
+    const frame = requestAnimationFrame(() => {
+      const editor = reportEditor.current
+      if (!editor?.getModel()) return
+      editor.layout()
+      editor.setPosition({ lineNumber: jump.line, column: 1 })
+      editor.revealLineInCenter(jump.line)
+      editor.focus()
+      setJump(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeFileId, jump, editorVersion, reportEditor])
+
+  const mountB = (editor: editor.IStandaloneCodeEditor, api: Monaco) => {
+    trackModel(editor)
+    otherEditor.current = editor
+    monacoRef.current = api
+    setEditorVersion(v => v + 1)
+    editor.onDidDispose(() => { if (otherEditor.current === editor) otherEditor.current = null })
   }
 
-  useEffect(() => {
-    let cancelled = false
-    if (vimMode && editorRef.current && vimStatusRef.current) {
-      const editorInstance = editorRef.current
-      const statusNode = vimStatusRef.current
-      import('monaco-vim')
-        .then(({ initVimMode }) => {
-          if (cancelled || editorRef.current !== editorInstance || vimStatusRef.current !== statusNode) return
-          vimModeRef.current?.dispose()
-          vimModeRef.current = initVimMode(editorInstance, statusNode)
-        })
-        .catch(err => {
-          console.warn('Failed to initialize Vim mode:', err)
-        })
-    } else if (vimModeRef.current) {
-      vimModeRef.current.dispose()
-      vimModeRef.current = null
-    }
-    return () => {
-      cancelled = true
-      if (vimModeRef.current) {
-        vimModeRef.current.dispose()
-        vimModeRef.current = null
-      }
-    }
-  }, [vimMode])
+  const handleEditorMount = (editor: editor.IStandaloneCodeEditor, monaco: Monaco) => {
+    trackModel(editor)
+    editorRef.current = editor
+    setEditorVersion(v => v + 1)
+    monacoRef.current = monaco
+    editor.onDidDispose(() => {
+      if (editorRef.current !== editor) return
+      editorRef.current = null
+    })
+  }
 
   // Mobile detection - update on resize
   useEffect(() => {
     const handleResize = () => {
-      setIsMobile(window.innerWidth < 768)
+      setIsMobile(window.innerWidth <= 768)
     }
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Cmd+K to open command palette
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-        e.preventDefault()
-        setShowCommandPalette(true)
-        setCommandQuery('')
-        setSelectedCommandIndex(0)
-      }
-      // Ctrl/Cmd + Enter to run
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault()
-        if (stage === 'idle') runAnalysis()
-      }
-      // Escape to close command palette
-      if (e.key === 'Escape') {
-        setShowCommandPalette(false)
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+  // Capture the exact shortcuts before Monaco consumes them as editor commands.
+  const shortcut = useEffectEvent((e: KeyboardEvent) => {
+    const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+    if (!primary || e.isComposing || e.altKey || e.shiftKey) return
+    if (!isEmbedMode && e.code === 'KeyK') {
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+      setShowCommandPalette(true)
+      setCommandQuery('')
+      setSelectedCommandIndex(0)
+    } else if (e.key === 'Enter' && activeProductArea === 'analyze' && !showCommandPalette
+      && !(e.target instanceof Element && e.target.closest('[role="dialog"], dialog'))) {
+      if (!isLoading && !e.repeat) runAnalysis()
+    } else return
+    e.preventDefault()
+    e.stopPropagation()
   })
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => shortcut(e)
+    window.addEventListener('keydown', listener, true)
+    return () => window.removeEventListener('keydown', listener, true)
+  }, [])
+
+  useEffect(() => {
+    if (!runSetupOpen && !examplesOpen) return
+    const trigger = examplesOpen ? '[aria-controls="examples-sidebar"]' : '.run-setup-button'
+    const panel = examplesOpen ? '#examples-sidebar' : '.settings-toolbar'
+    if (examplesOpen) document.querySelector<HTMLButtonElement>('.sidebar-close')?.focus()
+    else if (document.activeElement?.matches('.run-setup-button:focus-visible')) {
+      document.querySelector<HTMLElement>('.settings-toolbar [role="combobox"]')?.focus()
+    }
+    const dismiss = (event: Event) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        document.querySelector<HTMLButtonElement>(trigger)?.focus()
+      } else if (runSetupOpen || (event.target instanceof Element && event.target.closest(`${trigger}, ${panel}`))) return
+      setRunSetupOpen(false)
+      setExamplesOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', dismiss)
+    }
+  }, [examplesOpen, runSetupOpen])
 
   // Load state from URL on mount
   useEffect(() => {
@@ -572,33 +764,28 @@ function App() {
           ? state.files.filter(file => file.name && typeof file.code === 'string' && file.language)
           : []
 
-        if (sharedFiles.length > 0) {
-          const newFiles = sharedFiles.map(file => ({
-            ...createFileTab(file.name, file.code, file.language),
-            isMain: file.isMain,
-          }))
-          const mainFile = newFiles.find(file => file.name === state.mainFileName)
-            || newFiles.find(file => file.isMain)
-            || newFiles[0]
-          const active = newFiles.find(file => file.name === state.activeFileName) || mainFile
-
-          setFiles(newFiles)
-          setActiveFileId(active.id)
-          setMainFileId(mainFile.id)
-        } else {
-          const lang = state.language || 'c'
-          const newFile = createFileTab(`main${getFileExtension(lang)}`, state.code, lang)
-          setFiles([newFile])
-          setActiveFileId(newFile.id)
-          setMainFileId(newFile.id)
-        }
+        const lang = state.language || 'c'
+        const newFiles = sharedFiles.length
+          ? sharedFiles.map(file => ({ ...createFileTab(file.name, file.code, file.language), isMain: file.isMain }))
+          : [createFileTab(`main${getFileExtension(lang)}`, state.code, lang)]
+        const mainFile = newFiles.find(file => file.name === state.mainFileName)
+          || newFiles.find(file => file.isMain) || newFiles[0]
+        const active = newFiles.find(file => file.name === state.activeFileName) || mainFile
+        originalFiles.current = newFiles
+        setFiles(newFiles)
+        setActiveFileId(active.id)
+        setMainFileId(mainFile.id)
         const sharedConfig = state.config || 'educational'
         const restoredConfig = canonicalHardwareConfigId(sharedConfig)
+        if (params.get('view') === 'experiments' && params.get('embed') !== 'true') {
+          setCopy(state.experimentVariants ? null : cloneProject(newFiles, restoredConfig || 'educational', state.optLevel, { ...defaultCustomConfig, ...state.customConfig }))
+          setSide('A')
+        }
         if (restoredConfig) {
           setConfig(restoredConfig)
         } else {
           setConfig('educational')
-          addEnvironmentNotice(`Shared hardware profile "${sharedConfig}" is not available here; using educational.`)
+          addEnvironmentNotice(`Shared CPU profile "${sharedConfig}" is not available here; using educational.`)
         }
         setOptLevel(state.optLevel)
         if (state.defines) setDefines(state.defines)
@@ -616,7 +803,13 @@ function App() {
             addEnvironmentNotice(`Shared hardware run set skipped unavailable profiles ${formatQuotedList(missing)}.`)
           }
         }
-        if (state.experimentVariants) setExperimentVariants(state.experimentVariants)
+        if (state.experimentVariants) {
+          setExperimentVariants(state.experimentVariants)
+          if (Array.isArray(state.experimentVariantSources) && state.experimentVariantSources.length) {
+            setExperimentVariantSources(state.experimentVariantSources)
+            setExperimentVariantSourceLabel(state.experimentVariantSourceLabel || 'Shared variant set')
+          }
+        }
       }
 
       if (shortId) {
@@ -641,16 +834,8 @@ function App() {
     loadState()
   }, [addEnvironmentNotice])
 
-  // Update URL when state changes
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const encoded = encodeState(shareState)
-      window.history.replaceState(null, '', `${window.location.pathname}#${encoded}`)
-    }, 500)
-    return () => clearTimeout(timer)
-  }, [shareState])
-
   const handleShare = useCallback(async () => {
+    if (!window.confirm('Save all source files, variants and settings on this server? Anyone with the link and server access can read them.')) return
     try {
       const response = await fetch(`${API_BASE}/shorten`, {
         method: 'POST',
@@ -658,35 +843,33 @@ function App() {
         body: JSON.stringify({ state: shareState }),
       })
       const data = await response.json()
-      if (data.id) {
-        const url = `${window.location.origin}${window.location.pathname}?s=${data.id}`
-        await navigator.clipboard.writeText(url)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 2000)
+      if (!response.ok || !data.id) {
+        throw new Error(readApiFailureMessage(data, 'Share service unavailable'))
       }
-    } catch {
-      await navigator.clipboard.writeText(window.location.href)
+
+      const url = `${window.location.origin}${window.location.pathname}?s=${data.id}`
+      await navigator.clipboard.writeText(url)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
+    } catch (err) {
+      addEnvironmentNotice(
+        `${err instanceof Error ? err.message : 'Share service unavailable'}. Source was not placed in the URL.`,
+      )
     }
-  }, [shareState])
+  }, [addEnvironmentNotice, shareState])
 
   // Apply error markers (red squiggles) for compile errors
   useEffect(() => {
-    if (!editorRef.current || !monacoRef.current) return
-
     const monaco = monacoRef.current
-    const editor = editorRef.current
-    const model = editor.getModel()
-    if (!model) return
-
-    // Clear existing markers
-    monaco.editor.setModelMarkers(model, 'cache-explorer', [])
-
-    if (!error || !error.errors || error.errors.length === 0) return
-
-    // Create markers for each error
-    const markers: editor.IMarkerData[] = error.errors.map(err => ({
+    if (!monaco) return
+    // Monaco keeps each tab's model alive. Clear this run's diagnostics on all of them.
+    monaco.editor.removeAllMarkers('cache-explorer')
+    const model = reportEditor.current?.getModel()
+    if (!model || !error?.errors?.length) return
+    const diagnostics = error.errors.filter(err => err.file
+      ? matchesEditorFile(err.file, activeFile.name, files.length)
+      : activeFileId === mainFileId)
+    const markers: editor.IMarkerData[] = diagnostics.map(err => ({
       severity: err.severity === 'error'
         ? monaco.MarkerSeverity.Error
         : monaco.MarkerSeverity.Warning,
@@ -698,307 +881,97 @@ function App() {
       endColumn: err.column + (err.sourceLine
         ? Math.min(20, err.sourceLine.length - err.column + 1)
         : 10),
-      source: 'Cache Explorer'
+      source: 'Hardware Explorer'
     }))
 
     monaco.editor.setModelMarkers(model, 'cache-explorer', markers)
-  }, [error])
+  }, [error, reportEditor, activeFileId, activeFile.name, mainFileId, files.length, editorVersion])
 
-  // Apply decorations for cache analysis results
+  // Apply decorations for cache analysis results: a miss-count column beside
+  // the line numbers, a tint on lines that own a real share of the misses, and
+  // a hover with the per-line evidence.
   useEffect(() => {
-    if (!editorRef.current || !monacoRef.current || !result) {
-      if (editorRef.current && decorationsRef.current.length > 0) {
-        decorationsRef.current = editorRef.current.deltaDecorations(decorationsRef.current, [])
-      }
-      return
-    }
-
+    const editor = reportEditor.current
     const monaco = monacoRef.current
-    const editor = editorRef.current
+    if (!editor || !monaco || !result) return
     const model = editor.getModel()
     if (!model) return
 
+    const editorFileName = activeFile?.name || ''
+    const lineCount = model.getLineCount()
+    const inRange = (lineNumber: number) => lineNumber > 0 && lineNumber <= lineCount
+    const metricLabel = lineMetricInfo(lineMetric).label.toLowerCase()
+    const valueOf = (line: HotLine) => lineMetricValue(line, lineMetric)
+    const hotLines = result.hotLines.filter(line =>
+      valueOf(line) > 0 && inRange(line.line) && matchesEditorFile(line.file, editorFileName, files.length))
+    const annotations = (result.sourceAnnotations || []).filter(annotation =>
+      annotation.severity !== 'low' && inRange(annotation.line) &&
+      matchesEditorFile(annotation.file, editorFileName, files.length))
+
+    const total = reportedTotal(result.hotLines, lineMetric)
+    const byLine = new Map<number, { value: number; hover: string[] }>()
+    const entry = (lineNumber: number) => {
+      let current = byLine.get(lineNumber)
+      if (!current) {
+        current = { value: 0, hover: [] }
+        byLine.set(lineNumber, current)
+      }
+      return current
+    }
+
+    for (const line of hotLines) {
+      const current = entry(line.line)
+      const value = valueOf(line)
+      current.value += value
+      const accesses = line.hits + line.misses
+      const evidence = [
+        `${accesses.toLocaleString()} accesses, ${(line.missRate * 100).toFixed(1)}% L1 miss rate`,
+        lineMetric !== 'memoryMisses' && line.memoryMisses ? formatMetricCount(line.memoryMisses, 'memoryMisses') + ' to memory' : '',
+        lineMetric !== 'stallCycles' && line.stallCycles ? `${line.stallCycles.toLocaleString()} stall cycles` : '',
+        lineMetric !== 'branchMispredictions' && line.branchMispredictions ? formatMetricCount(line.branchMispredictions, 'branchMispredictions') : '',
+      ].filter(Boolean).join(' · ')
+      current.hover.push(
+        `**${value.toLocaleString()} ${metricLabel}** · ${formatShare(value / total)} of the total on hot lines\n\n${evidence}`,
+      )
+    }
+    for (const annotation of annotations) {
+      entry(annotation.line).hover.push(
+        `**${annotation.label}**\n\n${annotation.detail}\n\n${annotation.metrics.cycles.toLocaleString()} estimated cycles`,
+      )
+    }
+
     const decorations: editor.IModelDeltaDecoration[] = []
-    const inlineBadges = new Map<number, { parts: string[]; className: string }>()
-
-    const addInlineBadge = (lineNumber: number, text: string, className: string) => {
-      const current = inlineBadges.get(lineNumber)
-      if (current) {
-        current.parts.push(text)
-        if (className.startsWith('inline-hw')) current.className = className
-      } else {
-        inlineBadges.set(lineNumber, { parts: [text], className })
-      }
-    }
-
-    for (const line of result.hotLines) {
-      const fileName = line.file.split('/').pop() || line.file
-      if (fileName.includes('cache-explorer') || fileName.startsWith('/tmp/')) {
-        const lineNum = line.line
-        if (lineNum > 0 && lineNum <= model.getLineCount()) {
-          let className = 'line-good'
-          let inlineClass = 'inline-good'
-          if (line.missRate > 0.5) {
-            className = 'line-bad'
-            inlineClass = 'inline-bad'
-          } else if (line.missRate > 0.2) {
-            className = 'line-warn'
-            inlineClass = 'inline-warn'
-          }
-
-          // Background highlight for the whole line
-          decorations.push({
-            range: new monaco.Range(lineNum, 1, lineNum, 1),
-            options: {
-              isWholeLine: true,
-              className,
-              glyphMarginClassName: className.replace('line-', 'glyph-'),
-              glyphMarginHoverMessage: {
-                value: `**${line.misses.toLocaleString()} misses** (${(line.missRate * 100).toFixed(1)}% miss rate)\n\n${line.hits.toLocaleString()} hits total`
-              }
-            }
-          })
-
-          addInlineBadge(
-            lineNum,
-            `${line.misses} misses (${(line.missRate * 100).toFixed(0)}%)`,
-            inlineClass,
-          )
-        }
-      }
-    }
-
-    for (const annotation of result.sourceAnnotations || []) {
-      const fileName = annotation.file.split('/').pop() || annotation.file
-      if (fileName.includes('cache-explorer') || annotation.file.startsWith('/tmp/')) {
-        const lineNum = annotation.line
-        if (lineNum > 0 && lineNum <= model.getLineCount()) {
-          const className = `line-${annotationClass(annotation)}`
-          decorations.push({
-            range: new monaco.Range(lineNum, 1, lineNum, 1),
-            options: {
-              isWholeLine: true,
-              className,
-              glyphMarginClassName: `glyph-${annotationClass(annotation)}`,
-              glyphMarginHoverMessage: {
-                value: `**${annotation.label}**\n\n${annotation.detail}\n\n${annotation.metrics.cycles.toLocaleString()} cycles`
-              }
-            }
-          })
-          addInlineBadge(lineNum, annotationBadge(annotation), `inline-${annotationClass(annotation)}`)
-        }
-      }
-    }
-
-    for (const [lineNum, badge] of inlineBadges) {
-      const lineContent = model.getLineContent(lineNum)
+    const gutterRules: string[] = []
+    for (const [lineNumber, current] of byLine) {
+      const share = current.value / total
+      const tint = diffMode ? 'low' : lineHeat(share)
       decorations.push({
-        range: new monaco.Range(lineNum, lineContent.length + 1, lineNum, lineContent.length + 1),
+        range: new monaco.Range(lineNumber, 1, lineNumber, 1),
         options: {
-          after: {
-            content: ` // ${badge.parts.join(' | ')}`,
-            inlineClassName: badge.className
-          }
-        }
+          isWholeLine: true,
+          className: tint !== 'low' ? `line-${tint}` : undefined,
+          firstLineDecorationClassName: current.value > 0
+            ? `miss-gutter miss-gutter-${tint} miss-gutter-l${lineNumber}`
+            : undefined,
+          glyphMarginClassName: tint !== 'low' ? `glyph-${tint}` : 'glyph-info',
+          glyphMarginHoverMessage: { value: current.hover.join('\n\n---\n\n') },
+        },
       })
-    }
-
-    decorationsRef.current = editor.deltaDecorations(decorationsRef.current, decorations)
-  }, [result])
-
-  const cancelAnalysis = useCallback(() => {
-    analysisActiveRef.current = false
-    fallbackStartedRef.current = false
-    if (wsRef.current) {
-      wsRef.current.close()
-      wsRef.current = null
-    }
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-      abortControllerRef.current = null
-    }
-    if (longRunTimeoutRef.current) {
-      clearTimeout(longRunTimeoutRef.current)
-      longRunTimeoutRef.current = null
-    }
-    setStage('idle')
-    setLongRunning(false)
-    clearProgress()
-  }, [clearProgress])
-
-  const runAnalysis = () => {
-    // Input validation - check total size across all files
-    const totalSize = files.reduce((sum, f) => sum + f.code.length, 0)
-    if (totalSize > 100000) {
-      setError({ type: 'validation_error', message: 'Code too long (max 100KB total)', suggestion: 'Try smaller programs or use sampling' })
-      return
-    }
-    if (files.every(f => f.code.trim().length === 0)) {
-      setError({ type: 'validation_error', message: 'No code to analyze', suggestion: 'Write or paste some code first' })
-      return
-    }
-
-    // Cancel any ongoing analysis
-    cancelAnalysis()
-
-    analysisActiveRef.current = true
-    fallbackStartedRef.current = false
-    setStage('connecting')
-    setError(null)
-    setResult(null)
-    setLongRunning(false)
-    clearProgress()
-
-    // Set long-running warning after 10 seconds
-    longRunTimeoutRef.current = setTimeout(() => setLongRunning(true), 10000)
-
-    const ws = new WebSocket(WS_URL)
-    wsRef.current = ws
-
-    ws.onopen = () => {
-      const payload: Record<string, unknown> = { config, optLevel }
-      // Send files array for multi-file support, single code for backward compatibility
-      if (files.length === 1) {
-        payload.code = files[0].code
-        payload.language = files[0].language
-      } else {
-        payload.files = files.map(f => ({ name: f.name, code: f.code, language: f.language }))
-        payload.language = files[0].language // Primary language for compilation
-      }
-      if (config === 'custom') payload.customConfig = customConfig
-      if (defines.length > 0) payload.defines = defines.filter(d => d.name.trim())
-      if (prefetchPolicy !== 'none') payload.prefetch = prefetchPolicy
-      if (sampleRate > 1) payload.sample = sampleRate
-      payload.limit = eventLimit
-      if (selectedCompiler) payload.compiler = selectedCompiler
-      if (fastMode) payload.fast = true
-      if (cacheSegments) payload.cacheSegments = true
-      ws.send(JSON.stringify(payload))
-    }
-
-    ws.onmessage = (event) => {
-      const msg = JSON.parse(event.data)
-      if (msg.type === 'status') setStage(msg.stage as Stage)
-      else if (msg.type === 'progress' && msg.eventsProcessed !== undefined) {
-        queueProgress(normalizeProgressMessage(msg))
-        setStage('processing')
-      } else if (msg.type === 'result') {
-        if (longRunTimeoutRef.current) {
-          clearTimeout(longRunTimeoutRef.current)
-          longRunTimeoutRef.current = null
-        }
-        setLongRunning(false)
-        clearProgress()
-        setResult(msg.data as CacheResult)
-        analysisActiveRef.current = false
-        fallbackStartedRef.current = false
-        setStage('idle')
-        wsRef.current = null
-        ws.close()
-      } else if (msg.type === 'error' || msg.type?.includes('error') || msg.errors) {
-        if (longRunTimeoutRef.current) {
-          clearTimeout(longRunTimeoutRef.current)
-          longRunTimeoutRef.current = null
-        }
-        setLongRunning(false)
-        clearProgress()
-        setError(msg as ErrorResult)
-        analysisActiveRef.current = false
-        fallbackStartedRef.current = false
-        setStage('idle')
-        wsRef.current = null
-        ws.close()
+      if (current.value > 0) {
+        gutterRules.push(`.monaco-editor .miss-gutter-l${lineNumber}::after{content:"${compactCount(current.value)}"}`)
       }
     }
 
-    ws.onerror = () => fallbackToHttp()
-    ws.onclose = (e) => { if (!e.wasClean && analysisActiveRef.current) fallbackToHttp() }
-
-    const fallbackToHttp = async () => {
-      if (fallbackStartedRef.current || !analysisActiveRef.current) return
-      fallbackStartedRef.current = true
-      const currentWs = wsRef.current
-      wsRef.current = null
-      if (currentWs) {
-        try {
-          currentWs.close()
-        } catch {
-          // Ignore sockets that are already closing.
-        }
-      }
-      setStage('compiling')
-      clearProgress()
-
-      // Create abort controller for HTTP request
-      const controller = new AbortController()
-      abortControllerRef.current = controller
-
-      try {
-        const payload: Record<string, unknown> = { config, optLevel }
-        // Send files array for multi-file support, single code for backward compatibility
-        if (files.length === 1) {
-          payload.code = files[0].code
-          payload.language = files[0].language
-        } else {
-          payload.files = files.map(f => ({ name: f.name, code: f.code, language: f.language }))
-          payload.language = files[0].language
-        }
-        if (config === 'custom') payload.customConfig = customConfig
-        if (defines.length > 0) payload.defines = defines.filter(d => d.name.trim())
-        if (prefetchPolicy !== 'none') payload.prefetch = prefetchPolicy
-        if (sampleRate > 1) payload.sample = sampleRate
-        payload.limit = eventLimit
-        if (selectedCompiler) payload.compiler = selectedCompiler
-        if (fastMode) payload.fast = true
-        if (cacheSegments) payload.cacheSegments = true
-
-        const response = await fetch(`${API_BASE}/compile`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        })
-        const data = await response.json()
-
-        if (data.type || data.error) setError(data as ErrorResult)
-        else if (data.levels) setResult(data as CacheResult)
-        else setError({ type: 'unknown_error', message: 'Unexpected response' })
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
-          // Request was cancelled - don't set error
-          return
-        }
-        setError({ type: 'server_error', message: err instanceof Error ? err.message : 'Connection failed' })
-      } finally {
-        abortControllerRef.current = null
-        analysisActiveRef.current = false
-        fallbackStartedRef.current = false
-        if (longRunTimeoutRef.current) {
-          clearTimeout(longRunTimeoutRef.current)
-          longRunTimeoutRef.current = null
-        }
-        setLongRunning(false)
-        clearProgress()
-        setStage('idle')
-      }
+    setMissGutterRules(gutterRules.join('\n'))
+    const applied = editor.deltaDecorations([], decorations)
+    return () => {
+      if (!model.isDisposed()) model.deltaDecorations(applied, [])
+      setMissGutterRules('')
     }
-  }
+  }, [result, reportEditor, activeFile?.name, files.length, lineMetric, editorVersion, diffMode])
 
-  const isLoading = stage !== 'idle'
-
-  const makeHardwarePayload = useCallback(() => {
-    const payload: Record<string, unknown> = {
-      optLevel,
-    }
-
-    if (files.length === 1) {
-      payload.code = files[0].code
-      payload.language = files[0].language
-    } else {
-      payload.files = files.map(f => ({ name: f.name, code: f.code, language: f.language }))
-      payload.language = files[0].language
-    }
-
+  const hardwareOptions = useMemo(() => {
+    const payload: Record<string, unknown> = { optLevel }
     if (defines.length > 0) payload.defines = defines.filter(d => d.name.trim())
     if (prefetchPolicy !== 'none') payload.prefetch = prefetchPolicy
     if (sampleRate > 1) payload.sample = sampleRate
@@ -1008,87 +981,63 @@ function App() {
     if (cacheSegments) payload.cacheSegments = true
 
     return payload
-  }, [cacheSegments, defines, eventLimit, fastMode, files, optLevel, prefetchPolicy, sampleRate, selectedCompiler])
+  }, [cacheSegments, defines, eventLimit, fastMode, optLevel, prefetchPolicy, sampleRate, selectedCompiler])
+  const hardwarePayload = useMemo(() => ({ ...hardwareOptions, ...sourcePayload(files) }), [hardwareOptions, files])
 
-  // Batch analysis - compare same code across multiple hardware presets
-  const runBatchAnalysis = useCallback(async () => {
-    const configsToRun = hardwareConfigsOrDefault(runHardwareConfigIds)
-    setBatchResults([])
-    setBatchError(null)
-    setBatchRunning(true)
-    setBatchTotal(configsToRun.length)
-    setShowBatchModal(true)
-    let successfulResults = 0
-    let failureMessage: string | null = null
-
-    const canUseCompareEndpoint =
-      files.length === 1 && (files[0].language === 'c' || files[0].language === 'cpp')
-
-    if (canUseCompareEndpoint) {
-      try {
-        const response = await fetch(`${API_BASE}/compare`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...makeHardwarePayload(),
-            configs: configsToRun,
-          }),
-        })
-        const data = await response.json()
-
-        if (response.ok && data.configs) {
-          const nextResults = configsToRun
-            .filter(cfg => data.configs[cfg])
-            .map(cfg => ({ config: cfg, result: data.configs[cfg] as CacheResult }))
-          setBatchResults(nextResults)
-          setBatchRunning(false)
-          if (nextResults.length === 0) {
-            setBatchError('Hardware comparison returned no profile results.')
-          }
-          return
-        }
-        failureMessage = readApiFailureMessage(data, `Hardware comparison failed with HTTP ${response.status}`)
-      } catch (err) {
-        failureMessage = err instanceof Error ? err.message : 'Hardware comparison request failed'
-        // Fall back to per-config analysis below.
-      }
+  const issueA = config === 'custom' && invalidCache(customConfig)
+  const issueB = copy?.config === 'custom' && invalidCache(copy.customConfig)
+  const runIssue = copy && (issueA || issueB) ? `${issueA ? 'A' : 'B'} · ${issueA || issueB}` : issueA || ''
+  const runAnalysis = () => {
+    if (runIssue) { setSide(issueA ? 'A' : 'B'); setRunSetupOpen(true); return }
+    setRunSetupOpen(false)
+    setExamplesOpen(false)
+    setSelectedHotLineFile('')
+    // A shortcut can arrive before React commits Monaco's last edit. Submit and
+    // identify the same snapshot so a fast run never compiles the previous text.
+    function snapshot(source: FileTab[], instance: editor.IStandaloneCodeEditor | null) {
+      const model = instance?.getModel()
+      if (!model || model.uri.path !== `/${activeFileId}`) return source
+      const text = model.getValue()
+      return source.map(file => file.id === activeFileId ? { ...file, code: text } : file)
     }
-
-    for (const cfg of configsToRun) {
-      try {
-        const payload = {
-          ...makeHardwarePayload(),
-          config: cfg,
-        }
-
-        const response = await fetch(`${API_BASE}/compile`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        })
-        const data = await response.json()
-        if (response.ok && data.levels) {
-          successfulResults += 1
-          setBatchResults(prev => [...prev, { config: cfg, result: data as CacheResult }])
-        } else if (!failureMessage) {
-          failureMessage = readApiFailureMessage(data, `No result returned for ${cfg}.`)
-        }
-      } catch (err) {
-        if (!failureMessage) {
-          failureMessage = err instanceof Error ? err.message : `No result returned for ${cfg}.`
-        }
-        // Skip failed configs
-      }
+    // Identical inputs alone do not establish that two measurements belong together.
+    const pair = Symbol()
+    function analyze(run: typeof primary, source: FileTab[], config: string, optLevel: string, customConfig: CustomCacheConfig) {
+      void run.submit(source, {
+        ...hardwareOptions, ...sourcePayload(source), config, optLevel, ...(config === 'custom' && { customConfig }),
+      }, runKey(source, config, optLevel, customConfig), pair)
     }
-    setBatchRunning(false)
-    if (successfulResults === 0) {
-      setBatchError(failureMessage || `No hardware comparison results were produced for ${configsToRun.length} profiles.`)
-    }
-  }, [files, makeHardwarePayload, runHardwareConfigIds])
+    analyze(primary, snapshot(files, editorRef.current), config, optLevel, customConfig)
+    if (copy) analyze(secondary, snapshot(otherFiles, otherEditor.current), copy.config, copy.optLevel, copy.customConfig)
+  }
 
-  const openExperimentModal = useCallback(() => {
-    setShowExperimentModal(true)
-  }, [])
+  const runBatchAnalysis = useCallback(() => {
+    navigateProductArea('comparisons')
+    void compare(compareProfiles(hardwarePayload, hardwareConfigsOrDefault(runHardwareConfigIds)))
+  }, [compare, hardwarePayload, navigateProductArea, runHardwareConfigIds])
+
+  const openComparisonWorkspace = useCallback(() => {
+    navigateProductArea('comparisons')
+  }, [navigateProductArea])
+
+  function splitEditor() {
+    setRunSetupOpen(false)
+    setExamplesOpen(false)
+    setMobilePane('editor')
+    setDiffMode(false)
+    setSide('A')
+    if (!copy) setCopy(cloneProject(files, config, optLevel, customConfig))
+    if (requestedArea !== 'analyze') navigateProductArea('analyze')
+  }
+
+  function closeSplit() {
+    if (copy?.dirty && files.some(f => copy.source[f.id] !== f.code) && !window.confirm('Discard changes in B and keep A?')) return
+    secondary.cancelAnalysis()
+    if (primary.result) comparedResults.current.add(primary.result)
+    setSide('A')
+    setCopy(null)
+    if (requestedArea === 'experiments') navigateProductArea('analyze', 'replace')
+  }
 
   const loadWorkloads = useCallback(async (includeStress = includeStressWorkloads) => {
     setWorkloadsLoading(true)
@@ -1152,14 +1101,17 @@ function App() {
   }, [])
 
   const openWorkloadCatalog = useCallback(() => {
-    setShowWorkloadCatalog(true)
-    if (workloads.length === 0 && !workloadsLoading) {
-      void loadWorkloads()
-    }
-    if (!workloadHistory && !workloadHistoryLoading) {
-      void loadWorkloadHistory()
-    }
-  }, [loadWorkloadHistory, loadWorkloads, workloadHistory, workloadHistoryLoading, workloads.length, workloadsLoading])
+    navigateProductArea('workloads')
+  }, [navigateProductArea])
+
+  // Empty responses and errors are settled states. Only Refresh retries.
+  const catalogRequested = useRef(false)
+  useEffect(() => {
+    if (activeProductArea !== 'workloads' || catalogRequested.current) return
+    catalogRequested.current = true
+    void loadWorkloads()
+    void loadWorkloadHistory()
+  }, [activeProductArea, loadWorkloadHistory, loadWorkloads])
 
   const updateIncludeStressWorkloads = useCallback((next: boolean) => {
     setIncludeStressWorkloads(next)
@@ -1167,55 +1119,25 @@ function App() {
     void loadWorkloads(next)
   }, [loadWorkloads])
 
-  const exampleKeyForPath = useCallback((examplePath: string) => {
-    const base = examplePath.split('/').pop()?.replace(/\.(c|cpp|cc|cxx|rs|zig)$/, '')
-    if (!base) return null
-    if (Object.prototype.hasOwnProperty.call(EXAMPLES, base)) return base
-    if (base === 'cache_blocking' && EXAMPLES.blocking) return 'blocking'
-    return null
-  }, [])
-
-  const exampleForPath = useCallback((examplePath: string) => {
-    const key = exampleKeyForPath(examplePath)
-    return key ? EXAMPLES[key] : null
-  }, [exampleKeyForPath])
-
-  const sourceVariantsForWorkload = useCallback((workload: WorkloadSnapshot): ExperimentVariantSource[] | null => {
-    const needsStructuredVariants = workload.variants.some(variant =>
-      (variant.example && variant.example !== workload.example)
-      || Boolean(variant.prefetch)
-      || Boolean(variant.optLevel)
-      || typeof variant.limit === 'number'
-    )
-    if (!needsStructuredVariants) return null
-
-    const sourceVariants = workload.variants.map(variant => {
-      const example = exampleForPath(variant.example || workload.example)
-      if (!example) return null
-
-      const source: ExperimentVariantSource = {
-        id: variant.id,
-        language: example.language,
-        optLevel: variant.optLevel || workload.optLevel,
-        limit: variant.limit ?? workload.limit,
-        prefetch: variant.prefetch,
-        defines: variant.defines || [],
-      }
-      if (example.files && example.files.length > 0) {
-        source.files = example.files
-      } else {
-        source.code = example.code
-      }
-      return source
-    })
-
-    if (sourceVariants.some(variant => !variant)) return null
-    return sourceVariants as ExperimentVariantSource[]
-  }, [exampleForPath])
-
   const loadWorkload = useCallback((workload: WorkloadSnapshot) => {
-    const exampleKey = exampleKeyForPath(workload.example)
-    if (exampleKey) loadExampleByKey(exampleKey)
+    const sources = workload.sources
+    if (!sources?.[workload.example] || workload.variants.some(v => !sources[v.example || workload.example])) {
+      setWorkloadsError('This workload is missing its verified source. Refresh the catalog before running it.')
+      return
+    }
+    if ((copy?.dirty || files !== originalFiles.current) && !window.confirm('Replace your open files with the workload source? Unsaved edits will be lost.')) return
+    setCopy(null)
+    setSide('A')
+    const language = workload.language || 'c'
+    const file = createFileTab(workload.example.split('/').pop()!, sources[workload.example], language)
+    originalFiles.current = [file]
+    setFiles(originalFiles.current)
+    setActiveFileId(file.id)
+    setMainFileId(file.id)
+    setDefines([])
+    setSampleRate(1)
+    setCacheSegments(false)
+    setFastMode(false)
     const workloadConfig = canonicalHardwareConfigId(workload.config) || 'educational'
     setConfig(workloadConfig)
     setSelectedHardwareProfileId(workloadConfig)
@@ -1228,34 +1150,15 @@ function App() {
       return defines ? `${variant.id}:${defines}` : variant.id
     }).join('\n'))
 
-    const sourceVariants = sourceVariantsForWorkload(workload)
-    if (sourceVariants) {
-      setExperimentVariantSources(sourceVariants)
-      setExperimentVariantSourceLabel(`Variant set ${workload.id}`)
-    } else {
-      setExperimentVariantSources(null)
-      setExperimentVariantSourceLabel(null)
-    }
-    setExperimentResult(null)
-    setExperimentError(null)
-    setShowWorkloadCatalog(false)
-    setShowExperimentModal(true)
-  }, [exampleKeyForPath, loadExampleByKey, sourceVariantsForWorkload])
-
-  const applyExperimentTemplate = useCallback(() => {
-    const template = EXPERIMENT_TEMPLATES.find(item => item.id === selectedExperimentTemplateId)
-    if (!template) return
-
-    setExperimentVariants(template.variants.join('\n'))
-    setExperimentVariantSources(null)
-    setExperimentVariantSourceLabel(null)
-    if (template.exampleKey) loadExampleByKey(template.exampleKey)
-    if (template.optLevel) setOptLevel(template.optLevel)
-    if (template.prefetchPolicy) setPrefetchPolicy(template.prefetchPolicy)
-    if (typeof template.eventLimit === 'number') setEventLimit(template.eventLimit)
-    if (typeof template.fastMode === 'boolean') setFastMode(template.fastMode)
-    if (typeof template.cacheSegments === 'boolean') setCacheSegments(template.cacheSegments)
-  }, [loadExampleByKey, selectedExperimentTemplateId])
+    setExperimentVariantSources(workload.variants.map(v => ({
+      id: v.id, language, code: sources[v.example || workload.example],
+      optLevel: v.optLevel || workload.optLevel, limit: v.limit ?? workload.limit,
+      prefetch: v.prefetch, defines: v.defines || [],
+    })))
+    setExperimentVariantSourceLabel(`Variant set ${workload.id}`)
+    resetExperiment()
+    navigateProductArea('experiments')
+  }, [copy?.dirty, files, navigateProductArea, resetExperiment])
 
   const loadHardwareProfiles = useCallback(async () => {
     setHardwareProfilesLoading(true)
@@ -1264,47 +1167,55 @@ function App() {
     try {
       const response = await fetch(`${API_BASE}/profiles`)
       const data = await response.json()
-      if (!response.ok || !Array.isArray(data.profiles)) {
+      if (!response.ok || !Array.isArray(data.profiles) || !data.profiles.length) {
         setHardwareProfilesError(data.message || data.error || 'Failed to load profiles')
         return
       }
 
       const profiles = data.profiles as HardwareProfile[]
-      const canonicalIds = new Map<string, string>()
-      for (const profile of profiles) {
-        canonicalIds.set(profile.id, profile.id)
-        for (const alias of profile.aliases || []) {
-          canonicalIds.set(alias, profile.id)
-        }
-      }
       setHardwareProfiles(profiles)
-      setRunHardwareConfigIds(prev => {
-        const normalized = Array.from(new Set(
-          prev.map(profileId => canonicalIds.get(profileId)).filter((profileId): profileId is string => Boolean(profileId))
-        ))
-        if (normalized.length > 0) return normalized
-
-        const defaults = BATCH_HARDWARE_CONFIGS.filter(profileId => canonicalIds.has(profileId))
-        return defaults.length > 0 ? defaults : profiles.slice(0, 1).map(profile => profile.id)
-      })
-      setSelectedHardwareProfileId(prev => {
-        const normalized = canonicalIds.get(prev)
-        if (normalized) return normalized
-        return profiles.find(profile => profile.id === config)?.id || profiles[0]?.id || ''
-      })
     } catch (err) {
       setHardwareProfilesError(err instanceof Error ? err.message : 'Failed to load profiles')
     } finally {
       setHardwareProfilesLoading(false)
     }
-  }, [config])
+  }, [])
+
+  // Previewing CPUs must never change the comparison set.
+  useEffect(() => {
+    if (activeProductArea !== 'profiles' || !hardwareProfiles.length) return
+    const profiles = hardwareProfiles
+    const canonicalIds = new Map<string, string>()
+    for (const profile of profiles) {
+      canonicalIds.set(profile.id, profile.id)
+      for (const alias of profile.aliases || []) {
+        canonicalIds.set(alias, profile.id)
+      }
+    }
+    setRunHardwareConfigIds(prev => {
+      const normalized = Array.from(new Set(
+        prev.map(profileId => canonicalIds.get(profileId)).filter((profileId): profileId is string => Boolean(profileId))
+      ))
+      if (normalized.length > 0) return normalized
+
+      const defaults = BATCH_HARDWARE_CONFIGS.filter(profileId => canonicalIds.has(profileId))
+      return defaults.length > 0 ? defaults : profiles.slice(0, 1).map(profile => profile.id)
+    })
+    setSelectedHardwareProfileId(prev => {
+      const normalized = canonicalIds.get(prev)
+      if (normalized) return normalized
+      return profiles.find(profile => profile.id === config)?.id || profiles[0]?.id || ''
+    })
+  }, [activeProductArea, hardwareProfiles, config])
 
   const openHardwareExplorer = useCallback(() => {
-    setShowHardwareExplorer(true)
-    if (hardwareProfiles.length === 0 && !hardwareProfilesLoading) {
-      void loadHardwareProfiles()
-    }
-  }, [hardwareProfiles.length, hardwareProfilesLoading, loadHardwareProfiles])
+    navigateProductArea('profiles')
+  }, [navigateProductArea])
+
+  useEffect(() => {
+    if (activeProductArea !== 'profiles' && activeProductArea !== 'comparisons') return
+    if (!hardwareProfilesError && hardwareProfiles.length === 0 && !hardwareProfilesLoading) void loadHardwareProfiles()
+  }, [activeProductArea, hardwareProfiles.length, hardwareProfilesLoading, hardwareProfilesError, loadHardwareProfiles])
 
   const applyHardwareProfile = useCallback((profileId: string) => {
     setConfig(profileId)
@@ -1321,65 +1232,39 @@ function App() {
     })
   }, [])
 
-  const compareHardwareRunSet = useCallback(() => {
-    setShowHardwareExplorer(false)
-    void runBatchAnalysis()
-  }, [runBatchAnalysis])
+  const runExperimentAnalysis = useCallback(() => {
+    navigateProductArea('experiments')
+    void experiment(async signal => {
+      const variants = experimentVariantSources || parseExperimentVariants(experimentVariants ?? '')
+      if (!variants.length) return { error: 'Add at least one variant' }
+      const data = await postAnalysis('/experiment', {
+        ...hardwarePayload, variants, configs: hardwareConfigsOrDefault(runHardwareConfigIds),
+      }, signal)
+      return data?.summary && data.variants
+        ? { value: data }
+        : { error: readApiFailureMessage(data, 'Variant comparison failed') }
+    })
+  }, [experiment, experimentVariantSources, experimentVariants, hardwarePayload, navigateProductArea, runHardwareConfigIds])
 
-  const openExperimentFromExplorer = useCallback(() => {
-    setShowHardwareExplorer(false)
-    setShowExperimentModal(true)
-  }, [])
-
-  const runExperimentAnalysis = useCallback(async () => {
-    const variants = experimentVariantSources || parseExperimentVariants(experimentVariants)
-    if (variants.length === 0) {
-      setExperimentError('Add at least one variant')
-      return
-    }
-
-    setExperimentResult(null)
-    setExperimentError(null)
-    setExperimentRunning(true)
-    setShowExperimentModal(true)
-
-    try {
-      const response = await fetch(`${API_BASE}/experiment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...makeHardwarePayload(),
-          variants,
-          configs: hardwareConfigsOrDefault(runHardwareConfigIds),
-        }),
-      })
-      const data = await response.json()
-
-      if (response.ok && data.summary && data.variants) {
-        setExperimentResult(data as HardwareExperimentResult)
-      } else {
-        setExperimentError(data.message || data.error || 'Experiment failed')
-      }
-    } catch (err) {
-      setExperimentError(err instanceof Error ? err.message : 'Experiment failed')
-    } finally {
-      setExperimentRunning(false)
-    }
-  }, [experimentVariantSources, experimentVariants, makeHardwarePayload, runHardwareConfigIds])
-
-  const commands: CommandItem[] = useMemo(() => [
+  const commands: CommandItem[] = !showCommandPalette ? [] : [
     // Actions (@)
-    { id: 'run', icon: '@', label: 'Run analysis', shortcut: '⌘R', action: () => { if (!isLoading) runAnalysis() }, category: 'actions' },
-    { id: 'share', icon: '@', label: 'Share / Copy link', shortcut: '⌘S', action: () => { handleShare(); setCopied(true); setTimeout(() => setCopied(false), 2000) }, category: 'actions' },
-    { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (result) { setBaselineFromHook(result, config, files); setBaselineCode(code) } }, category: 'actions' },
-    { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
-    { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineCode(null) }, category: 'actions' },
+    { id: 'run', icon: '@', label: copy ? 'Run both' : 'Run analysis', shortcut: RUN_SHORTCUT_LABEL, action: () => { if (!isLoading) runAnalysis() }, category: 'actions' },
+    { id: 'share', icon: '@', label: copy ? 'Share source A' : 'Share / Copy link', action: () => { void handleShare() }, category: 'actions' },
+    ...(copy ? [] : [
+      { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (primary.result) { setBaselineFromHook(primary.result, config, files); setBaselineFiles(files) } }, category: 'actions' },
+      { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
+      { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
+    ] as CommandItem[]),
     { id: 'export-json', icon: '@', label: 'Export results as JSON', action: () => result && exportAsJSON(result), category: 'actions' },
     { id: 'export-csv', icon: '@', label: 'Export results as CSV', action: () => result && exportAsCSV(result), category: 'actions' },
-    { id: 'batch-analyze', icon: '@', label: 'Compare hardware presets', action: runBatchAnalysis, category: 'actions' },
-    { id: 'hardware-experiment', icon: '@', label: 'Open hardware experiment', action: openExperimentModal, category: 'actions' },
-    { id: 'hardware-explorer', icon: '@', label: 'Open hardware explorer', action: openHardwareExplorer, category: 'actions' },
+    { id: 'batch-analyze', icon: '@', label: copy ? 'Run A across CPUs' : 'Run this code across CPUs', action: runBatchAnalysis, category: 'actions' },
+    { id: 'compare-cpus', icon: '@', label: 'Compare: across CPUs', action: openComparisonWorkspace, category: 'actions' },
+    { id: 'hardware-experiment', icon: '@', label: copy ? 'Close split' : 'Split editor', action: copy ? closeSplit : splitEditor, category: 'actions' },
+    { id: 'latency', icon: '@', label: 'Compare: measured latency', action: () => navigateProductArea('latency'), category: 'actions' },
+    { id: 'hardware-lab', icon: '@', label: 'Compare: Hardware Lab', action: () => navigateProductArea('lab'), category: 'actions' },
+    { id: 'hardware-explorer', icon: '@', label: 'Open CPU profiles', action: openHardwareExplorer, category: 'actions' },
     { id: 'workloads', icon: '@', label: 'Open verified workloads', action: openWorkloadCatalog, category: 'actions' },
+    { id: 'binary', icon: '@', label: 'Open binary profiles', action: () => navigateProductArea('binary'), category: 'actions' },
     // Settings (:)
     { id: 'vim', icon: ':', label: vimMode ? 'Disable Vim mode' : 'Enable Vim mode', action: () => setVimMode(!vimMode), category: 'settings' },
     { id: 'lang-c', icon: ':', label: 'Language: C', action: () => updateActiveLanguage('c'), category: 'settings' },
@@ -1390,9 +1275,8 @@ function App() {
     { id: 'sampling-10', icon: '*', label: 'Sampling: 1:10', action: () => setSampleRate(10), category: 'config' },
     { id: 'sampling-100', icon: '*', label: 'Sampling: 1:100', action: () => setSampleRate(100), category: 'config' },
     { id: 'limit-1m', icon: '*', label: 'Event limit: 1M', action: () => setEventLimit(1000000), category: 'config' },
-    { id: 'limit-5m', icon: '*', label: 'Event limit: 5M', action: () => setEventLimit(5000000), category: 'config' },
-    { id: 'limit-none', icon: '*', label: 'Event limit: None', action: () => setEventLimit(0), category: 'config' },
-  ], [isLoading, activeFileId, vimMode, diffMode, baselineResult, config, files, result, code, handleShare, updateActiveLanguage, setBaselineFromHook, clearBaselineHook, runBatchAnalysis, openExperimentModal, openHardwareExplorer, openWorkloadCatalog])
+    { id: 'limit-2m', icon: '*', label: 'Event limit: 2M (maximum)', action: () => setEventLimit(2000000), category: 'config' },
+  ]
 
   // Command palette handlers
   const handleCommandSelect = useCallback((cmd: CommandItem) => {
@@ -1400,15 +1284,27 @@ function App() {
     setShowCommandPalette(false)
   }, [])
 
-  const handleCommandNavigate = useCallback((delta: number) => {
-    const filtered = commandQuery
-      ? commands.filter(cmd => fuzzyMatch(commandQuery, cmd.label) || fuzzyMatch(commandQuery, cmd.category || ''))
-      : commands
-    setSelectedCommandIndex(prev => Math.max(0, Math.min(filtered.length - 1, prev + delta)))
-  }, [commandQuery, commands])
+
+  const openAnalyzeWorkspace = () => {
+    navigateProductArea('analyze')
+  }
+
+  const resultActions = (
+    <div className="results-actions">
+      {result && <ExportMenu onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
+      {isEmbedMode && <button className="btn btn-small btn-primary" onClick={isLoading ? cancelAnalysis : runAnalysis}>
+        {isLoading ? 'Cancel' : 'Run analysis'}
+      </button>}
+      {!copy && !isEmbedMode && <button className="btn btn-small" onClick={handleShare} title="Copy link">
+        <Icon name="share" />{copied ? 'Copied!' : 'Share'}
+      </button>}
+    </div>
+  )
 
   return (
     <div className={`app${isEmbedMode ? ' embed' : ''}`}>
+      {!isEmbedMode && <a className="skip-link" href="#main-content">Skip to workspace</a>}
+
       {/* Command Palette - hidden in embed mode */}
       {!isEmbedMode && showCommandPalette && (
         <Suspense fallback={null}>
@@ -1416,98 +1312,12 @@ function App() {
             isOpen={showCommandPalette}
             query={commandQuery}
             selectedIndex={selectedCommandIndex}
-            onQueryChange={setCommandQuery}
+            onQueryChange={query => { setCommandQuery(query); setSelectedCommandIndex(0) }}
             onSelect={handleCommandSelect}
             onClose={() => setShowCommandPalette(false)}
-            onNavigate={handleCommandNavigate}
+            onSelectIndex={setSelectedCommandIndex}
             inputRef={commandInputRef}
             commands={commands}
-          />
-        </Suspense>
-      )}
-
-      {/* Batch Results Modal */}
-      {showBatchModal && (
-        <Suspense fallback={null}>
-          <BatchResultsModal
-            results={batchResults}
-            error={batchError}
-            running={batchRunning}
-            total={batchTotal}
-            onExportCSV={() => exportBatchResultsAsCSV(batchResults)}
-            onExportJSON={() => exportBatchResultsAsJSON(batchResults)}
-            onClose={() => setShowBatchModal(false)}
-          />
-        </Suspense>
-      )}
-
-      {/* Hardware Experiment Modal */}
-      {showExperimentModal && (
-        <Suspense fallback={null}>
-          <ExperimentResultsModal
-            result={experimentResult}
-            running={experimentRunning}
-            error={experimentError}
-            variantsText={experimentVariants}
-            variantSourceLabel={experimentVariantSourceLabel}
-            hardwareConfigIds={hardwareConfigsOrDefault(runHardwareConfigIds)}
-            templates={EXPERIMENT_TEMPLATES}
-            selectedTemplateId={selectedExperimentTemplateId}
-            onVariantsTextChange={(value) => {
-              setExperimentVariants(value)
-              setExperimentVariantSources(null)
-              setExperimentVariantSourceLabel(null)
-            }}
-            onTemplateChange={setSelectedExperimentTemplateId}
-            onApplyTemplate={applyExperimentTemplate}
-            onRun={runExperimentAnalysis}
-            onExportCSV={() => experimentResult && exportExperimentAsCSV(experimentResult)}
-            onExportJSON={() => experimentResult && exportExperimentAsJSON(experimentResult)}
-            onClose={() => setShowExperimentModal(false)}
-          />
-        </Suspense>
-      )}
-
-      {/* Hardware Explorer Modal */}
-      {showHardwareExplorer && (
-        <Suspense fallback={null}>
-          <HardwareExplorerModal
-            profiles={hardwareProfiles}
-            selectedId={selectedHardwareProfileId}
-            activeId={config}
-            runConfigIds={runHardwareConfigIds}
-            loading={hardwareProfilesLoading}
-            error={hardwareProfilesError}
-            onSelect={setSelectedHardwareProfileId}
-            onApply={applyHardwareProfile}
-            onToggleRunConfig={toggleRunHardwareConfig}
-            onCompareRunSet={compareHardwareRunSet}
-            onOpenExperiment={openExperimentFromExplorer}
-            onRefresh={loadHardwareProfiles}
-            onClose={() => setShowHardwareExplorer(false)}
-          />
-        </Suspense>
-      )}
-
-      {/* Verified Workloads Modal */}
-      {showWorkloadCatalog && (
-        <Suspense fallback={null}>
-          <WorkloadCatalogModal
-            workloads={workloads}
-          verification={workloadVerification}
-          history={workloadHistory}
-          includeStress={includeStressWorkloads}
-          loading={workloadsLoading}
-            verifying={workloadsVerifying}
-            error={workloadsError}
-            historyLoading={workloadHistoryLoading}
-            historyError={workloadHistoryError}
-            onRefresh={loadWorkloads}
-          onVerify={verifyWorkloads}
-          onRefreshHistory={loadWorkloadHistory}
-          onIncludeStressChange={updateIncludeStressWorkloads}
-          onLoadWorkload={loadWorkload}
-            onClose={() => setShowWorkloadCatalog(false)}
           />
         </Suspense>
       )}
@@ -1515,8 +1325,11 @@ function App() {
       {/* Header - hidden in embed mode */}
       {!isEmbedMode && (
         <Header
+          activeProductArea={activeProductArea}
+          split={!!copy}
+          hasBuilds={experimentVariants !== null}
           theme={theme}
-          diffMode={diffMode}
+          diffMode={!copy && diffMode}
           baselineResult={baselineResult}
           result={result}
           isLoading={isLoading}
@@ -1527,39 +1340,29 @@ function App() {
           compilerCount={availableCompilers.length}
           onToggleTheme={toggleTheme}
           onSetDiffMode={setDiffMode}
-          onSetBaseline={(r) => { setBaselineFromHook(r, config, files); setBaselineCode(code) }}
-          onClearBaseline={() => { clearBaselineHook(); setBaselineCode(null) }}
-          onCompareHardware={runBatchAnalysis}
+          onSetBaseline={(r) => { setBaselineFromHook(r, config, files); setBaselineFiles(files) }}
+          onClearBaseline={() => { clearBaselineHook(); setBaselineFiles([]) }}
+          onOpenAnalyze={openAnalyzeWorkspace}
+          onNavigate={navigateProductArea}
           onExploreHardware={openHardwareExplorer}
           onOpenWorkloads={openWorkloadCatalog}
-          onRunExperiment={openExperimentModal}
+          onPreloadProductArea={preloadProductArea}
           onRun={runAnalysis}
+          runIssue={runIssue}
           onCancel={cancelAnalysis}
-        />
-      )}
-
-      {/* Settings Toolbar - Godbolt style */}
-      {!isEmbedMode && (
-        <SettingsToolbar
-          config={config}
-          optLevel={optLevel}
-          prefetchPolicy={prefetchPolicy}
-          customConfig={customConfig}
-          eventLimit={eventLimit}
-          sampleRate={sampleRate}
-          fastMode={fastMode}
-          cacheSegments={cacheSegments}
-          onConfigChange={(c) => {
-            setConfig(c)
-            setPrefetchPolicy(PREFETCH_DEFAULTS[c] || 'none')
-          }}
-          onOptLevelChange={setOptLevel}
-          onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}
-          onCustomConfigChange={setCustomConfig}
-          onEventLimitChange={setEventLimit}
-          onSampleRateChange={setSampleRate}
-          onFastModeChange={setFastMode}
-          onCacheSegmentsChange={setCacheSegments}
+          runSetup={
+            <RunSetupButton
+              side={copy ? side : undefined}
+              config={reportConfig}
+              optLevel={reportOpt}
+              prefetchPolicy={prefetchPolicy}
+              eventLimit={eventLimit}
+              sampleRate={sampleRate}
+              fastMode={fastMode}
+              open={runSetupOpen}
+              onToggle={() => { setExamplesOpen(false); setRunSetupOpen(open => !open) }}
+            />
+          }
         />
       )}
 
@@ -1574,35 +1377,117 @@ function App() {
         </div>
       )}
 
+      {!isEmbedMode && activeProductArea !== 'analyze' && (
+        <main id="main-content" className="product-workspace" tabIndex={-1}>
+          <Suspense fallback={<div className="product-loading" role="status">Loading workspace…</div>}>
+            {activeProductArea === 'binary' && <BinaryProfiles bundle={binaryProfile} onChange={setBinaryProfile} />}
+            {activeProductArea === 'latency' && <Latency session={latency} onChange={setLatency} />}
+            {activeProductArea === 'lab' && <HardwareLab files={files} config={config} payload={hardwarePayload} scenario={labScenario} onChange={setLabScenario} onOpenSource={openAnalyzeWorkspace} hosted={environmentHealth?.sandbox === 'enabled'} />}
+            {activeProductArea === 'comparisons' && (
+              <BatchResultsModal
+                models={hardwareProfiles}
+                source={files.map(file => file.name).join(', ')}
+                settings={[selectedCompiler || defaultCompilerId, runSettings, `1:${sampleRate} sampling`,
+                  fastMode && 'fast mode', cacheSegments && 'cached segments'].filter(Boolean).join(' · ')}
+                onEditSource={openAnalyzeWorkspace}
+                results={batchResults}
+                error={batchError}
+                running={batchRunning}
+                profiles={hardwareConfigsOrDefault(runHardwareConfigIds)}
+                onToggleProfile={toggleRunHardwareConfig}
+                onRun={runBatchAnalysis}
+                onExportCSV={() => exportBatchResultsAsCSV(batchResults)}
+                onExportJSON={() => exportBatchResultsAsJSON(batchResults)}
+              />
+            )}
+
+            {activeProductArea === 'experiments' && experimentVariants !== null && (
+              <ExperimentResultsModal
+                result={experimentResult ?? null}
+                running={experimentRunning}
+                error={experimentError}
+                onOpenPair={splitEditor}
+                onEditSource={openAnalyzeWorkspace}
+                variantsText={experimentVariants}
+                variantSourceLabel={experimentVariantSourceLabel}
+                hardwareConfigIds={hardwareConfigsOrDefault(runHardwareConfigIds)}
+                onToggleProfile={toggleRunHardwareConfig}
+                onVariantsTextChange={setExperimentVariants}
+                onRun={runExperimentAnalysis}
+                onExportCSV={() => experimentResult && exportExperimentAsCSV(experimentResult)}
+                onExportJSON={() => experimentResult && exportExperimentAsJSON(experimentResult)}
+              />
+            )}
+
+            {activeProductArea === 'profiles' && (
+              <HardwareExplorerModal
+                profiles={hardwareProfiles}
+                selectedId={selectedHardwareProfileId}
+                activeId={config}
+                runConfigIds={runHardwareConfigIds}
+                loading={hardwareProfilesLoading}
+                error={hardwareProfilesError}
+                onSelect={setSelectedHardwareProfileId}
+                onApply={applyHardwareProfile}
+                onToggleRunConfig={toggleRunHardwareConfig}
+                onCompareRunSet={runBatchAnalysis}
+                onRefresh={loadHardwareProfiles}
+              />
+            )}
+
+            {activeProductArea === 'workloads' && (
+              <WorkloadCatalogModal
+                workloads={workloads}
+                verification={workloadVerification}
+                history={workloadHistory}
+                includeStress={includeStressWorkloads}
+                loading={workloadsLoading}
+                verifying={workloadsVerifying}
+                error={workloadsError}
+                historyLoading={workloadHistoryLoading}
+                historyError={workloadHistoryError}
+                onRefresh={() => void loadWorkloads()}
+                onVerify={verifyWorkloads}
+                onRefreshHistory={loadWorkloadHistory}
+                onIncludeStressChange={updateIncludeStressWorkloads}
+                onLoadWorkload={loadWorkload}
+              />
+            )}
+          </Suspense>
+        </main>
+      )}
+
       {/* Copied Toast */}
       {copied && (
         <div className="toast">Link copied!</div>
       )}
 
       {/* Mobile Tab Switcher */}
-      {isMobile && !isEmbedMode && (
+      {isMobile && !runSetupOpen && activeProductArea === 'analyze' && (
         <div className="mobile-tab-switcher">
           <button
+            aria-pressed={mobilePane === 'editor'}
             className={mobilePane === 'editor' ? 'active' : ''}
             onClick={() => setMobilePane('editor')}
           >
             Code
           </button>
           <button
+            aria-pressed={mobilePane === 'results'}
             className={mobilePane === 'results' ? 'active' : ''}
             onClick={() => setMobilePane('results')}
           >
             Results
           </button>
+          {resultActions}
         </div>
       )}
 
-      <div className="workspace">
+      {(isEmbedMode || activeProductArea === 'analyze') && <main id="main-content" className={copy ? "workspace split" : "workspace"} tabIndex={-1}>
         {/* Sidebar - Example List */}
-        {!isEmbedMode && !isMobile && (
+        {!isEmbedMode && examplesOpen && (
           <ExamplesSidebar
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed(!sidebarCollapsed)}
+            onClose={() => setExamplesOpen(false)}
             langFilter={exampleLangFilter}
             onLangFilterChange={setExampleLangFilter}
             currentCode={files[0]?.code || ''}
@@ -1610,32 +1495,58 @@ function App() {
           />
         )}
 
-        <EditorPanel
-          code={code}
-          language={language}
-          theme={theme}
-          isReadOnly={isReadOnly}
-          isEmbedMode={isEmbedMode}
-          diffMode={diffMode}
-          baselineCode={baselineCode}
-          files={projectFiles}
-          activeFileId={activeFileId}
-          onFileSelect={setActiveFileId}
-          onFileCreate={createFile}
-          onFileDelete={closeFile}
-          onFileRename={renameFile}
-          onSetMainFile={setMainFileId}
-          onCodeChange={updateActiveCode}
-          onEditorMount={handleEditorMount}
-          isLoading={isLoading}
-          stage={stage}
-          progress={progress}
-          config={config}
-          vimMode={vimMode}
-          vimStatusRef={vimStatusRef}
-          isMobile={isMobile}
-          mobilePane={mobilePane}
-        />
+        <Suspense fallback={<div className="editor-area editor-loading" role="status">Loading code editor...</div>}>
+          <EditorPanel
+            onSplit={isEmbedMode ? undefined : copy ? closeSplit : splitEditor}
+            split={copy ? {
+              path: `inmemory://split/${activeFile.id}`,
+              code: copy.source[activeFile.id] ?? code, showB, mount: mountB, select: setSide,
+              update: text => setCopy(prev => prev && ({
+                ...prev, dirty: true, source: { ...prev.source, [activeFile.id]: text },
+              })),
+              controls: <SplitSettings a={{ config, optLevel }} b={copy} active={side} select={setSide}
+                onA={settings => { setConfig(settings.config); setOptLevel(settings.optLevel) }}
+                onB={settings => setCopy(prev => prev && { ...prev, ...settings })} />,
+            } : undefined}
+            code={code}
+            language={language}
+            theme={theme}
+            isReadOnly={isReadOnly}
+            isEmbedMode={isEmbedMode}
+            diffMode={!copy && diffMode}
+            baselineCode={baselineCode}
+            files={projectFiles}
+            activeFileId={activeFileId}
+            onFileSelect={setActiveFileId}
+            onFileCreate={createFile}
+            onFileDelete={closeFile}
+            onFileRename={renameFile}
+            onSetMainFile={setMainFileId}
+            onCodeChange={updateActiveCode}
+            onEditorMount={handleEditorMount}
+            isLoading={isLoading}
+            stage={stage}
+            progress={progress}
+            environment={
+              <EnvironmentStatus
+                className="status-item"
+                health={environmentHealth}
+                error={environmentHealthError}
+                selectedCompiler={selectedCompiler}
+                compilerCount={availableCompilers.length}
+              />
+            }
+            examplesOpen={examplesOpen}
+            onToggleExamples={() => { setRunSetupOpen(false); setExamplesOpen(open => !open) }}
+            gutterLabel={result ? lineMetricInfo(lineMetric).label : undefined}
+            outdated={outdated}
+            vimMode={vimMode}
+            vimStatusRef={vimStatusRef}
+            otherVimStatusRef={otherVimStatusRef}
+            isMobile={isMobile}
+            mobilePane={runSetupOpen ? 'results' : mobilePane}
+          />
+        </Suspense>
 
         <ResultsPanel
           result={result}
@@ -1645,26 +1556,72 @@ function App() {
           isLoading={isLoading}
           stage={stage}
           longRunning={longRunning}
-          diffMode={diffMode}
-          showDetails={showDetails}
-          onToggleDetails={() => setShowDetails(!showDetails)}
-          code={code}
+          diffMode={!copy && diffMode}
+          files={showB ? otherFiles : files}
+          outdated={outdated}
           selectedHotLineFile={selectedHotLineFile}
           onHotLineFileChange={setSelectedHotLineFile}
-          editorRef={editorRef}
-          copied={copied}
-          onShare={handleShare}
-          onExportJSON={() => result && exportAsJSON(result)}
-          onExportCSV={() => result && exportAsCSV(result)}
+          lineMetric={lineMetric}
+          onLineMetricChange={updateLineMetric}
+          onJump={(id, line) => {
+            setActiveFileId(id)
+            setMobilePane('editor')
+            setJump({ id, line })
+          }}
+          actions={!isMobile && resultActions}
+          setup={runSetupOpen && (
+            <SettingsToolbar
+              onClose={() => {
+                setRunSetupOpen(false)
+                document.querySelector<HTMLButtonElement>('.run-setup-button')?.focus()
+              }}
+              side={copy ? side : undefined}
+              config={reportConfig}
+              optLevel={reportOpt}
+              prefetchPolicy={prefetchPolicy}
+              customConfig={reportGeometry}
+              eventLimit={eventLimit}
+              sampleRate={sampleRate}
+              fastMode={fastMode}
+              cacheSegments={cacheSegments}
+              onConfigChange={cpu => {
+                if (showB) setCopy({ ...copy, config: cpu })
+                else setConfig(cpu)
+                if (!copy) setPrefetchPolicy(PREFETCH_DEFAULTS[cpu] || 'none')
+              }}
+              onOptLevelChange={opt => showB ? setCopy({ ...copy, optLevel: opt }) : setOptLevel(opt)}
+              onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}
+              onCustomConfigChange={geometry => showB ? setCopy({ ...copy, customConfig: geometry }) : setCustomConfig(geometry)}
+              onEventLimitChange={setEventLimit}
+              onSampleRateChange={setSampleRate}
+              onFastModeChange={setFastMode}
+              onCacheSegmentsChange={setCacheSegments}
+            />
+          )}
+          config={reportConfig}
+          customConfig={reportGeometry}
           targetSummary={targetSummary}
-          onRun={runAnalysis}
-          onOpenHardware={openHardwareExplorer}
-          onOpenWorkloads={openWorkloadCatalog}
-          onOpenExperiment={openExperimentModal}
+          onSetup={() => { setRunSetupOpen(true); setExamplesOpen(false) }}
+          onCompareCPUs={isEmbedMode ? undefined : openComparisonWorkspace}
+          onOpenLab={isEmbedMode ? undefined : () => navigateProductArea('lab')}
+          onSplit={copy || isEmbedMode ? undefined : splitEditor}
+          secondary={showB}
+          comparison={copy && (
+            <>
+              <ReportSwitch side={side} select={setSide}
+                a={{ config, optLevel, customConfig, error: !!primary.error }}
+                b={{ config: copy.config, optLevel: copy.optLevel, customConfig: copy.customConfig, error: !!secondary.error }} />
+              {paired ? <PairResults {...paired} /> : !isLoading && !error && (
+                <p className="pair-hint" role="status">{primary.error || secondary.error
+                  ? `Check the error in report ${primary.error ? 'A' : 'B'}.`
+                  : 'Run both to compare results.'}</p>
+              )}
+            </>
+          )}
           isMobile={isMobile}
           mobilePane={mobilePane}
         />
-      </div>
+      </main>}
 
     </div>
   )

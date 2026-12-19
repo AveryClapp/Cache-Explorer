@@ -196,6 +196,7 @@ function hardwareProfileFromResult(result, config) {
     id: profile.id || config,
     displayName: profile.displayName || config,
     modelConfidence: profile.modelConfidence || 'unknown',
+    labOverrides: profile.labOverrides || {},
     validationConfidence: profile.validation?.confidence || profile.modelConfidence || 'unknown',
   }
 }
@@ -236,6 +237,12 @@ function mergeRunProvenance(result, config, resultKind = 'simulated') {
 
   const existing = result.provenance || {}
   const fidelity = fidelityFromEnv(existing.fidelity)
+  if (Number.isInteger(result.prefetch?.degree)) fidelity.prefetchDegree = result.prefetch.degree
+  const trace = result.traceCompleteness
+  if (trace?.countMismatch || trace?.endMarker === false) fidelity.trace = 'incomplete'
+  else if (trace?.limitReached) fidelity.trace = 'limited'
+  if (result.summary && fidelity.trace !== 'full') result.summary.confidence = 'low'
+  if (result.profile?.labOverrides?.['prefetch.policy']) fidelity.prefetch = result.profile.labOverrides['prefetch.policy']
   const toolchain = cachedToolchainFromEnv()
   const source = compactObject(sourceFromEnv(config))
 
@@ -247,7 +254,8 @@ function mergeRunProvenance(result, config, resultKind = 'simulated') {
     source: existing.source || source,
     fidelity,
     toolchain: existing.toolchain || toolchain,
-    caveats: dedupe([...(existing.caveats || []), ...defaultCaveats(fidelity)]),
+    caveats: dedupe([...(existing.caveats || []), ...defaultCaveats(fidelity),
+      ...(Object.keys(result.profile?.labOverrides || {}).length ? ['Hardware Lab overrides are hypothetical and uncalibrated; preset evidence does not validate this scenario.'] : [])]),
   })
   return result
 }
@@ -257,6 +265,11 @@ function mergeAggregateProvenance(payload, resultKind) {
   const fidelity = fidelityFromEnv(existing.fidelity)
   const envToolchain = cachedToolchainFromEnv()
   const nestedToolchain = firstNestedToolchain(payload)
+  const children = Object.values(payload.variants ?? payload.configs ?? {})
+  const traces = children.map(child => child?.provenance?.fidelity?.trace ?? 'incomplete')
+  fidelity.trace = ['incomplete', 'limited', 'sampled'].find(kind => traces.includes(kind)) ?? fidelity.trace
+  const degrees = new Set(children.map(child => child?.provenance?.fidelity?.prefetchDegree))
+  if (degrees.size === 1) fidelity.prefetchDegree = [...degrees][0]
 
   payload.provenance = compactObject({
     ...existing,
@@ -290,9 +303,20 @@ function enrichPayload(payload) {
       for (const [config, result] of Object.entries(variant.configs)) {
         mergeRunProvenance(result, config)
       }
+      mergeAggregateProvenance(variant, 'hardware-comparison')
     }
   }
 
+  for (const row of payload.summary || []) {
+    const run = (row.variant ? payload.variants[row.variant] : payload).configs[row.config]
+    if (run?.summary) row.confidence = run.summary.confidence
+    if (!row.variant) continue
+    const base = payload.variants[payload.baselineVariant]?.configs[row.config]
+    if (run?.provenance?.fidelity.trace !== 'full' || base?.provenance?.fidelity.trace !== 'full') {
+      row.cycleDelta = null
+      row.cycleDeltaPercent = null
+    }
+  }
   mergeAggregateProvenance(payload, resultKind)
   return payload
 }

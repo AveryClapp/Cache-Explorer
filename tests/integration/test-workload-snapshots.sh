@@ -45,15 +45,15 @@ else
   exit 1
 fi
 
-echo -n "Test: conv2d-intel14 relationship checks remain covered... "
+echo -n "Test: image blur includes source, manifest and simulator hashes... "
 if echo "$OUTPUT" | jq -e '
-  any(.workloads[]; .id == "conv2d-intel14"
+  any(.workloads[]; .id == "image-blur-stencil-intel"
     and .identity.manifestSha256
-    and .identity.sourceFiles["examples/conv2d_kernel.c"].sha256
+    and .identity.sourceFiles["examples/image_blur.c"].sha256
     and (.checks | length) >= 2
     and all(.checks[]; .passed == true)
-    and .variants.direct.provenance.toolchain.simulator.sha256
-    and .variants.tiled.provenance.toolchain.simulator.sha256)
+    and .variants.row.provenance.toolchain.simulator.sha256
+    and .variants.column.provenance.toolchain.simulator.sha256)
 ' > /dev/null; then
   echo "PASS"
 else
@@ -70,6 +70,22 @@ if echo "$OUTPUT" | jq -e '
     and any(.checks[]; .metric == "advancedStats.vector.bytesLoaded" and .missingValue == 0 and .passed == true)))
   and (any(.workloads[]; .id == "atomic-builtins-intel"
     and any(.checks[]; .metric == "advancedStats.atomic.loads" and .missingValue == 0 and .passed == true)))
+' > /dev/null; then
+  echo "PASS"
+else
+  echo "FAIL"
+  echo "$OUTPUT" | jq .
+  exit 1
+fi
+
+echo -n "Test: false-sharing smoke uses the scheduling-stable signal... "
+if echo "$OUTPUT" | jq -e '
+  any(.workloads[]; .id == "false-sharing-smoke-intel"
+    and (.checks | length) == 1
+    and .checks[0].metric == "coherence.falseSharingEvents"
+    and .checks[0].leftVariant == "packed"
+    and .checks[0].rightVariant == "padded"
+    and .checks[0].passed == true)
 ' > /dev/null; then
   echo "PASS"
 else
@@ -163,7 +179,7 @@ fi
 
 echo -n "Test: workload history artifact can render an HTML report... "
 if "$CACHE_EXPLORE" workloads --history-summary "$HISTORY_FILE" --html > "$HISTORY_REPORT_FILE" \
-  && grep -q "Cache Explorer Workload History" "$HISTORY_REPORT_FILE" \
+  && grep -q "Hardware Explorer Preview Workload History" "$HISTORY_REPORT_FILE" \
   && grep -q "Per-Workload Trend" "$HISTORY_REPORT_FILE"; then
   echo "PASS"
 else

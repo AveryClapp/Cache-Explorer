@@ -1,6 +1,7 @@
-# How to Read Cache Explorer Results
+# How to Read Hardware Explorer Results
 
-This guide explains what each part of the Cache Explorer output means and how to interpret the results to optimize your code.
+This guide explains how to interpret Hardware Explorer Preview results without
+confusing modeled evidence with hardware measurement.
 
 ## The Summary Panel
 
@@ -15,7 +16,7 @@ L3:  89.0% hit rate (329 hits / 41 misses)
 
 ### What Each Number Means
 
-**Events**: Total memory accesses tracked. This includes loads (reads), stores (writes), and instruction fetches.
+**Events** counts trace records, including branch and instruction records. A single data operation can touch multiple cache lines. Multicore runs report data-cache and data-TLB traffic only. Their event counts include instructions and branches, which do not contribute to that traffic.
 
 **Hit Rate**: Percentage of accesses found in that cache level.
 - **95%+ L1 hit rate**: Excellent - your data fits in L1
@@ -23,6 +24,13 @@ L3:  89.0% hit rate (329 hits / 41 misses)
 - **<90% L1 hit rate**: Poor - significant cache misses
 
 **Hits/Misses**: Raw counts. More misses = more latency.
+
+In **Cache traffic**, each hit rate uses only the accesses that reached that
+level. Select **Show hierarchy** to check the modeled capacity and layout.
+The diagram uses the same colors as the table for each cache level.
+
+In the web UI a lower level's hit rate is only highlighted when its misses reach
+2% of all memory accesses; a 0% L2 hit rate on a few hundred accesses is noise.
 
 ### Cache Hierarchy Flow
 
@@ -67,13 +75,12 @@ Line    Misses   Miss Rate
 
 ## Hardware Bottleneck Summary
 
-Newer results also include an estimated execution summary:
+Results open with a one-sentence summary of the estimated execution, for example:
 
 ```
-Primary bottleneck: memory
-Estimated cycles: 651742
-Confidence: medium
-Top source: examples/conv2d_kernel.c:36
+651,742 estimated cycles                      Medium confidence
+Memory stalls account for 19% of estimated cycles.
+Top memory stall source image_blur.c:36
 ```
 
 **Primary bottleneck** points at the dominant estimated stall source:
@@ -84,11 +91,43 @@ Top source: examples/conv2d_kernel.c:36
 
 **Estimated cycles** is a directional pipeline estimate, not a replacement for a cycle-accurate CPU model. Use it to compare versions of the same kernel under the same settings.
 
-**Top source** is the source line with the largest attributed share of the primary bottleneck. It is also emitted in JSON as `summary.topSource` and repeated in `sourceAnnotations`.
+**The top source line** (`summary.topSource`) is the source line with the largest attributed share of the primary bottleneck. It is repeated in `sourceAnnotations`.
 
-## Evidence & Fidelity
+The cycle breakdown separates base execution from front-end, memory and
+branch stalls. Its values are modeled cycles. IPC is the modeled number
+of instructions per cycle. Open **CPU execution** to see the underlying
+instruction count and branch prediction errors. **Cache and timing** shows
+summed access latency before overlap, which can exceed the execution estimate.
 
-The Evidence & Fidelity panel explains how reproducible a result is and where
+Hot lines initially rank by estimated stall cycles when available. The gutter
+follows the selected metric. The bar under each line shows its share of that
+metric across all reported hot lines. Filtering by file keeps the same scale.
+The colors match the editor gutter. Amber starts at 5% and red at 25%.
+In baseline diff mode, the bars and gutter use neutral colors.
+The change column shows the current value relative to the baseline.
+Green indicates a reduction and red indicates an increase.
+Total stalls include all modeled stall sources,
+so a different line can lead the list for a specific bottleneck.
+
+For multicore runs the simulator tracks up to 65,536 cache lines at once.
+It keeps detected false sharing and recycles the oldest unconfirmed lines.
+When `coherence.falseSharingLimited` is true, detection is partial. Thread
+counts include all accesses in each retained history, even when the example
+locations are sampled.
+
+**Limited**, **Incomplete** and **Sampled** describe trace coverage. These
+runs can help locate hot lines, but they do not support speedup claims.
+In **Split**, check both reports before interpreting the B − A column.
+For example, −200 estimated cycles means B used 200 fewer modeled cycles.
+The table hides changes when either run lacks a comparable estimate.
+
+Workload comparisons rank builds only on CPUs with complete, comparable rows
+for all variants. An overall winner requires every requested CPU and a unique
+lowest total. Cache service cycles are never substituted for execution cycles.
+
+## Run details
+
+The Run details panel explains how reproducible a result is and where
 the model boundary sits.
 
 - **Hardware** names the selected profile and profile ID.
@@ -112,7 +151,7 @@ assumptions, especially when comparing variants under the same profile.
 Use comparison mode to see how the same trace behaves under different modeled profiles:
 
 ```bash
-./backend/scripts/cache-explore compare examples/conv2d_kernel.c -O2 --configs educational,intel14,zen4,m3
+./backend/scripts/cache-explore compare examples/image_blur.c -O2 --configs educational,intel14,zen4,m3
 ```
 
 The command compiles and runs the instrumented program once, then replays the captured trace through each profile. The human output starts with a Hardware Summary table and follows with cache hit rates; `--json` keeps the full per-profile results under `configs` and adds a compact top-level `summary` array.
@@ -142,29 +181,6 @@ Set 2: [□][□][□][□]
 2. **Constant eviction**: Lines rapidly cycling = working set too large for cache
 
 3. **Dirty bits**: Many dirty lines = write-heavy code
-
-## Timeline View
-
-Shows access pattern over time:
-
-```
-████████████████░░░░░░░░████████████████
- ^-- L1 hits --^  ^miss^  ^-- hits --^
-```
-
-**Green bars**: L1 hits (fast)
-**Yellow bars**: L2 hits (medium)
-**Red bars**: L3 hits or memory (slow)
-
-### Patterns to Recognize
-
-**Solid green**: Excellent locality, data stays in cache
-
-**Periodic red spikes**: Eviction pattern - working set exceeds cache
-
-**Random red scattered**: Poor spatial locality
-
-**Red at start, then green**: Compulsory misses (cold start)
 
 ## Multi-Core Results
 
@@ -203,7 +219,7 @@ struct Data {
 
 ## Suggestions Panel
 
-Cache Explorer provides optimization suggestions:
+Hardware Explorer provides optimization suggestions:
 
 ```
 [HIGH] false_sharing at line 45
@@ -254,16 +270,13 @@ Cache Explorer provides optimization suggestions:
 
 5. **Profile realistic input** - Cache behavior depends on data size
 
-## Simulation Accuracy
+## Model Confidence
 
-Cache Explorer results are validated against real hardware. On Intel Xeon Platinum 8488C:
-
-- **L1 Data**: ±4.6% accuracy (within ±5% target)
-- **L2**: ±9.3% accuracy (within ±10% target)
-
-This means validated profiles can track real hardware closely for the measured
-cache levels. For detailed validation methodology and current caveats, see
-[VALIDATION.md](VALIDATION.md) and [HARDWARE_MODEL_CONTRACT.md](HARDWARE_MODEL_CONTRACT.md).
+Use the trust label and model contract attached to each result. Historical
+Intel Xeon cache measurements do not guarantee accuracy for the default Intel,
+AMD, or Apple profiles, and estimated cycles should only be used for
+same-workload directional comparisons. See [VALIDATION.md](VALIDATION.md) and
+[HARDWARE_MODEL_CONTRACT.md](HARDWARE_MODEL_CONTRACT.md).
 
 ## Next Steps
 

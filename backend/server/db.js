@@ -5,13 +5,13 @@
 
 import Database from 'better-sqlite3';
 import { mkdirSync, existsSync } from 'fs';
-import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
+import { homedir } from 'os';
 import crypto from 'crypto';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = join(__dirname, 'data');
-const DB_PATH = join(DATA_DIR, 'cache-explorer.db');
+const DATA_DIR = process.env.HARDWARE_EXPLORER_DATA_DIR || process.env.CACHE_EXPLORER_DATA_DIR
+  || join(homedir(), '.hardware-explorer');
+const DB_PATH = process.env.HARDWARE_EXPLORER_EPHEMERAL === '1' ? ':memory:' : join(DATA_DIR, 'cache-explorer.db');
 
 let db = null;
 let dbUnavailableError = null;
@@ -60,8 +60,8 @@ export function initDb() {
 
   try {
     // Create data directory if needed
-    if (!existsSync(DATA_DIR)) {
-      mkdirSync(DATA_DIR, { recursive: true });
+    if (DB_PATH !== ':memory:' && !existsSync(DATA_DIR)) {
+      mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     }
 
     db = new Database(DB_PATH);
@@ -79,10 +79,20 @@ export function initDb() {
       )
     `);
 
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_cache_accessed
-      ON compilation_cache(last_accessed)
-    `);
+    // Keep a single byte counter across connections. Rebuild it on open
+    // for existing databases, then update it atomically with each write.
+    db.transaction(() => db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_cache_accessed ON compilation_cache(last_accessed);
+      CREATE INDEX IF NOT EXISTS idx_cache_created ON compilation_cache(created_at);
+      CREATE TABLE IF NOT EXISTS cache_usage (id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
+      INSERT OR REPLACE INTO cache_usage SELECT 1, COALESCE(SUM(size_bytes), 0) FROM compilation_cache;
+      CREATE TRIGGER IF NOT EXISTS cache_insert AFTER INSERT ON compilation_cache BEGIN
+        UPDATE cache_usage SET bytes = bytes + COALESCE(NEW.size_bytes, 0) WHERE id = 1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS cache_delete AFTER DELETE ON compilation_cache BEGIN
+        UPDATE cache_usage SET bytes = bytes - COALESCE(OLD.size_bytes, 0) WHERE id = 1;
+      END;
+    `)).immediate();
 
     // URL shortener table
     db.exec(`
@@ -95,7 +105,7 @@ export function initDb() {
       )
     `);
 
-    console.log('Database initialized at', DB_PATH);
+    console.log('Database initialized', DB_PATH === ':memory:' ? '(ephemeral)' : '(persistent)');
     return db;
   } catch (err) {
     db = null;
@@ -104,113 +114,67 @@ export function initDb() {
   }
 }
 
-/**
- * Get cached compilation result
- */
+const MAX_CACHE_BYTES = 1024 ** 3;
+const CACHE_AGE_DAYS = 7;
+const DAY_MS = 86400000;
+
 export function getCache(hash) {
   if (!ensureDb()) return null;
-
-  const stmt = db.prepare(`
-    SELECT result FROM compilation_cache WHERE hash = ?
-  `);
-  const row = stmt.get(hash);
-
-  if (row) {
-    // Update access stats
-    const updateStmt = db.prepare(`
-      UPDATE compilation_cache
-      SET last_accessed = ?, hits = hits + 1
-      WHERE hash = ?
-    `);
-    updateStmt.run(Date.now(), hash);
-    return row.result;
-  }
-
-  return null;
-}
-
-/**
- * Store compilation result in cache
- */
-export function setCache(hash, result) {
-  if (!ensureDb()) return 0;
-
-  const sizeBytes = Buffer.byteLength(result, 'utf8');
   const now = Date.now();
-
-  const stmt = db.prepare(`
-    INSERT OR REPLACE INTO compilation_cache
-    (hash, result, created_at, last_accessed, hits, size_bytes)
-    VALUES (?, ?, ?, ?, 0, ?)
-  `);
-
-  stmt.run(hash, result, now, now, sizeBytes);
-  return sizeBytes;
+  const cached = db.prepare('SELECT result FROM compilation_cache WHERE hash = ? AND created_at >= ?')
+    .get(hash, now - CACHE_AGE_DAYS * DAY_MS);
+  if (!cached) return null;
+  db.prepare('UPDATE compilation_cache SET last_accessed = ?, hits = hits + 1 WHERE hash = ?')
+    .run(now, hash);
+  return cached.result;
 }
 
-/**
- * Prune old/excess cache entries
- */
-export function pruneCache(maxSizeBytes = 1024 * 1024 * 1024, maxAgeDays = 7) {
-  if (!ensureDb()) {
-    return {
-      deleted: 0,
-      freedBytes: 0,
-    };
-  }
+function cacheBytes() {
+  return db.prepare('SELECT bytes FROM cache_usage WHERE id = 1').pluck().get();
+}
 
-  const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
-  const cutoffTime = Date.now() - maxAgeMs;
-
-  // Delete old entries
-  const deleteOld = db.prepare(`
-    DELETE FROM compilation_cache WHERE created_at < ?
-  `);
-  const oldResult = deleteOld.run(cutoffTime);
-
-  // Check total size
-  const sizeStmt = db.prepare(`
-    SELECT SUM(size_bytes) as total FROM compilation_cache
-  `);
-  const { total } = sizeStmt.get() || { total: 0 };
-
-  let deletedForSize = 0;
-  let freedBytes = 0;
-
-  // If over limit, delete LRU entries
-  if (total > maxSizeBytes) {
-    const excess = total - maxSizeBytes;
-    const lruStmt = db.prepare(`
-      SELECT hash, size_bytes FROM compilation_cache
-      ORDER BY last_accessed ASC
-    `);
-
-    const toDelete = [];
-    let accumulated = 0;
-
-    for (const row of lruStmt.iterate()) {
-      toDelete.push(row.hash);
-      accumulated += row.size_bytes || 0;
-      freedBytes += row.size_bytes || 0;
-      if (accumulated >= excess) break;
-    }
-
-    if (toDelete.length > 0) {
-      const deleteStmt = db.prepare(`
-        DELETE FROM compilation_cache WHERE hash = ?
-      `);
-      const deleteMany = db.transaction((hashes) => {
-        for (const h of hashes) deleteStmt.run(h);
-      });
-      deleteMany(toDelete);
-      deletedForSize = toDelete.length;
+// Run under the writer transaction. Expire first, then walk the LRU
+// index only as far as necessary, without materializing a list of hashes.
+function trimCache(budget, ageDays, before = cacheBytes()) {
+  const expiry = db.prepare('DELETE FROM compilation_cache WHERE created_at < ?');
+  let deleted = expiry.run(Date.now() - ageDays * DAY_MS).changes;
+  let bytes = deleted ? cacheBytes() : before;
+  if (bytes > budget) {
+    const evict = db.prepare(`
+      DELETE FROM compilation_cache WHERE rowid = (
+        SELECT rowid FROM compilation_cache ORDER BY last_accessed, rowid LIMIT 1
+      ) RETURNING size_bytes
+    `).pluck();
+    while (bytes > budget) {
+      const size = evict.get();
+      if (size === undefined) break;
+      bytes -= size;
+      ++deleted;
     }
   }
+  return { deleted, freedBytes: before - bytes };
+}
 
-  return {
-    deleted: oldResult.changes + deletedForSize,
-    freedBytes,
-  };
+export function setCache(hash, result, budget = MAX_CACHE_BYTES) {
+  const size = Buffer.byteLength(result);
+  if (size > budget || !ensureDb()) return 0;
+  db.transaction(() => {
+    // SQLite REPLACE can skip delete triggers. Account for both operations.
+    db.prepare('DELETE FROM compilation_cache WHERE hash = ?').run(hash);
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO compilation_cache (hash, result, created_at, last_accessed, size_bytes)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(hash, result, now, now, size);
+    const bytes = cacheBytes();
+    if (bytes > budget) trimCache(budget, CACHE_AGE_DAYS, bytes);
+  }).immediate();
+  return size;
+}
+
+export function pruneCache(maxSizeBytes = MAX_CACHE_BYTES, maxAgeDays = CACHE_AGE_DAYS) {
+  if (!ensureDb()) return { deleted: 0, freedBytes: 0 };
+  return db.transaction(() => trimCache(maxSizeBytes, maxAgeDays)).immediate();
 }
 
 /**
@@ -243,6 +207,10 @@ export function createShortUrl(data) {
 
   try {
     stmt.run(code, dataStr, now, now);
+    if (shareUsage) {
+      shareUsage.entries += 1;
+      shareUsage.bytes += Buffer.byteLength(dataStr);
+    }
     return code;
   } catch (e) {
     // Collision - try again (extremely rare)
@@ -253,18 +221,85 @@ export function createShortUrl(data) {
   }
 }
 
+// Upper bound on stored shares since the last full prune. Inserts add to it and
+// deletes only shrink the real usage, so while it stays under the caps (and age
+// expiry is recent) the full-table scan below can be skipped safely.
+let shareUsage = null;
+const SHARE_PRUNE_INTERVAL_MS = 60 * 1000;
+
+export function pruneShortUrls(maxEntries = 10000, maxAgeDays = 30,
+                               maxTotalBytes = 64 * 1024 * 1024) {
+  if (!ensureDb()) return { deleted: 0 };
+  if (shareUsage && Date.now() - shareUsage.at < SHARE_PRUNE_INTERVAL_MS &&
+      shareUsage.entries <= maxEntries && shareUsage.bytes <= maxTotalBytes) {
+    return { deleted: 0 };
+  }
+
+  const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  const expired = db.prepare('DELETE FROM short_urls WHERE created_at < ?').run(cutoff).changes;
+  const count = db.prepare('SELECT COUNT(*) AS count FROM short_urls').get()?.count || 0;
+  const excess = Math.max(0, count - maxEntries);
+  let overflow = 0;
+  if (excess > 0) {
+    overflow = db.prepare(`
+      DELETE FROM short_urls WHERE code IN (
+        SELECT code FROM short_urls
+        ORDER BY COALESCE(last_accessed, created_at) ASC
+        LIMIT ?
+      )
+    `).run(excess).changes;
+  }
+
+  const totalBytes = db.prepare(`
+    SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) AS bytes
+    FROM short_urls
+  `).get()?.bytes || 0;
+  let overBudget = 0;
+  let bytesRemoved = 0;
+  if (totalBytes > maxTotalBytes) {
+    let bytesToRemove = totalBytes - maxTotalBytes;
+    const candidates = db.prepare(`
+      SELECT code, LENGTH(CAST(data AS BLOB)) AS bytes
+      FROM short_urls
+      ORDER BY COALESCE(last_accessed, created_at) ASC
+    `).all();
+    const remove = db.prepare('DELETE FROM short_urls WHERE code = ?');
+    const pruneToBudget = db.transaction(() => {
+      for (const candidate of candidates) {
+        if (bytesToRemove <= 0) break;
+        overBudget += remove.run(candidate.code).changes;
+        bytesToRemove -= candidate.bytes;
+        bytesRemoved += candidate.bytes;
+      }
+    });
+    pruneToBudget();
+  }
+  shareUsage = {
+    at: Date.now(),
+    entries: Math.max(0, count - overflow - overBudget),
+    bytes: Math.max(0, totalBytes - bytesRemoved),
+  };
+  return { deleted: expired + overflow + overBudget };
+}
+
 /**
  * Get data for short URL
  */
-export function getShortUrl(code) {
+export function getShortUrl(code, maxAgeDays = null) {
   if (!ensureDb()) throw unavailableError();
 
   const stmt = db.prepare(`
-    SELECT data FROM short_urls WHERE code = ?
+    SELECT data, created_at FROM short_urls WHERE code = ?
   `);
   const row = stmt.get(code);
 
   if (row) {
+    const maxAgeMs = Number(maxAgeDays) * 24 * 60 * 60 * 1000;
+    if (Number.isFinite(maxAgeMs) && maxAgeMs > 0 && row.created_at < Date.now() - maxAgeMs) {
+      db.prepare('DELETE FROM short_urls WHERE code = ?').run(code);
+      return null;
+    }
+
     // Update access stats
     const updateStmt = db.prepare(`
       UPDATE short_urls
@@ -334,6 +369,7 @@ export function closeDb() {
     db.close();
     db = null;
   }
+  shareUsage = null;
 }
 
 export default {

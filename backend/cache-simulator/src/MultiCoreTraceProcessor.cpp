@@ -1,6 +1,7 @@
 #include "include/MultiCoreTraceProcessor.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 MultiCoreTraceProcessor::MultiCoreTraceProcessor(int num_cores, const CacheConfig &l1_cfg,
                                                    const CacheConfig &l2_cfg,
@@ -13,156 +14,80 @@ void MultiCoreTraceProcessor::set_event_callback(std::function<void(const EventR
     event_callback = std::move(cb);
 }
 
-std::string MultiCoreTraceProcessor::make_key(std::string_view file, uint32_t line) {
-    return std::string(file) + ":" + std::to_string(line);
-}
-
 void MultiCoreTraceProcessor::process_line_access(const TraceEvent &event,
                                                   uint64_t line_addr,
                                                   uint64_t access_addr,
                                                   bool is_write) {
-    MultiCoreAccessResult result;
-    if (is_write) {
-        result = cache.write(access_addr, event.thread_id, event.file, event.line);
-    } else {
-        result = cache.read(access_addr, event.thread_id, event.file, event.line);
-    }
-
-    // Track prefetch usefulness
-    if (!is_write && prefetched_addresses.count(line_addr)) {
-        sw_prefetch_stats.useful++;
-        prefetched_addresses.erase(line_addr);
-    }
+    const auto result = is_write
+        ? cache.write(access_addr, event.thread_id, event.file, event.line)
+        : cache.read(access_addr, event.thread_id, event.file, event.line);
 
     if (!event.file.empty()) {
-        auto key = make_key(event.file, event.line);
-        auto &stats = source_stats[key];
-        stats.file = event.file;
-        stats.line = event.line;
-        stats.threads.insert(event.thread_id);
-        if (result.l1_hit)
-            stats.hits++;
-        else
-            stats.misses++;
+        auto &stats = *source_stats.get(event);
+        if (!stats.hits && !stats.misses) stats.first_thread = event.thread_id;
+        else if (stats.first_thread != event.thread_id) {
+            if (!stats.other_threads) stats.other_threads = std::make_unique<std::unordered_set<uint32_t>>();
+            stats.other_threads->insert(event.thread_id);
+        }
+        ++(result.l1_hit ? stats.hits : stats.misses);
     }
+
+    code_hotspots.record(event, is_write, result.l1_hit, result.l2_hit,
+                         result.l3_hit);
 
     if (event_callback) {
         event_callback({result.l1_hit, result.l2_hit, result.l3_hit,
-                        line_addr, event.size, event.file, event.line});
+                        line_addr, event.size, event.file, event.line, is_write, access_addr});
     }
 }
 
 void MultiCoreTraceProcessor::process(const TraceEvent &event) {
     seen_threads.insert(event.thread_id);
 
-    uint32_t line_size = cache.get_line_size();
-
-    // Handle software prefetch hints
+    // The multicore hierarchy models data caches only.
+    if (event.is_branch || event.is_icache) return;
+    const auto line_size = cache.get_line_size();
     if (event.is_prefetch) {
-        sw_prefetch_stats.issued++;
-        uint64_t line_addr = (event.address / line_size) * line_size;
-        cache.read(line_addr, event.thread_id, event.file, event.line);
-        prefetched_addresses.insert(line_addr);
+        cache.read(accesses.prefetch(event.address, line_size), event.thread_id, event.file, event.line);
         return;
     }
-
-    // Handle memcpy - generates reads from source and writes to dest
-    if (event.is_memcpy || event.is_memmove) {
-        if (event.is_memcpy) {
-            mem_intrinsic_stats.memcpy_count++;
-            mem_intrinsic_stats.memcpy_bytes += event.size;
-        } else {
-            mem_intrinsic_stats.memmove_count++;
-            mem_intrinsic_stats.memmove_bytes += event.size;
-        }
-
-        // Process source reads
-        auto src_lines = split_access_to_cache_lines(
-            {event.src_address, event.size, false}, line_size);
-        for (const auto &line_access : src_lines) {
-            process_line_access(event, line_access.line_address,
-                                line_access.access_address, false);
-        }
-
-        // Process dest writes
-        auto dst_lines = split_access_to_cache_lines(
-            {event.address, event.size, true}, line_size);
-        for (const auto &line_access : dst_lines) {
-            process_line_access(event, line_access.line_address,
-                                line_access.access_address, true);
-        }
-        return;
-    }
-
-    // Handle memset - generates writes to destination
-    if (event.is_memset) {
-        mem_intrinsic_stats.memset_count++;
-        mem_intrinsic_stats.memset_bytes += event.size;
-
-        auto lines = split_access_to_cache_lines(
-            {event.address, event.size, true}, line_size);
-        for (const auto &line_access : lines) {
-            process_line_access(event, line_access.line_address,
-                                line_access.access_address, true);
-        }
-        return;
-    }
-
-    // Track vector statistics
-    if (event.is_vector) {
-        if (event.is_write) {
-            vector_stats.stores++;
-            vector_stats.bytes_stored += event.size;
-        } else {
-            vector_stats.loads++;
-            vector_stats.bytes_loaded += event.size;
-        }
-    }
-
-    // Track atomic statistics
-    if (event.is_atomic) {
-        if (event.is_cmpxchg) {
-            atomic_stats.cmpxchg_count++;
-        } else if (event.is_rmw) {
-            atomic_stats.rmw_count++;
-        } else if (event.is_write) {
-            atomic_stats.store_count++;
-        } else {
-            atomic_stats.load_count++;
-        }
-    }
-
-    // Standard processing for regular loads/stores, vectors, and atomics
-    auto lines = split_access_to_cache_lines(
-        {event.address, event.size, event.is_write}, line_size);
-
-    // Track cross-line accesses for vectors
-    if (event.is_vector && lines.size() > 1) {
-        vector_stats.cross_line_accesses++;
-    }
-
-    for (const auto &line_access : lines) {
-        process_line_access(event, line_access.line_address,
-                            line_access.access_address, event.is_write);
-    }
+    accesses.process(event, line_size, [&](const CacheLineAccess &line) {
+        process_line_access(event, line.line_address, line.access_address, line.is_write);
+    });
 }
 
 std::vector<MultiCoreSourceStats> MultiCoreTraceProcessor::get_hot_lines(size_t limit) const {
+    // Keep only the best rows. Each row owns a thread set, so copying the
+    // entire map to display a handful of winners is particularly expensive.
+    const auto better = [](const auto *a, const auto *b) {
+        if (a->misses != b->misses) return a->misses > b->misses;
+        return std::tie(a->file, a->line) < std::tie(b->file, b->line);
+    };
+    std::vector<const SourceRow *> best;
+    best.reserve(std::min(limit, source_stats.size()));
+    for (const auto &[key, row] : source_stats) {
+        if (best.size() == limit) {
+            if (!limit || !better(&row, best.front())) continue;
+            std::pop_heap(best.begin(), best.end(), better);
+            best.pop_back();
+        }
+        best.push_back(&row);
+        std::push_heap(best.begin(), best.end(), better);
+    }
+    std::sort_heap(best.begin(), best.end(), better);
     std::vector<MultiCoreSourceStats> sorted;
-    sorted.reserve(source_stats.size());
-
-    for (const auto &[key, stats] : source_stats) {
-        sorted.push_back(stats);
+    sorted.reserve(best.size());
+    for (auto *row : best) {
+        sorted.push_back({row->file, row->line, row->hits, row->misses, {row->first_thread}});
+        if (row->other_threads)
+            sorted.back().threads.insert(row->other_threads->begin(), row->other_threads->end());
     }
-
-    std::sort(sorted.begin(), sorted.end(),
-              [](const auto &a, const auto &b) { return a.misses > b.misses; });
-
-    if (sorted.size() > limit) {
-        sorted.resize(limit);
-    }
-
     return sorted;
+}
+
+std::vector<CodeHotspot>
+MultiCoreTraceProcessor::get_code_hotspots(size_t limit) const {
+    return code_hotspots.hottest(limit);
 }
 
 std::vector<FalseSharingReport> MultiCoreTraceProcessor::get_false_sharing_reports() const {

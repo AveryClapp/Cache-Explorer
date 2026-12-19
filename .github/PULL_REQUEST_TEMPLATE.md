@@ -40,16 +40,16 @@ Paste the commands you ran and summarize the result.
 
 Recommended checks by area:
 
-- Docs/metadata: `git diff --check`
+- Docs/metadata: `git diff --check` and `python3 scripts/check-repository.py`
 - Frontend: `npm run build`, `npm run bundle:check`, `npm run smoke:ui`
 - Visual UI changes: `npm run visual:check`
 - Server: `npm test` in `backend/server`
 - Calibration: `./backend/scripts/cache-explore calibration`
-- Native simulator: relevant `*Test` binaries under `backend/cache-simulator/build`
+- Native code: `./scripts/build.sh` then `ctest --test-dir build --output-on-failure --no-tests=error`
 
 ## Screenshots or Recordings
 
-Add screenshots for UI changes, especially first-run, results, Hardware
+Use synthetic data and redact local paths. Add screenshots for UI changes, especially first-run, results, Hardware
 Explorer, workload catalog, and modal states.
 
 ## Documentation

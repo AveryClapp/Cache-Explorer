@@ -1,13 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- L3 (outer) - bracket shape, yellow -->
-  <path d="M 26,4 L 6,4 L 6,28 L 26,28"
-        stroke="#dcdcaa" stroke-width="3" fill="none" stroke-linecap="square" stroke-linejoin="miter"/>
-
-  <!-- L2 (middle) - bracket shape, green -->
-  <path d="M 26,9 L 11,9 L 11,23 L 26,23"
-        stroke="#b5cea8" stroke-width="3" fill="none" stroke-linecap="square" stroke-linejoin="miter"/>
-
-  <!-- L1 (inner) - bracket shape, teal -->
-  <path d="M 26,14 L 16,14 L 16,18 L 26,18"
-        stroke="#4ec9b0" stroke-width="3" fill="none" stroke-linecap="square" stroke-linejoin="miter"/>
+  <path fill="#a991fc" d="M1 21l15 8 15-8v4l-15 7-15-7z"/>
+  <path fill="#6aabfa" d="M1 14l15 8 15-8v4l-15 8-15-8z"/>
+  <path fill="#4bcaae" d="M1 8l15-8 15 8v3l-15 8-15-8z"/>
+  <path fill="#a3f8e3" d="M1 8l15-8 15 8-15 8z"/>
+  <path fill="#174842" d="M9 8l7-3.7L23 8l-7 3.7z"/>
 </svg>

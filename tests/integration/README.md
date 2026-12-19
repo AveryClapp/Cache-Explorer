@@ -37,7 +37,7 @@ Tests directional workload relationships that should stay true:
 
 ### 4. Workload Snapshots (`test-workload-snapshots.sh`)
 Runs `cache-explore workloads --verify --json` against benchmark snapshots from `../../benchmarks/workloads/` and validates their expected relationships:
-- Tiled Conv2D improves modeled Intel 14th Gen L2 locality versus direct Conv2D
+- Row-major image blur improves modeled Intel L1 data locality over column-major traversal
 - Row-major matrix traversal improves locality versus column-major traversal
 - Sequential array scanning has lower modeled average latency than pointer chasing
 - Intel stream prefetching reduces modeled cycles and L2 misses for a sequential scan
@@ -98,7 +98,7 @@ Tests run automatically on:
   - Small enough to run quickly
   - Complex enough to exercise cache behavior
   - Deterministic results
-- `../../benchmarks/workloads/conv2d-intel14.json` - Conv2D direct/tiled benchmark relationship
+- `../../benchmarks/workloads/image-blur-stencil-intel.json` - Image blur row/column benchmark relationship
 - `../../benchmarks/workloads/prefetch-stream-intel.json` - Prefetch policy benchmark relationship
 
 ## Adding New Tests

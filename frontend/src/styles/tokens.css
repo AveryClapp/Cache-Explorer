@@ -1,0 +1,125 @@
+/* ══════════════════════════════════════════════════════════════════════════
+   DESIGN TOKENS
+
+   The only place colors, type, spacing and motion values are defined.
+   Every other stylesheet refers to these; `npm run tokens:check` enforces it.
+   Dark is the default; [data-theme="light"] swaps the color tokens only.
+   ══════════════════════════════════════════════════════════════════════════ */
+:root {
+  color-scheme: dark;
+
+  /* ─── Surfaces, back to front ─── */
+  --void: #10151d;
+  --panel: #161d27;
+  --surface: #1e2835;
+  --elevated: #253243;
+
+  /* ─── Borders ─── */
+  --border: #2c3949;
+  --border-strong: #45566b;
+
+  /* ─── Accent (actions, selection, focus) ─── */
+  --accent: #6ce1c7;
+  --accent-dim: #54cbb1;
+  --accent-glow: rgba(108, 225, 199, 0.18);
+  --accent-subtle: rgba(108, 225, 199, 0.12);
+  --accent-foreground: #0b2926;
+
+  /* ─── Text, most to least prominent ─── */
+  --text-bright: #f0f5fc;
+  --text-primary: #d3dce9;
+  --text-secondary: #a7b6c9;
+  --text-muted: #8d9eb5;
+
+  /* ─── Signals ─── */
+  --signal-excellent: #91c9a5;
+  --signal-good: #b4c99a;
+  --signal-warning: #f4c078;
+  --signal-critical: #ff897b;
+  --signal-info: #83baff;
+  --silicon: #b6a1ff;
+
+  /* ─── Cache heat (cold → warm) ─── */
+  --heat-cold: #243146;
+  --heat-warm: #6a5738;
+
+  /* ─── Elevation ─── */
+  --backdrop: rgba(0, 0, 0, 0.6);
+  --shadow-panel: 0 14px 36px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 8px 32px rgba(0, 0, 0, 0.4);
+  --shadow-dialog: 0 20px 60px rgba(0, 0, 0, 0.5);
+  --shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.15);
+
+  /* ─── Typography ─── */
+  --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-code: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --text-2xs: 0.6875rem;  /* 11px */
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-base: 0.875rem;  /* 14px */
+  --text-md: 0.9375rem;   /* 15px */
+  --text-lg: 1rem;        /* 16px */
+  --text-xl: 1.25rem;     /* 20px */
+  --text-2xl: 1.5rem;     /* 24px */
+  --text-3xl: 2rem;       /* 32px */
+
+  /* ─── Spacing ─── */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* ─── Radii ─── */
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* ─── Motion ─── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 150ms;
+  --duration-normal: 250ms;
+
+  /* ─── Layout ─── */
+  --header-height: 60px;
+  --toolbar-height: 46px;
+  --sidebar-width: 300px;
+  --results-width: clamp(400px, 41vw, 680px);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --void: #f5f8fb;
+  --panel: #ffffff;
+  --surface: #edf2f7;
+  --elevated: #e2ebf3;
+
+  --border: #d5dfea;
+  --border-strong: #a4b7c9;
+
+  --accent: #087562;
+  --accent-dim: #005d51;
+  --accent-glow: rgba(8, 117, 98, 0.12);
+  --accent-subtle: rgba(8, 117, 98, 0.08);
+  --accent-foreground: #ffffff;
+
+  --text-bright: #172636;
+  --text-primary: #334358;
+  --text-secondary: #516175;
+  --text-muted: #5b6b7e;
+
+  --signal-excellent: #447756;
+  --signal-good: #5a7440;
+  --signal-warning: #886822;
+  --signal-critical: #b64a3e;
+  --signal-info: #275db2;
+  --silicon: #7153bf;
+}
+
+@media (max-width: 768px) {
+  :root { --toolbar-height: 38px; }
+}

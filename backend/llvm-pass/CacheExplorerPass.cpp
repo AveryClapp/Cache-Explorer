@@ -1,4 +1,6 @@
 #include "CacheExplorerPass.hpp"
+#include "llvm/ADT/StringMap.h"
+#include <optional>
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/PassManager.h"
@@ -294,215 +296,57 @@ bool shouldInstrumentFunction(const Function &F) {
   return true;
 }
 
-struct InstrumentationData {
-  Value *Addr;
-  Value *SizeVal;
-  Value *File;
-  Value *Line;
+// Runtime declarations and source strings belong to the LLVM module. Reuse
+// them across functions without retaining pointers beyond the pass invocation.
+class Instrumentation {
+  Module &M;
+  LLVMContext &Ctx;
+  StringMap<GlobalVariable *> Files;
+
+  Type *Ptr = PointerType::getUnqual(Ctx);
+  Type *I32 = Type::getInt32Ty(Ctx);
+  Type *I64 = Type::getInt64Ty(Ctx);
+
+  FunctionCallee hook(StringRef Name, ArrayRef<Type *> Args) {
+    return M.getOrInsertFunction(Name, FunctionType::get(Type::getVoidTy(Ctx), Args, false));
+  }
+  FunctionCallee accessHook(StringRef Name) { return hook(Name, {Ptr, I32, Ptr, I32}); }
+
+  FunctionCallee Load = accessHook("__tag_mem_load");
+  FunctionCallee Store = accessHook("__tag_mem_store");
+  FunctionCallee Prefetch = hook("__tag_prefetch", {Ptr, I32, Type::getInt8Ty(Ctx), Ptr, I32});
+  FunctionCallee VectorLoad = accessHook("__tag_vector_load");
+  FunctionCallee VectorStore = accessHook("__tag_vector_store");
+  FunctionCallee AtomicLoad = accessHook("__tag_atomic_load");
+  FunctionCallee AtomicRMW = accessHook("__tag_atomic_rmw");
+  FunctionCallee AtomicStore = accessHook("__tag_atomic_store");
+  FunctionCallee AtomicCmpxchg = accessHook("__tag_atomic_cmpxchg");
+  FunctionCallee Memcpy = hook("__tag_memcpy", {Ptr, Ptr, I32, Ptr, I32});
+  FunctionCallee Memset = accessHook("__tag_memset");
+  FunctionCallee Memmove = hook("__tag_memmove", {Ptr, Ptr, I32, Ptr, I32});
+  FunctionCallee BBEntry = hook("__tag_bb_entry", {I64, I32, Ptr, I32});
+  FunctionCallee Branch = hook("__tag_branch", {I64, I32, Ptr, I32});
+
+  Value *source(IRBuilder<> &Builder, const DebugLoc &Loc) {
+    auto &File = Files[Loc->getFilename()];
+    if (!File) File = Builder.CreateGlobalString(Loc->getFilename());
+    return File;
+  }
+
+  void access(Instruction &I, Value *Ptr, Type *Ty, FunctionCallee Hook) {
+    IRBuilder<> Builder(&I);
+    const auto &Loc = I.getDebugLoc();
+    auto Size = M.getDataLayout().getTypeStoreSize(Ty);
+    Builder.CreateCall(Hook, {Ptr, Builder.getInt32(Size), source(Builder, Loc),
+                              Builder.getInt32(Loc->getLine())});
+  }
+
+public:
+  explicit Instrumentation(Module &M) : M(M), Ctx(M.getContext()) {}
+  void run(Function &F);
 };
 
-InstrumentationData prepareInstrumentation(Module *M, LLVMContext &Ctx,
-                                           Instruction &I, Value *Addr,
-                                           Type *AccessType) {
-  IRBuilder<> Builder(&I);
-
-  uint64_t Size = M->getDataLayout().getTypeStoreSize(AccessType);
-  Value *SizeVal = ConstantInt::get(Type::getInt32Ty(Ctx), Size);
-
-  const DebugLoc &DbgLoc = I.getDebugLoc();
-  Value *File;
-  Value *Line;
-
-  if (DbgLoc) {
-    File = Builder.CreateGlobalString(DbgLoc->getFilename());
-    Line = ConstantInt::get(Type::getInt32Ty(Ctx), DbgLoc->getLine());
-  } else {
-    File = Builder.CreateGlobalString("<unknown>");
-    Line = ConstantInt::get(Type::getInt32Ty(Ctx), 0);
-  }
-
-  return {Addr, SizeVal, File, Line};
-}
-
-} // anonymous namespace
-
-PreservedAnalyses CacheExplorerPass::run(Function &F,
-                                         FunctionAnalysisManager &AM) {
-  initConfig();
-  if (DebugFiltering)
-    errs() << "[CacheExplorer] run() called for function: " << F.getName() << "\n";
-
-  // Skip functions from system headers (STL, libc, etc.)
-  if (!shouldInstrumentFunction(F))
-    return PreservedAnalyses::all();
-
-  Module *M = F.getParent();
-  LLVMContext &Ctx = M->getContext();
-
-  Function *TagLoad = M->getFunction("__tag_mem_load");
-  if (!TagLoad) {
-    FunctionType *LoadFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagLoad = Function::Create(LoadFnTy, Function::ExternalLinkage,
-                               "__tag_mem_load", M);
-  }
-
-  Function *TagStore = M->getFunction("__tag_mem_store");
-  if (!TagStore) {
-    FunctionType *StoreFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagStore = Function::Create(StoreFnTy, Function::ExternalLinkage,
-                                "__tag_mem_store", M);
-  }
-
-  // Software prefetch instrumentation
-  Function *TagPrefetch = M->getFunction("__tag_prefetch");
-  if (!TagPrefetch) {
-    FunctionType *PrefetchFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           Type::getInt8Ty(Ctx), PointerType::getUnqual(Ctx),
-                           Type::getInt32Ty(Ctx)},
-                          false);
-    TagPrefetch = Function::Create(PrefetchFnTy, Function::ExternalLinkage,
-                                   "__tag_prefetch", M);
-  }
-
-  // Vector/SIMD instrumentation
-  Function *TagVectorLoad = M->getFunction("__tag_vector_load");
-  if (!TagVectorLoad) {
-    FunctionType *VecLoadFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagVectorLoad = Function::Create(VecLoadFnTy, Function::ExternalLinkage,
-                                     "__tag_vector_load", M);
-  }
-
-  Function *TagVectorStore = M->getFunction("__tag_vector_store");
-  if (!TagVectorStore) {
-    FunctionType *VecStoreFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagVectorStore = Function::Create(VecStoreFnTy, Function::ExternalLinkage,
-                                      "__tag_vector_store", M);
-  }
-
-  // Atomic operation instrumentation
-  Function *TagAtomicLoad = M->getFunction("__tag_atomic_load");
-  if (!TagAtomicLoad) {
-    FunctionType *AtomicLoadFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagAtomicLoad = Function::Create(AtomicLoadFnTy, Function::ExternalLinkage,
-                                     "__tag_atomic_load", M);
-  }
-
-  Function *TagAtomicRMW = M->getFunction("__tag_atomic_rmw");
-  if (!TagAtomicRMW) {
-    FunctionType *AtomicRMWFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagAtomicRMW = Function::Create(AtomicRMWFnTy, Function::ExternalLinkage,
-                                    "__tag_atomic_rmw", M);
-  }
-
-  Function *TagAtomicStore = M->getFunction("__tag_atomic_store");
-  if (!TagAtomicStore) {
-    FunctionType *AtomicStoreFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagAtomicStore = Function::Create(AtomicStoreFnTy, Function::ExternalLinkage,
-                                      "__tag_atomic_store", M);
-  }
-
-  Function *TagAtomicCmpxchg = M->getFunction("__tag_atomic_cmpxchg");
-  if (!TagAtomicCmpxchg) {
-    FunctionType *AtomicCmpxchgFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagAtomicCmpxchg = Function::Create(AtomicCmpxchgFnTy, Function::ExternalLinkage,
-                                        "__tag_atomic_cmpxchg", M);
-  }
-
-  // Memory intrinsic instrumentation
-  Function *TagMemcpy = M->getFunction("__tag_memcpy");
-  if (!TagMemcpy) {
-    FunctionType *MemcpyFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), PointerType::getUnqual(Ctx),
-                           Type::getInt32Ty(Ctx), PointerType::getUnqual(Ctx),
-                           Type::getInt32Ty(Ctx)},
-                          false);
-    TagMemcpy = Function::Create(MemcpyFnTy, Function::ExternalLinkage,
-                                 "__tag_memcpy", M);
-  }
-
-  Function *TagMemset = M->getFunction("__tag_memset");
-  if (!TagMemset) {
-    FunctionType *MemsetFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagMemset = Function::Create(MemsetFnTy, Function::ExternalLinkage,
-                                 "__tag_memset", M);
-  }
-
-  Function *TagMemmove = M->getFunction("__tag_memmove");
-  if (!TagMemmove) {
-    FunctionType *MemmoveFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {PointerType::getUnqual(Ctx), PointerType::getUnqual(Ctx),
-                           Type::getInt32Ty(Ctx), PointerType::getUnqual(Ctx),
-                           Type::getInt32Ty(Ctx)},
-                          false);
-    TagMemmove = Function::Create(MemmoveFnTy, Function::ExternalLinkage,
-                                  "__tag_memmove", M);
-  }
-
-  // I-cache tracking: uses a unique ID instead of BlockAddress (ARM64 compatible)
-  Function *TagBBEntry = M->getFunction("__tag_bb_entry");
-  if (!TagBBEntry) {
-    // Changed first param to i64 for unique BB ID instead of pointer
-    FunctionType *BBFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {Type::getInt64Ty(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagBBEntry = Function::Create(BBFnTy, Function::ExternalLinkage,
-                                  "__tag_bb_entry", M);
-  }
-
-  // Branch-direction tracking: __tag_branch(i64 branch_id, i32 taken, ptr file, i32 line)
-  Function *TagBranch = M->getFunction("__tag_branch");
-  if (!TagBranch) {
-    FunctionType *BranchFnTy =
-        FunctionType::get(Type::getVoidTy(Ctx),
-                          {Type::getInt64Ty(Ctx), Type::getInt32Ty(Ctx),
-                           PointerType::getUnqual(Ctx), Type::getInt32Ty(Ctx)},
-                          false);
-    TagBranch = Function::Create(BranchFnTy, Function::ExternalLinkage,
-                                 "__tag_branch", M);
-  }
-
+void Instrumentation::run(Function &F) {
   for (auto &BB : F) {
     // Count instructions in this basic block for I-cache simulation
     uint32_t instrCount = 0;
@@ -533,10 +377,10 @@ PreservedAnalyses CacheExplorerPass::run(Function &F,
       // Use a unique counter instead of BlockAddress (fixes ARM64 issues)
       Value *BBID = ConstantInt::get(Type::getInt64Ty(Ctx), GlobalBBCounter++);
       Value *InstrCount = ConstantInt::get(Type::getInt32Ty(Ctx), instrCount);
-      Value *File = Builder.CreateGlobalString((*firstDbgLoc)->getFilename());
+      Value *File = source(Builder, *firstDbgLoc);
       Value *Line = ConstantInt::get(Type::getInt32Ty(Ctx), (*firstDbgLoc)->getLine());
 
-      Builder.CreateCall(TagBBEntry, {BBID, InstrCount, File, Line});
+      Builder.CreateCall(BBEntry, {BBID, InstrCount, File, Line});
     }
 
     // Data cache tracking: instrument loads, stores, atomics, vectors, intrinsics
@@ -553,187 +397,74 @@ PreservedAnalyses CacheExplorerPass::run(Function &F,
           continue;
       }
 
-      // Check for AtomicRMW instruction
-      if (auto *RMWI = dyn_cast<AtomicRMWInst>(&I)) {
-        auto data = prepareInstrumentation(M, Ctx, I, RMWI->getPointerOperand(),
-                                           RMWI->getValOperand()->getType());
+      if (auto *Op = dyn_cast<AtomicRMWInst>(&I)) {
+        access(I, Op->getPointerOperand(), Op->getValOperand()->getType(), AtomicRMW);
+      } else if (auto *Op = dyn_cast<AtomicCmpXchgInst>(&I)) {
+        access(I, Op->getPointerOperand(), Op->getCompareOperand()->getType(), AtomicCmpxchg);
+      } else if (auto *Op = dyn_cast<LoadInst>(&I)) {
+        Type *Ty = Op->getType();
+        access(I, Op->getPointerOperand(), Ty,
+               Op->isAtomic() ? AtomicLoad : Ty->isVectorTy() ? VectorLoad : Load);
+      } else if (auto *Op = dyn_cast<StoreInst>(&I)) {
+        Type *Ty = Op->getValueOperand()->getType();
+        access(I, Op->getPointerOperand(), Ty,
+               Op->isAtomic() ? AtomicStore : Ty->isVectorTy() ? VectorStore : Store);
+      } else if (auto *Call = dyn_cast<CallInst>(&I)) {
+        auto *Callee = Call->getCalledFunction();
+        if (!Callee) continue;
+        StringRef Name = Callee->getName();
+        bool Copy = Name.starts_with("llvm.memcpy");
+        bool Move = Name.starts_with("llvm.memmove");
+        bool Set = Name.starts_with("llvm.memset");
+        if (!Copy && !Move && !Set && !Name.starts_with("llvm.prefetch")) continue;
+
         IRBuilder<> Builder(&I);
-        Builder.CreateCall(TagAtomicRMW,
-                           {data.Addr, data.SizeVal, data.File, data.Line});
-        continue;
-      }
-
-      // Check for AtomicCmpXchg instruction
-      if (auto *CASI = dyn_cast<AtomicCmpXchgInst>(&I)) {
-        auto data = prepareInstrumentation(M, Ctx, I, CASI->getPointerOperand(),
-                                           CASI->getCompareOperand()->getType());
+        auto *File = source(Builder, I.getDebugLoc());
+        auto *Line = Builder.getInt32(I.getDebugLoc()->getLine());
+        auto *Dest = Call->getArgOperand(0);
+        if (Copy || Move || Set) {
+          auto *Size = Builder.CreateZExtOrTrunc(Call->getArgOperand(2), I32);
+          if (Set) Builder.CreateCall(Memset, {Dest, Size, File, Line});
+          else Builder.CreateCall(Copy ? Memcpy : Memmove,
+                                  {Dest, Call->getArgOperand(1), Size, File, Line});
+        } else {
+          auto *Hint = Builder.CreateZExtOrTrunc(Call->getArgOperand(3), Builder.getInt8Ty());
+          Builder.CreateCall(Prefetch, {Dest, Builder.getInt32(64), Hint, File, Line});
+        }
+      } else if (auto *BI = dyn_cast<BranchInst>(&I); BI && BI->isConditional()) {
         IRBuilder<> Builder(&I);
-        Builder.CreateCall(TagAtomicCmpxchg,
-                           {data.Addr, data.SizeVal, data.File, data.Line});
-        continue;
-      }
-
-      // Check for calls to intrinsics (prefetch, memcpy, memset, memmove)
-      if (auto *CI = dyn_cast<CallInst>(&I)) {
-        if (Function *Callee = CI->getCalledFunction()) {
-          StringRef Name = Callee->getName();
-
-          // llvm.prefetch intrinsic
-          if (Name.starts_with("llvm.prefetch")) {
-            Value *Addr = CI->getArgOperand(0);
-            // Prefetch hint is in arg 3 (0=T0, 1=T1, 2=T2, 3=NTA)
-            Value *Hint = CI->getNumOperands() >= 4 ? CI->getArgOperand(3)
-                          : ConstantInt::get(Type::getInt8Ty(Ctx), 0);
-            IRBuilder<> Builder(&I);
-            Value *SizeVal = ConstantInt::get(Type::getInt32Ty(Ctx), 64);  // Cache line
-            Value *File = Builder.CreateGlobalString(I.getDebugLoc()->getFilename());
-            Value *Line = ConstantInt::get(Type::getInt32Ty(Ctx), I.getDebugLoc()->getLine());
-            // Truncate hint to i8 if needed
-            if (Hint->getType() != Type::getInt8Ty(Ctx))
-              Hint = Builder.CreateTrunc(Hint, Type::getInt8Ty(Ctx));
-            Builder.CreateCall(TagPrefetch, {Addr, SizeVal, Hint, File, Line});
-            continue;
-          }
-
-          // llvm.memcpy intrinsic
-          if (Name.starts_with("llvm.memcpy")) {
-            Value *Dest = CI->getArgOperand(0);
-            Value *Src = CI->getArgOperand(1);
-            Value *Len = CI->getArgOperand(2);
-            IRBuilder<> Builder(&I);
-            Value *SizeVal = Builder.CreateTrunc(Len, Type::getInt32Ty(Ctx));
-            Value *File = Builder.CreateGlobalString(I.getDebugLoc()->getFilename());
-            Value *Line = ConstantInt::get(Type::getInt32Ty(Ctx), I.getDebugLoc()->getLine());
-            Builder.CreateCall(TagMemcpy, {Dest, Src, SizeVal, File, Line});
-            continue;
-          }
-
-          // llvm.memset intrinsic
-          if (Name.starts_with("llvm.memset")) {
-            Value *Dest = CI->getArgOperand(0);
-            Value *Len = CI->getArgOperand(2);
-            IRBuilder<> Builder(&I);
-            Value *SizeVal = Builder.CreateTrunc(Len, Type::getInt32Ty(Ctx));
-            Value *File = Builder.CreateGlobalString(I.getDebugLoc()->getFilename());
-            Value *Line = ConstantInt::get(Type::getInt32Ty(Ctx), I.getDebugLoc()->getLine());
-            Builder.CreateCall(TagMemset, {Dest, SizeVal, File, Line});
-            continue;
-          }
-
-          // llvm.memmove intrinsic
-          if (Name.starts_with("llvm.memmove")) {
-            Value *Dest = CI->getArgOperand(0);
-            Value *Src = CI->getArgOperand(1);
-            Value *Len = CI->getArgOperand(2);
-            IRBuilder<> Builder(&I);
-            Value *SizeVal = Builder.CreateTrunc(Len, Type::getInt32Ty(Ctx));
-            Value *File = Builder.CreateGlobalString(I.getDebugLoc()->getFilename());
-            Value *Line = ConstantInt::get(Type::getInt32Ty(Ctx), I.getDebugLoc()->getLine());
-            Builder.CreateCall(TagMemmove, {Dest, Src, SizeVal, File, Line});
-            continue;
-          }
-        }
-      }
-
-      // Conditional branch: record the runtime direction (taken/not-taken)
-      if (auto *BI = dyn_cast<BranchInst>(&I)) {
-        if (BI->isConditional()) {
-          IRBuilder<> Builder(&I);
-          Value *Taken =
-              Builder.CreateZExt(BI->getCondition(), Type::getInt32Ty(Ctx));
-          Value *BrID =
-              ConstantInt::get(Type::getInt64Ty(Ctx), GlobalBranchCounter++);
-          Value *File = Builder.CreateGlobalString(I.getDebugLoc()->getFilename());
-          Value *Line =
-              ConstantInt::get(Type::getInt32Ty(Ctx), I.getDebugLoc()->getLine());
-          Builder.CreateCall(TagBranch, {BrID, Taken, File, Line});
-        }
-        continue;
-      }
-
-      // Load instruction
-      if (auto *LI = dyn_cast<LoadInst>(&I)) {
-        auto data = prepareInstrumentation(M, Ctx, I, LI->getPointerOperand(),
-                                           LI->getType());
-        IRBuilder<> Builder(&I);
-
-        // Check if it's an atomic load
-        if (LI->isAtomic()) {
-          Builder.CreateCall(TagAtomicLoad,
-                             {data.Addr, data.SizeVal, data.File, data.Line});
-        }
-        // Check if it's a vector load
-        else if (LI->getType()->isVectorTy()) {
-          Builder.CreateCall(TagVectorLoad,
-                             {data.Addr, data.SizeVal, data.File, data.Line});
-        }
-        // Regular load
-        else {
-          Builder.CreateCall(TagLoad,
-                             {data.Addr, data.SizeVal, data.File, data.Line});
-        }
-        continue;
-      }
-
-      // Store instruction
-      if (auto *SI = dyn_cast<StoreInst>(&I)) {
-        auto data = prepareInstrumentation(M, Ctx, I, SI->getPointerOperand(),
-                                           SI->getValueOperand()->getType());
-        IRBuilder<> Builder(&I);
-
-        // Check if it's an atomic store
-        if (SI->isAtomic()) {
-          Builder.CreateCall(TagAtomicStore,
-                             {data.Addr, data.SizeVal, data.File, data.Line});
-        }
-        // Check if it's a vector store
-        else if (SI->getValueOperand()->getType()->isVectorTy()) {
-          Builder.CreateCall(TagVectorStore,
-                             {data.Addr, data.SizeVal, data.File, data.Line});
-        }
-        // Regular store
-        else {
-          Builder.CreateCall(TagStore,
-                             {data.Addr, data.SizeVal, data.File, data.Line});
-        }
-        continue;
+        auto *Taken = Builder.CreateZExt(BI->getCondition(), I32);
+        Builder.CreateCall(Branch, {Builder.getInt64(GlobalBranchCounter++), Taken,
+                                    source(Builder, I.getDebugLoc()),
+                                    Builder.getInt32(I.getDebugLoc()->getLine())});
       }
     }
   }
+}
 
+} // anonymous namespace
+
+PreservedAnalyses CacheExplorerPass::run(Function &F, FunctionAnalysisManager &) {
+  initConfig();
+  if (!shouldInstrumentFunction(F)) return PreservedAnalyses::all();
+  Instrumentation(*F.getParent()).run(F);
   return PreservedAnalyses::none();
 }
 
-// Module-level pass that iterates over all functions
-PreservedAnalyses CacheExplorerModulePass::run(Module &M,
-                                               ModuleAnalysisManager &AM) {
+PreservedAnalyses CacheExplorerModulePass::run(Module &M, ModuleAnalysisManager &) {
   initConfig();
-
   if (DebugFiltering)
     errs() << "[CacheExplorer] ModulePass running on " << M.getName() << "\n";
 
-  bool Changed = false;
-  FunctionAnalysisManager DummyFAM;
-
+  std::optional<Instrumentation> Hooks;
   for (Function &F : M) {
-    if (F.isDeclaration())
-      continue;
-
-    // Early filter at module level - skip STL functions before calling run()
-    if (!shouldInstrumentFunction(F))
-      continue;
-
+    if (F.isDeclaration() || !shouldInstrumentFunction(F)) continue;
     if (DebugFiltering)
       errs() << "[CacheExplorer] Processing function: " << F.getName() << "\n";
-
-    // Run the function pass logic directly
-    CacheExplorerPass FP;
-    PreservedAnalyses PA = FP.run(F, DummyFAM);
-    if (!PA.areAllPreserved())
-      Changed = true;
+    if (!Hooks) Hooks.emplace(M);
+    Hooks->run(F);
   }
-
-  return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  return Hooks ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
 
 extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo
