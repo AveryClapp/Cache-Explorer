@@ -130,6 +130,13 @@ load and frequency policy in `benchmarkControls`. Repeat at least five times,
 alternating variants. Store all measured durations as positive integer
 `wallTimeNs` samples per variant. Document any unavailable counters or multiplexing.
 
+Record one literal `workload.command` with the manifest source, optimization,
+one profile, and the exact `--variant` specs including defines. For separate
+`--config` invocations use the first as `workload.command` and set `command`
+on each measurement that uses different `-D` flags. Use plain space-separated
+arguments. Shell expressions, additional overrides and mixed profiles are
+excluded from measured coverage.
+
 Collect a complete replay with `--sample 1 --limit 2000000`. For each variant
 copy `traceCompleteness` into `trace` and include the result's `events` and
 `sampleRate` there. Record the manifest limit as `workload.eventLimit`. Discard

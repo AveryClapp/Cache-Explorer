@@ -72,7 +72,19 @@ class CalibrationGates(unittest.TestCase):
             merged = json.loads(subprocess.check_output([CHECK, "--json", path, alias]))
             self.assertEqual([row["packets"] for row in merged["coverage"]], [2])
             self.assertEqual([row["count"] for row in merged["errorsByProfile"]], [4])
+            single = "./backend/scripts/cache-explore examples/image_blur.c -O2 --config intel --limit 2000000"
+            packet["workload"]["command"] = single
+            packet["measurements"][0]["command"] = single + " -D RUN_COLUMN_MAJOR=1"
+            self.assertEqual(check(), 0)
+            del packet["measurements"][0]["command"]
+            self.assertNotEqual(check(), 0)
+            packet["workload"]["command"] = command
             for obj, key, wrong in (
+                (packet["workload"], "command", command + " --config amd"),
+                (packet["workload"], "command", command + " --hardware-lab overrides.json"),
+                (packet["workload"], "command", command.replace(":RUN_COLUMN_MAJOR=1", "")),
+                (packet["workload"], "command", command + " --variant row"),
+                (packet["workload"], "command", command + " -DRUN_COLUMN_MAJOR=1"),
                 (packet["workload"], "command", command.replace("2000000", "100000")),
                 (packet["workload"], "command", command + " --limit=1"),
                 (packet["workload"], "command", command + " --sample 2"),

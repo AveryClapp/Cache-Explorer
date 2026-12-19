@@ -157,6 +157,40 @@ function validatePacket(packet) {
   return errors
 }
 
+// Accept only reproducible argv, never execute commands in evidence packets.
+function matchesCommand(command, manifest, variants, ids, lookup) {
+  if (typeof command !== 'string') return false
+  const [tool, ...args] = command.trim().split(/\s+/)
+  if (!['cache-explore', 'backend/scripts/cache-explore', './backend/scripts/cache-explore'].includes(tool)) return false
+  const experiment = args[0] === 'experiment'
+  const configs = experiment ? ['--configs'] : ['--config', '--hardware']
+  const flags = new Map()
+  const declared = []
+  const defines = []
+  for (let i = experiment ? 1 : 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--json') continue
+    if (experiment && arg === '--variant') declared.push(args[++i])
+    else if (!experiment && arg.startsWith('-D')) defines.push(arg === '-D' ? args[++i] : arg.slice(2))
+    else {
+      const key = configs.includes(arg) ? 'config' : arg
+      if (flags.has(key)) return false
+      if (configs.includes(arg) || arg === '--limit' || arg === '--sample') flags.set(key, args[++i])
+      else if (arg === manifest.example || arg === manifest.optLevel) flags.set(key, true)
+      else return false
+    }
+  }
+  if (!flags.has(manifest.example) || !flags.has(manifest.optLevel) ||
+      flags.get('--limit') !== String(manifest.limit) || (flags.has('--sample') && flags.get('--sample') !== '1') ||
+      !flags.get('config') || lookup(flags.get('config'))?.id !== lookup(manifest.config)?.id) return false
+  const specs = [...ids].map(id => {
+    const defs = variants.get(id)?.defines ?? []
+    return id + (defs.length ? ':' + defs.join(',') : '')
+  })
+  if (experiment) return declared.length === specs.length && specs.every(spec => declared.includes(spec))
+  return ids.size === 1 && JSON.stringify(defines) === JSON.stringify(variants.get([...ids][0])?.defines ?? [])
+}
+
 // Schema examples exercise parsing only. A measured claim must also identify
 // the source, CPU and counter relationship being compared.
 async function verifyMeasurement(packet, errors) {
@@ -187,23 +221,17 @@ async function verifyMeasurement(packet, errors) {
       sha(await readFile(join(projectRoot(), manifest.example))) !== workload.sourceSha256) {
     errors.push('Workload source digest mismatch')
   }
-  // Inspect the recorded argv only. Never run commands from evidence packets.
-  const args = workload.command.trim().split(/\s+/).flatMap(arg =>
-    arg.startsWith('--') ? arg.split(/=(.*)/s, 2) : [arg])
-  const values = (...names) => args.flatMap((arg, i) => names.includes(arg) ? [args[i + 1]] : [])
-  const limits = values('--limit')
-  const samples = values('--sample')
-  const configs = values('--configs', '--hardware')
-  const opts = args.filter(arg => arg.startsWith('-O'))
-  const sources = args.filter(arg => /\.(c|cc|cpp|zig|rs)$/.test(arg))
-  if (limits.length !== 1 || limits[0] !== String(manifest.limit) ||
-      samples.length > 1 || (samples.length && samples[0] !== '1') ||
-      configs.length !== 1 || getHardwareProfile(configs[0])?.id !== profile?.id ||
-      opts.length !== 1 || opts[0] !== manifest.optLevel ||
-      sources.length !== 1 || sources[0] !== manifest.example) {
-    errors.push('Recorded command does not match workload settings')
-  }
   const variants = new Map(manifest.variants.map(v => [v.id, v]))
+  const commands = new Map()
+  for (const m of measurements) {
+    const command = m.command ?? workload.command
+    if (!commands.has(command)) commands.set(command, new Set())
+    commands.get(command).add(m.variant)
+  }
+  if (!commands.has(workload.command) || ![...commands].every(([command, ids]) =>
+    matchesCommand(command, manifest, variants, ids, getHardwareProfile))) {
+    errors.push('Recorded command does not match workload settings or variant definitions')
+  }
   const metrics = new Set()
   if (workload.eventLimit !== manifest.limit) errors.push('Workload trace limit does not match manifest')
   for (const { variant, relationship, wallTimeNs, hardwareCounters, simulator, maxAbsoluteError, trace } of measurements) {
