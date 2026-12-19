@@ -71,7 +71,7 @@ uint64_t estimated_memory_stall_cycles(const CodeHotspot& hotspot,
         const auto cycles = std::max(0, latency - config.latency.l1_hit - hideable);
         return static_cast<uint64_t>((cycles + config.assumed_mlp - 1) / config.assumed_mlp);
     };
-    return hotspot.l2_hits * exposed(config.latency.l2_hit) +
+    return (hotspot.l2_hits + hotspot.victim_hits) * exposed(config.latency.l2_hit) +
            hotspot.l3_hits * exposed(config.latency.l3_hit) +
            hotspot.memory_accesses * exposed(config.latency.memory);
 }
@@ -585,8 +585,9 @@ void JsonOutput::write_binary_attribution(
             << ",\"l1dMisses\":" << hotspot.l1d_misses
             << ",\"l1dMissRate\":" << std::fixed << std::setprecision(4)
             << hotspot.l1d_miss_rate()
-            << ",\"l2Hits\":" << hotspot.l2_hits
-            << ",\"l3Hits\":" << hotspot.l3_hits
+            << ",\"l2Hits\":" << hotspot.l2_hits;
+        if (hotspot.victim_hits) out << ",\"victimHits\":" << hotspot.victim_hits;
+        out << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses
             << ",\"estimatedMemoryStallCycles\":"
             << estimated_memory_stall_cycles(hotspot, config) << "}}";
@@ -715,7 +716,7 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
                                         const CacheHierarchyConfig& cfg,
                                         std::string_view prefetch_policy_name,
                                         int prefetch_degree,
-                                        int active_cores) {
+                                        int active_cores, bool shared_hierarchy) {
     const auto& pf = cfg.prefetch;
     const auto& latency = cfg.latency;
     const PipelineConfig pipeline_cfg{
@@ -746,6 +747,8 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
     out << "},\n";
     out << "    \"details\": {\n";
     out << "      \"cache\": {\n";
+    const auto effective = shared_hierarchy ? InclusionPolicy::NINE : cfg.inclusion_policy;
+    out << "        \"effectiveInclusion\": \"" << inclusion_policy_name(effective) << "\",\n";
     out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.inclusion_policy) << "\",\n";
     out << "        \"levels\": {\n";
     write_cache_level_detail(out, "l1d", cfg.l1_data, false);

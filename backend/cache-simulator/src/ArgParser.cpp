@@ -53,6 +53,7 @@ void ArgParser::print_usage(const char* prog) {
               << "  --check-config    Validate settings without reading or running a trace\n"
               << "  --cores <n>       Number of cores to simulate (default: auto)\n"
               << "  --prefetch <p>    Prefetch policy: none|next|stream|stride|adaptive|intel\n"
+              << "  --victim-lines <n>     Custom NINE L1D victim buffer, 1-16 lines (single-core JSON only)\n"
               << "  --prefetch-degree <n>  Number of lines to prefetch (default: 2)\n"
               << "  --verbose         Print each cache event\n"
               << "  --json            Output JSON format\n"
@@ -274,6 +275,8 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
         } else if (arg == "--prefetch" && i + 1 < argc) {
             opts.prefetch_policy = parse_prefetch_policy(argv[++i]);
             opts.prefetch_policy_set = true;
+        } else if (arg == "--victim-lines" && i + 1 < argc) {
+            opts.victim_lines = parse_int_value(argv[++i], "--victim-lines", 1, 16);
         } else if (arg == "--prefetch-degree" && i + 1 < argc) {
             opts.prefetch_degree = parse_int_value(argv[++i], "--prefetch-degree", 0, 64);
             opts.prefetch_degree_set = true;
@@ -304,6 +307,12 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
 
     // Apply preset prefetch settings if not overridden
     apply_preset_prefetch(opts);
+    if (opts.victim_lines) {
+        if (opts.config_name != "custom" || !opts.json_output || opts.stream_mode ||
+            opts.prefetch_policy != PrefetchPolicy::NONE || opts.cache_segments || !opts.lab.empty() || opts.num_cores > 1)
+            throw std::invalid_argument("Victim cache requires single-core --config custom --json --prefetch none without segments or lab overrides");
+        opts.cache_config.victim_lines = opts.victim_lines;
+    }
 
     return opts;
 }

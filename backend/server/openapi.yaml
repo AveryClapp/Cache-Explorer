@@ -793,8 +793,12 @@ components:
         cache:
           type: object
           properties:
+            effectiveInclusion:
+              type: string
+              description: Placement model actually used for this run
             inclusion:
               type: string
+              description: Configured profile policy
               example: non-inclusive-non-exclusive
             levels:
               type: object

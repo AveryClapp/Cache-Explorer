@@ -116,7 +116,7 @@ export function ProfileDetails({ profile, cacheConfig }: HardwareProfilePanelPro
         ['L1I', formatCache(details.cache.levels.l1i)],
         ['L2', formatCache(details.cache.levels.l2)],
         ['L3', details.cache.levels.l3.sizeKB > 0 ? formatCache(details.cache.levels.l3) : 'none'],
-        ['Policy', formatToken(details.cache.inclusion)],
+        ['Policy', formatToken(details.cache.effectiveInclusion ?? details.cache.inclusion)],
       ]
     : cacheConfig
       ? [

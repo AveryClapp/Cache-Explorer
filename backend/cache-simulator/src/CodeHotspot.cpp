@@ -12,7 +12,7 @@ size_t CodeHotspotTracker::LocationHash::operator()(
 }
 
 void CodeHotspotTracker::record(const TraceEvent &event, bool is_write,
-                                bool l1_hit, bool l2_hit, bool l3_hit) {
+                                bool l1_hit, bool l2_hit, bool l3_hit, bool victim_hit) {
   if (!event.code_location || event.is_icache || event.is_prefetch ||
       event.is_branch) {
     return;
@@ -32,7 +32,9 @@ void CodeHotspotTracker::record(const TraceEvent &event, bool is_write,
     ++hotspot.l1d_hits;
   } else {
     ++hotspot.l1d_misses;
-    if (l2_hit)
+    if (victim_hit)
+      ++hotspot.victim_hits;
+    else if (l2_hit)
       ++hotspot.l2_hits;
     else if (l3_hit)
       ++hotspot.l3_hits;

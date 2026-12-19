@@ -87,10 +87,12 @@ public:
   [[nodiscard]] bool is_tracking_3c_misses() const { return track_3c_misses_; }
 
   AccessInfo access(uint64_t address, bool is_write);
+  // Exclusive lower levels promote on hit and never allocate on demand misses.
+  std::optional<bool> take(uint64_t address, bool demand, bool read_only = false);
   AccessInfo install(uint64_t address, bool is_dirty = false);
   AccessInfo install_with_state(uint64_t address, CoherenceState state);
   bool is_present(uint64_t address) const;
-  void invalidate(uint64_t address);
+  bool invalidate(uint64_t address, bool write_back = false);
   bool evict(uint64_t address);  // Returns whether a writeback was required.
   bool is_dirty(uint64_t address) const;
   bool get_line_for_writeback(uint64_t address, bool &was_dirty);

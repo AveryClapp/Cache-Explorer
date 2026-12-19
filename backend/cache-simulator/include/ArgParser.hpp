@@ -21,6 +21,7 @@ struct SimulatorOptions {
     CacheHierarchyConfig cache_config;
     int num_cores = 0;  // 0 = auto-detect from trace
     PrefetchPolicy prefetch_policy = PrefetchPolicy::NONE;
+    int victim_lines = 0;
     int prefetch_degree = 2;
     bool verbose = false;
     bool json_output = false;

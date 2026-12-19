@@ -1,46 +1,55 @@
 #include "../include/CacheSystem.hpp"
+#include <algorithm>
 
-void CacheSystem::handle_inclusive_eviction(uint64_t evicted_addr,
-                                             CacheLevel &from_level) {
-  // Inclusive: when L2/L3 evicts, must back-invalidate lower levels
-  if (has_l3() && &from_level == &(*l3_)) {
-    l2.invalidate(evicted_addr);
-    l1d.invalidate(evicted_addr);
-    l1i.invalidate(evicted_addr);
-  } else if (&from_level == &l2) {
-    l1d.invalidate(evicted_addr);
-    l1i.invalidate(evicted_addr);
+bool CacheSystem::handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level) {
+  prefetched_addresses.erase(evicted_addr);
+  bool dirty = l1d.invalidate(evicted_addr, true);
+  if (has_l3() && &from_level == &*l3_)
+    dirty |= l2.invalidate(evicted_addr, true);
+  l1i.invalidate(evicted_addr);
+  return dirty;
+}
+
+void CacheSystem::demote(AccessInfo displaced, std::vector<uint64_t> &writebacks) {
+  if (!displaced.had_eviction) return;
+  // Split L1 may retain another copy. Keep the lower levels exclusive,
+  // and write out dirty data rather than assigning ownership to L1I.
+  if (l1d.is_present(displaced.evicted_address) || l1i.is_present(displaced.evicted_address)) {
+    if (displaced.was_dirty) writebacks.push_back(displaced.evicted_address);
+    return;
   }
+  auto lower = l2.install(displaced.evicted_address, displaced.was_dirty);
+  if (lower.had_eviction && has_l3())
+    lower = l3_->install(lower.evicted_address, lower.was_dirty);
+  if (lower.was_dirty) writebacks.push_back(lower.evicted_address);
 }
 
-void CacheSystem::handle_exclusive_eviction(uint64_t evicted_addr,
-                                             CacheLevel &from_level,
-                                             CacheLevel &to_level,
-                                             bool was_dirty) {
-  // Exclusive: evicted line moves to next level (victim cache behavior)
-  to_level.install(evicted_addr, was_dirty);
-}
-
-void CacheSystem::issue_prefetches(const std::vector<uint64_t> &addrs) {
+void CacheSystem::issue_prefetches(const std::vector<uint64_t> &addrs, std::vector<uint64_t> &writebacks) {
   for (uint64_t addr : addrs) {
-    // Intel DCU prefetcher brings data directly to L1
-    // This means next access to prefetched address is an L1 HIT
-    if (!l1d.is_present(addr)) {
-      // Install in L1 (like Intel DCU prefetcher)
-      l1d.install(addr, false);
-
-      // Also install in L2 for inclusive hierarchy
-      if (!l2.is_present(addr)) {
-        l2.install(addr, false);
-      }
-
-      // Also install in L3 for inclusive hierarchy (if L3 exists)
-      if (has_l3() && !l3_->is_present(addr)) {
-        l3_->install(addr, false);
-      }
-
-      prefetched_addresses.insert(addr);
+    if (l1d.is_present(addr)) continue;
+    auto install = [&](bool dirty) {
+      const auto replaced = l1d.install(addr, dirty);
+      if (replaced.had_eviction) prefetched_addresses.erase(replaced.evicted_address);
+      return replaced;
+    };
+    if (inclusion_policy == InclusionPolicy::Exclusive) {
+      auto dirty = l2.take(addr, false);
+      if (!dirty && has_l3()) dirty = l3_->take(addr, false);
+      demote(install(dirty.value_or(false)), writebacks);
+    } else {
+      auto replaced = install(false);
+      if (replaced.was_dirty) writebacks.push_back(replaced.evicted_address);
+      auto fill = [&](CacheLevel &level) {
+        if (level.is_present(addr)) return;
+        auto info = level.install(addr, false);
+        const bool dirty = inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction &&
+            handle_inclusive_eviction(info.evicted_address, level);
+        if (dirty || info.was_dirty) writebacks.push_back(info.evicted_address);
+      };
+      fill(l2);
+      if (has_l3()) fill(*l3_);
     }
+    prefetched_addresses.insert(addr);
   }
 }
 
@@ -74,152 +83,87 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
     }
   }
 
-  // Try L1
-  AccessInfo l1_info = l1.access(address, is_write);
+  auto charge = [&](int cost, uint64_t &bucket) {
+    bucket += cost;
+    result.cycles = cost;
+    if (tlb_miss) {
+      result.cycles += latency_config.tlb_miss_penalty;
+      timing_stats.tlb_miss_cycles += latency_config.tlb_miss_penalty;
+    }
+    timing_stats.total_cycles += result.cycles;
+  };
+  const auto base = address & ~(uint64_t(l1.get_line_size()) - 1);
+  const bool prefetch_data = prefetch_enabled && &l1 == &l1d;
+  const auto l1_info = l1.access(address, is_write);
   if (l1_info.result == AccessResult::Hit) [[likely]] {
     result.l1_hit = true;
-    // Calculate timing: L1 hit
-    result.cycles = latency_config.l1_hit;
-    if (tlb_miss) {
-      result.cycles += latency_config.tlb_miss_penalty;
-      timing_stats.tlb_miss_cycles += latency_config.tlb_miss_penalty;
-    }
-    timing_stats.l1_hit_cycles += latency_config.l1_hit;
-    timing_stats.total_cycles += result.cycles;
-
-    // Check if this was a prefetched line (promoted from L2 to L1)
-    // Must align address to cache line boundary for lookup
-    if (prefetch_enabled) {
-      uint64_t line_addr = address & ~(static_cast<uint64_t>(l1d.get_line_size()) - 1);
-      if (prefetched_addresses.count(line_addr)) {
-        prefetcher.record_useful_prefetch();
-        prefetched_addresses.erase(line_addr);
-      }
-    }
+    charge(latency_config.l1_hit, timing_stats.l1_hit_cycles);
+    if (prefetch_data && prefetched_addresses.erase(base)) prefetcher.record_useful_prefetch();
     return result;
   }
+  if (prefetch_data && l1_info.had_eviction) prefetched_addresses.erase(l1_info.evicted_address);
 
-  // L1 miss - trigger prefetching (like Intel DCU prefetcher)
-  // Real hardware prefetches on L1 miss, not just L3 miss
-  if (prefetch_enabled) {
-    auto pf_addrs = prefetcher.on_miss(address, pc);
-    result.prefetches_issued = static_cast<int>(pf_addrs.size());
-    issue_prefetches(pf_addrs);
-  }
-
-  // L1 miss - handle eviction
-  if (l1_info.was_dirty) {
-    if (inclusion_policy == InclusionPolicy::Exclusive) {
-      handle_exclusive_eviction(l1_info.evicted_address, l1, l2,
-                                 l1_info.was_dirty);
-    } else {
-      result.writebacks.push_back(l1_info.evicted_address);
-    }
-  }
-
-  // Try L2
-  AccessInfo l2_info = l2.access(address, is_write);
-  if (l2_info.result == AccessResult::Hit) [[likely]] {
-    result.l2_hit = true;
-    // Calculate timing: L2 hit (includes L1 miss time)
-    result.cycles = latency_config.l2_hit;
-    if (tlb_miss) {
-      result.cycles += latency_config.tlb_miss_penalty;
-      timing_stats.tlb_miss_cycles += latency_config.tlb_miss_penalty;
-    }
-    timing_stats.l2_hit_cycles += latency_config.l2_hit;
-    timing_stats.total_cycles += result.cycles;
-
-    // Check if this was a prefetched line - prefetches go to L2
-    // Must align address to cache line boundary for lookup
-    if (prefetch_enabled) {
-      uint64_t line_addr = address & ~(static_cast<uint64_t>(l1d.get_line_size()) - 1);
-      if (prefetched_addresses.count(line_addr)) {
-        prefetcher.record_useful_prefetch();
-        prefetched_addresses.erase(line_addr);
+  if (victim_capacity && &l1 == &l1d) {
+    auto it = std::find_if(victims.begin(), victims.end(), [base](const auto &v) { return v.address == base; });
+    const bool hit = it != victims.end();
+    if (hit) {
+      ++victim_hits;
+      if (it->dirty) l1.install(address, true);
+      victims.erase(it);
+    } else ++victim_misses;
+    if (l1_info.had_eviction) {
+      if (victims.size() == victim_capacity) {
+        if (victims.front().dirty) result.writebacks.push_back(victims.front().address);
+        victims.erase(victims.begin());
       }
+      victims.push_back({l1_info.evicted_address, l1_info.was_dirty});
     }
-
-    if (inclusion_policy == InclusionPolicy::Exclusive) {
-      // Exclusive: move from L2 to L1, remove from L2
-      l2.invalidate(address);
-    }
-    // For inclusive/NINE, line stays in L2
-
-    return result;
-  }
-
-  // L2 miss - handle eviction
-  if (l2_info.was_dirty) {
-    if (inclusion_policy == InclusionPolicy::Exclusive && has_l3()) {
-      handle_exclusive_eviction(l2_info.evicted_address, l2, *l3_,
-                                 l2_info.was_dirty);
-    } else {
-      result.writebacks.push_back(l2_info.evicted_address);
-    }
-  }
-
-  // Try L3 (if it exists)
-  if (has_l3()) {
-    AccessInfo l3_info = l3_->access(address, is_write);
-    if (l3_info.result == AccessResult::Hit) {
-      result.l3_hit = true;
-      // Calculate timing: L3 hit
-      result.cycles = latency_config.l3_hit;
-      if (tlb_miss) {
-        result.cycles += latency_config.tlb_miss_penalty;
-        timing_stats.tlb_miss_cycles += latency_config.tlb_miss_penalty;
-      }
-      timing_stats.l3_hit_cycles += latency_config.l3_hit;
-      timing_stats.total_cycles += result.cycles;
-
-      if (inclusion_policy == InclusionPolicy::Exclusive) {
-        l3_->invalidate(address);
-      }
-
+    if (hit) {
+      // Use the L2 service class for pipeline timing, without charging an L2 demand.
+      result.victim_hit = true;
+      charge(latency_config.l2_hit, timing_stats.l2_hit_cycles);
       return result;
     }
-
-    // L3 miss - memory access
-    result.memory_access = true;
-    // Calculate timing: memory access
-    result.cycles = latency_config.memory;
-    if (tlb_miss) {
-      result.cycles += latency_config.tlb_miss_penalty;
-      timing_stats.tlb_miss_cycles += latency_config.tlb_miss_penalty;
-    }
-    timing_stats.memory_cycles += latency_config.memory;
-    timing_stats.total_cycles += result.cycles;
-
-    if (l3_info.was_dirty) {
-      result.writebacks.push_back(l3_info.evicted_address);
-    }
-
-    // Handle L3 eviction for inclusive policy
-    // Inclusive caches must back-invalidate on ALL evictions, not just dirty ones
-    // This ensures lower levels never have lines not present in higher levels
-    if (inclusion_policy == InclusionPolicy::Inclusive && l3_info.had_eviction) {
-      // Back-invalidate all levels when L3 evicts any line
-      // Note: l3_info.evicted_address is the OLD line being evicted, not the new one
-      l2.invalidate(l3_info.evicted_address);
-      l1d.invalidate(l3_info.evicted_address);
-      l1i.invalidate(l3_info.evicted_address);
-    }
-  } else {
-    // No L3 - L2 miss goes directly to memory
-    result.memory_access = true;
-    result.cycles = latency_config.memory;
-    if (tlb_miss) {
-      result.cycles += latency_config.tlb_miss_penalty;
-      timing_stats.tlb_miss_cycles += latency_config.tlb_miss_penalty;
-    }
-    timing_stats.memory_cycles += latency_config.memory;
-    timing_stats.total_cycles += result.cycles;
   }
 
-  // Note: Prefetching is now triggered on L1 miss (earlier in hierarchy)
-  // This matches Intel DCU prefetcher behavior
+  if (inclusion_policy == InclusionPolicy::Exclusive) {
+    // Remove the requested line before demoting the L1 victim. Otherwise a
+    // conflicting demotion can displace the line about to be promoted.
+    const bool instruction = &l1 == &l1i;
+    auto dirty = l2.take(address, true, instruction);
+    result.l2_hit = dirty.has_value();
+    if (!dirty && has_l3()) {
+      dirty = l3_->take(address, true, instruction);
+      result.l3_hit = dirty.has_value();
+    }
+    if (dirty.value_or(false)) {
+      if (instruction) result.writebacks.push_back(base);
+      else l1.install(address, true);
+    }
+    demote(l1_info, result.writebacks);
+  } else {
+    if (l1_info.was_dirty && !victim_capacity) result.writebacks.push_back(l1_info.evicted_address);
+    auto demand = [&](CacheLevel &level) {
+      const auto info = level.access(address, is_write);
+      const bool dirty = inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction &&
+          handle_inclusive_eviction(info.evicted_address, level);
+      if (dirty || info.was_dirty) result.writebacks.push_back(info.evicted_address);
+      return info.result == AccessResult::Hit;
+    };
+    result.l2_hit = demand(l2);
+    result.l3_hit = !result.l2_hit && has_l3() && demand(*l3_);
+  }
 
+  result.memory_access = !result.l2_hit && !result.l3_hit;
+  if (result.l2_hit) charge(latency_config.l2_hit, timing_stats.l2_hit_cycles);
+  else if (result.l3_hit) charge(latency_config.l3_hit, timing_stats.l3_hit_cycles);
+  else charge(latency_config.memory, timing_stats.memory_cycles);
+
+  if (prefetch_data) {
+    auto predicted = prefetcher.on_miss(address, pc);
+    result.prefetches_issued = static_cast<int>(predicted.size());
+    issue_prefetches(predicted, result.writebacks);
+  }
   return result;
 }
 
@@ -248,4 +192,5 @@ void CacheSystem::reset_stats() {
     l3_->reset_stats();
   }
   timing_stats.reset();
+  victim_hits = victim_misses = 0;
 }

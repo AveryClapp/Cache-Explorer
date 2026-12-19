@@ -521,7 +521,7 @@ static int run_simulator(int argc, char *argv[]) {
     write_fragment([&](std::ostream &out) {
       JsonOutput::write_profile_metadata(out, profile, cfg,
                                          ArgParser::prefetch_policy_name(prefetch_policy),
-                                         prefetch_degree, processor.get_num_cores());
+                                         prefetch_degree, processor.get_num_cores(), true);
       out << ",";
       write_multicore_analysis(out, opts, processor, stats, hot, false_sharing);
     });
@@ -591,6 +591,7 @@ static int run_simulator(int argc, char *argv[]) {
     return 2;
   }
   bool multicore = threads.size() > 1;
+  if (multicore && opts.victim_lines) throw std::invalid_argument("Victim cache requires a single-thread trace");
   if (multicore && !opts.lab.empty()) {
     std::cerr << "Hardware Lab sensitivity does not support multithreaded traces yet; no overrides were silently ignored.\n";
     return 2;
@@ -647,7 +648,7 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "  \"config\": \"" << JsonOutput::escape(config_name) << "\",\n";
       JsonOutput::write_profile_metadata(std::cout, profile, cfg,
                                          ArgParser::prefetch_policy_name(prefetch_policy),
-                                         prefetch_degree, num_cores);
+                                         prefetch_degree, num_cores, true);
       std::cout << ",\n";
       std::cout << "  \"multicore\": true,\n";
       std::cout << "  \"cores\": " << num_cores << ",\n";
@@ -884,6 +885,11 @@ static int run_simulator(int argc, char *argv[]) {
       const auto& cache_sys = processor.get_cache_system();
       JsonOutput::write_cache_state(std::cout, cache_sys.get_l1d(), 0, true, false);  // false = single-core mode
       std::cout << "]}";
+      if (opts.victim_lines)
+        std::cout << ",\"victimCache\":{\"lines\":" << opts.victim_lines
+                  << ",\"hits\":" << cache_sys.get_victim_hits()
+                  << ",\"misses\":" << cache_sys.get_victim_misses()
+                  << ",\"timingClass\":\"L2\"}";
 
       std::cout << "\n}\n";
     } else {

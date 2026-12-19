@@ -82,6 +82,21 @@ void CacheLevel::classify_miss(uint64_t address) {
   }
 }
 
+std::optional<bool> CacheLevel::take(uint64_t address, bool demand, bool read_only) {
+  if (auto *line = lookup(address)) {
+    if (demand) ++stats.hits;
+    const bool dirty = line->dirty;
+    if (dirty && read_only) ++stats.writebacks;
+    line->reset();
+    return dirty;
+  }
+  if (demand) {
+    ++stats.misses;
+    classify_miss(address);
+  }
+  return std::nullopt;
+}
+
 AccessInfo CacheLevel::access(uint64_t address, bool is_write) {
   return update(address, is_write, true);
 }
@@ -142,11 +157,14 @@ AccessInfo CacheLevel::update(uint64_t address, bool dirty, bool demand,
 
 bool CacheLevel::is_present(uint64_t address) const { return lookup(address) != nullptr; }
 
-void CacheLevel::invalidate(uint64_t address) {
-  if (auto *line = lookup(address)) {
-    line->valid = line->dirty = false;
-    ++stats.invalidations;
-  }
+bool CacheLevel::invalidate(uint64_t address, bool write_back) {
+  auto *line = lookup(address);
+  if (!line) return false;
+  ++stats.invalidations;
+  const bool dirty = line->dirty;
+  if (write_back && dirty) ++stats.writebacks;
+  line->reset();
+  return dirty;
 }
 
 bool CacheLevel::evict(uint64_t address) {

@@ -126,8 +126,21 @@ void test_inclusive_back_invalidation() {
     cache.read(base + i * 0x800); // different tags, same L3 set
   }
 
-  // After L3 evicts, L1 should also be invalidated (inclusive)
-  // Note: this depends on L3 set mapping
+  assert(!cache.get_l1d().is_present(base));
+  // Exercise L2 replacement without putting any pressure on the data L1.
+  for (auto policy : {InclusionPolicy::Inclusive, InclusionPolicy::NINE}) {
+    cfg.inclusion_policy = policy;
+    CacheSystem split(cfg);
+    split.read(base);
+    split.write(base);
+    for (int i = 1; i <= 3; ++i) split.fetch(base + i * 0x400);
+    const auto last = split.fetch(base + 4 * 0x400);
+    if (policy == InclusionPolicy::Inclusive)
+      assert(last.writebacks == std::vector<uint64_t>{base});
+    assert(split.get_l1d().get_stats().writebacks == (policy == InclusionPolicy::Inclusive ? 1u : 0u));
+    assert(!split.get_l2().is_present(base));
+    assert(split.get_l1d().is_present(base) == (policy == InclusionPolicy::NINE));
+  }
 
   std::cout << "[PASS] test_inclusive_back_invalidation\n";
 }
@@ -139,6 +152,56 @@ void test_exclusive_victim_behavior() {
 
   cache.read(0x1000);
   assert(cache.get_l1d().is_present(0x1000));
+
+  assert(!cache.get_l2().is_present(0x1000));
+  assert(!cache.get_l3()->is_present(0x1000));
+  cache.read(0x1800);
+  cache.read(0x2000);
+  assert(cache.get_l2().is_present(0x1000));
+  assert(cache.read(0x1000).l2_hit);
+  assert(!cache.get_l2().is_present(0x1000));
+  cache.write(0x1000);
+  for (int i = 1; i <= 6; ++i) cache.read(0x1000 + i * 0x800);
+  assert(cache.get_l3()->is_dirty(0x1000));
+  assert(cache.read(0x1000).l3_hit);
+  assert(!cache.get_l3()->is_present(0x1000));
+  assert(cache.get_l1d().is_dirty(0x1000));
+
+  for (int conflicts : {2, 6}) {
+    CacheSystem code(cfg);
+    code.write(0x1000);
+    for (int i = 1; i <= conflicts; ++i) code.read(0x1000 + i * 0x800);
+    const auto &owner = conflicts == 2 ? code.get_l2() : *code.get_l3();
+    assert(owner.is_dirty(0x1000));
+    const auto before = owner.get_stats().writebacks;
+    const auto fetched = code.fetch(0x1004);
+    assert(fetched.writebacks == std::vector<uint64_t>{0x1000});
+    assert(owner.get_stats().writebacks == before + 1);
+    assert(!owner.is_present(0x1000));
+    assert(code.get_l1i().is_present(0x1000) && !code.get_l1i().is_dirty(0x1000));
+  }
+
+  CacheSystem sibling(cfg);
+  sibling.fetch(0x1000);
+  sibling.write(0x1000);
+  sibling.read(0x1800);
+  sibling.read(0x2000);
+  assert(sibling.get_l1i().is_present(0x1000) && !sibling.get_l2().is_present(0x1000));
+
+  cfg.inclusion_policy = InclusionPolicy::NINE;
+  cfg.victim_lines = 1;
+  CacheSystem buffered(cfg);
+  buffered.write(0x1000);
+  buffered.read(0x1800);
+  buffered.read(0x2000);
+  auto result = buffered.read(0x1000);
+  assert(result.victim_hit && !result.l1_hit && !result.l2_hit && !result.memory_access);
+  assert(buffered.get_victim_hits() == 1 && buffered.get_victim_misses() == 3);
+  assert(buffered.get_l2().get_stats().misses == 3);
+  assert(buffered.get_l2().get_stats().hits == 0);
+  assert(buffered.get_l1d().is_dirty(0x1000));
+  buffered.reset_stats();
+  assert(buffered.get_victim_hits() == 0 && buffered.get_victim_misses() == 0);
 
   std::cout << "[PASS] test_exclusive_victim_behavior\n";
 }
