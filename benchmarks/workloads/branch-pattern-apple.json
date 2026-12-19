@@ -1,0 +1,35 @@
+{
+  "id": "branch-pattern-apple",
+  "description": "Predictable loop branch vs alternating data branch on the Apple profile.",
+  "example": "examples/branch_patterns.c",
+  "language": "c",
+  "optLevel": "-O2",
+  "config": "apple",
+  "limit": 2000000,
+  "variants": [
+    {
+      "id": "predictable",
+      "defines": []
+    },
+    {
+      "id": "alternating",
+      "defines": [
+        "RUN_ALTERNATING=1"
+      ]
+    }
+  ],
+  "expectedRelationships": [
+    {
+      "metric": "execution.pipeline.cycles",
+      "relationship": "alternating > predictable"
+    },
+    {
+      "metric": "summary.estimatedCycles",
+      "relationship": "alternating > predictable"
+    },
+    {
+      "metric": "execution.branchPrediction.mispredictions",
+      "relationship": "alternating > predictable"
+    }
+  ]
+}

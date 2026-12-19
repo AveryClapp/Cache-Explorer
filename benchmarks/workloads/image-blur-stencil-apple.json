@@ -1,0 +1,30 @@
+{
+  "id": "image-blur-stencil-apple",
+  "description": "Row-major vs column-major traversal of a 3x3 image blur stencil on the Apple profile.",
+  "example": "examples/image_blur.c",
+  "language": "c",
+  "optLevel": "-O2",
+  "config": "apple",
+  "limit": 2000000,
+  "variants": [
+    {
+      "id": "row"
+    },
+    {
+      "id": "column",
+      "defines": [
+        "RUN_COLUMN_MAJOR=1"
+      ]
+    }
+  ],
+  "expectedRelationships": [
+    {
+      "metric": "levels.l1d.misses",
+      "relationship": "row < column"
+    },
+    {
+      "metric": "levels.l1d.hitRate",
+      "relationship": "row > column"
+    }
+  ]
+}

@@ -14,7 +14,9 @@ BASELINE = ROOT / "validation/validate-against-baseline.sh"
 
 class CalibrationGates(unittest.TestCase):
     def test_examples_are_not_measurements(self):
-        report = json.loads(subprocess.check_output([CHECK, "--json"]))
+        fixtures = sorted((ROOT / "benchmarks/calibration/evidence").glob("*.example.json"))
+        self.assertTrue(fixtures)
+        report = json.loads(subprocess.check_output([CHECK, "--json", *fixtures]))
         self.assertTrue(report["packets"])
         self.assertEqual(report["coverage"], [])
         packet = json.loads(Path(report["packets"][0]["file"]).read_text())
@@ -29,13 +31,20 @@ class CalibrationGates(unittest.TestCase):
     def test_measured_claim_requires_matching_artifacts_and_counters(self):
         fixtures = ROOT / "benchmarks/calibration/evidence"
         packet = json.loads(next(fixtures.glob("intel-image-blur-*.json")).read_text())
+        packet["workload"]["eventLimit"] = 2000000
+        command = packet["workload"]["command"].replace("--limit 100000", "--limit 2000000")
+        packet["workload"]["command"] = command
         packet["packetId"] = "synthetic-validation-case"
+        packet["benchmarkControls"] = "test only"
         packet["machine"]["cpu"] = "Intel Core i9-12900K"
         packet["toolchain"]["cacheExplorerCommit"] = "1234567"
         for key, name in (("manifestSha256", "benchmarks/workloads/image-blur-stencil-intel.json"),
                           ("sourceSha256", "examples/image_blur.c")):
             packet["workload"][key] = sha256((ROOT / name).read_bytes()).hexdigest()
         for measurement in packet["measurements"]:
+            measurement.update(wallTimeNs=[10, 11, 12, 13, 14], maxAbsoluteError=0.02,
+                               trace=dict(endMarker=True, limitReached=False, sampleRate=1,
+                                          events=100, eventsEmitted=100, eventsObserved=100))
             measurement["relationship"]["metric"] = "levels.l1d.hitRate"
             for source in ("hardwareCounters", "simulator"):
                 measurement[source] = {"levels.l1d.hitRate": measurement[source]["l1dHitRate"]}
@@ -46,12 +55,51 @@ class CalibrationGates(unittest.TestCase):
             def check():
                 path.write_text(json.dumps(packet))
                 proc = subprocess.run([CHECK, "--json", path], capture_output=True)
-                self.assertEqual(bool(json.loads(proc.stdout)["coverage"]), proc.returncode == 0)
+                report = json.loads(proc.stdout)
+                self.assertEqual(bool(report["coverage"]), proc.returncode == 0)
+                if proc.returncode:
+                    self.assertEqual(report["errorsByProfile"], [])
+                else:
+                    summary, = report["errorsByProfile"]
+                    self.assertEqual(summary["count"], 2)
+                    self.assertAlmostEqual(summary["p95AbsoluteError"], 0.02)
                 return proc.returncode
 
             self.assertEqual(check(), 0)
+            alias = Path(directory) / "alias.json"
+            alias.write_text(json.dumps({**packet, "profileId": "intel12",
+                                         "packetId": "synthetic-alias"}).replace("levels.l1d.", "l1d."))
+            merged = json.loads(subprocess.check_output([CHECK, "--json", path, alias]))
+            self.assertEqual([row["packets"] for row in merged["coverage"]], [2])
+            self.assertEqual([row["count"] for row in merged["errorsByProfile"]], [4])
+            single = "./backend/scripts/cache-explore examples/image_blur.c -O2 --config intel --limit 2000000"
+            packet["workload"]["command"] = single
+            packet["measurements"][0]["command"] = single + " -D RUN_COLUMN_MAJOR=1"
+            self.assertEqual(check(), 0)
+            del packet["measurements"][0]["command"]
+            self.assertNotEqual(check(), 0)
+            packet["workload"]["command"] = command
             for obj, key, wrong in (
+                (packet["workload"], "command", command + " --config amd"),
+                (packet["workload"], "command", command + " --hardware-lab overrides.json"),
+                (packet["workload"], "command", command.replace(":RUN_COLUMN_MAJOR=1", "")),
+                (packet["workload"], "command", command + " --variant row"),
+                (packet["workload"], "command", command + " -DRUN_COLUMN_MAJOR=1"),
+                (packet["workload"], "command", command.replace("2000000", "100000")),
+                (packet["workload"], "command", command + " --limit=1"),
+                (packet["workload"], "command", command + " --sample 2"),
+                (packet["workload"], "command", command.replace("-O2", "-O3")),
+                (packet["workload"], "command", command.replace("intel", "amd")),
+                (packet["workload"], "command", command.replace("image_blur", "other")),
                 (packet["machine"], "cpu", "Apple M3"),
+                (packet["machine"], "powerMode", ""),
+                (packet["measurements"][0]["trace"], "sampleRate", 2),
+                (packet["measurements"][0]["trace"], "limitReached", True),
+                (packet["measurements"][0]["trace"], "events", 101),
+                (packet["measurements"][0], "maxAbsoluteError", 0.01999),
+                (packet["measurements"][1]["relationship"], "metric", "levels.l1d.misses"),
+                (packet["measurements"][0], "wallTimeNs", [1]),
+                (packet["measurements"][0], "maxAbsoluteError", 0),
                 (packet["workload"], "manifestSha256", "a" * 64),
                 (packet["workload"], "sourceSha256", "b" * 64),
                 (packet["subsystems"][0], "name", "prefetch"),

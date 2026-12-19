@@ -157,14 +157,52 @@ function validatePacket(packet) {
   return errors
 }
 
+// Accept only reproducible argv, never execute commands in evidence packets.
+function matchesCommand(command, manifest, variants, ids, lookup) {
+  if (typeof command !== 'string') return false
+  const [tool, ...args] = command.trim().split(/\s+/)
+  if (!['cache-explore', 'backend/scripts/cache-explore', './backend/scripts/cache-explore'].includes(tool)) return false
+  const experiment = args[0] === 'experiment'
+  const configs = experiment ? ['--configs'] : ['--config', '--hardware']
+  const flags = new Map()
+  const declared = []
+  const defines = []
+  for (let i = experiment ? 1 : 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--json') continue
+    if (experiment && arg === '--variant') declared.push(args[++i])
+    else if (!experiment && arg.startsWith('-D')) defines.push(arg === '-D' ? args[++i] : arg.slice(2))
+    else {
+      const key = configs.includes(arg) ? 'config' : arg
+      if (flags.has(key)) return false
+      if (configs.includes(arg) || arg === '--limit' || arg === '--sample') flags.set(key, args[++i])
+      else if (arg === manifest.example || arg === manifest.optLevel) flags.set(key, true)
+      else return false
+    }
+  }
+  if (!flags.has(manifest.example) || !flags.has(manifest.optLevel) ||
+      flags.get('--limit') !== String(manifest.limit) || (flags.has('--sample') && flags.get('--sample') !== '1') ||
+      !flags.get('config') || lookup(flags.get('config'))?.id !== lookup(manifest.config)?.id) return false
+  const specs = [...ids].map(id => {
+    const defs = variants.get(id)?.defines ?? []
+    return id + (defs.length ? ':' + defs.join(',') : '')
+  })
+  if (experiment) return declared.length === specs.length && specs.every(spec => declared.includes(spec))
+  return ids.size === 1 && JSON.stringify(defines) === JSON.stringify(variants.get([...ids][0])?.defines ?? [])
+}
+
 // Schema examples exercise parsing only. A measured claim must also identify
 // the source, CPU and counter relationship being compared.
 async function verifyMeasurement(packet, errors) {
   const { workload, machine, toolchain, measurements, subsystems } = packet
   const { getHardwareProfile } = await import('../server/hardwareProfiles.js')
+  requireString(errors, packet, 'machine.powerMode')
+  requireString(errors, packet, 'benchmarkControls')
   const profile = getHardwareProfile(packet.profileId)
+  if (profile) packet.profileId = profile.id
   const generations = {
     intel: /\b12(th|\d{3})/i, intel14: /\b14(th|\d{3})/i,
+    amd: /\bZen\s*4\b/i, zen3: /\bZen\s*3\b/i,
     apple: /\bM1\b/i, m2: /\bM2\b/i, m3: /\bM3\b/i,
   }
   if (!profile || profile.id === 'educational' ||
@@ -184,8 +222,43 @@ async function verifyMeasurement(packet, errors) {
     errors.push('Workload source digest mismatch')
   }
   const variants = new Map(manifest.variants.map(v => [v.id, v]))
+  const commands = new Map()
+  for (const m of measurements) {
+    const command = m.command ?? workload.command
+    if (!commands.has(command)) commands.set(command, new Set())
+    commands.get(command).add(m.variant)
+  }
+  if (!commands.has(workload.command) || ![...commands].every(([command, ids]) =>
+    matchesCommand(command, manifest, variants, ids, getHardwareProfile))) {
+    errors.push('Recorded command does not match workload settings or variant definitions')
+  }
   const metrics = new Set()
-  for (const { variant, relationship } of measurements) {
+  if (workload.eventLimit !== manifest.limit) errors.push('Workload trace limit does not match manifest')
+  for (const { variant, relationship, wallTimeNs, hardwareCounters, simulator, maxAbsoluteError, trace } of measurements) {
+    if (trace?.endMarker !== true || trace.limitReached !== false || trace.sampleRate !== 1 ||
+        trace.countMismatch || !Number.isSafeInteger(trace.events) || trace.events <= 0 ||
+        trace.events > manifest.limit || trace.events !== trace.eventsEmitted || trace.events !== trace.eventsObserved) {
+      errors.push('Expected a complete unsampled trace for ' + variant)
+    }
+    if (!Array.isArray(wallTimeNs) || wallTimeNs.length < 5 ||
+        !wallTimeNs.every(n => Number.isSafeInteger(n) && n > 0)) {
+      errors.push('Expected at least five positive wall-time samples in ns for ' + variant)
+    }
+    const endpoints = relationship.expected.split(/\s*[<>]\s*/)
+    if (!endpoints.includes(variant) || !endpoints.every(id => measurements.some(m =>
+        m.variant === id && m.relationship.metric === relationship.metric &&
+        m.relationship.expected === relationship.expected))) {
+      errors.push('Both compared variants must declare the same metric and relationship')
+    }
+    const key = relationship.metric
+    const observed = hardwareCounters[key]
+    const predicted = simulator[key]
+    const rate = /(?:hitRate|missRate)$/i.test(key)
+    if (![observed, predicted, maxAbsoluteError].every(n => Number.isFinite(n) && n >= 0 && (!rate || n <= 1)) ||
+        Math.abs(observed - predicted) > maxAbsoluteError + (maxAbsoluteError === 0 ? 0 :
+          Number.EPSILON * Math.max(observed, predicted))) {
+      errors.push('Missing or out-of-bounds measurement for ' + variant + ' ' + key)
+    }
     const spec = variants.get(variant)
     if (!spec || (spec.example && spec.example !== manifest.example) ||
         (spec.config && getHardwareProfile(spec.config)?.id !== profile?.id)) {
@@ -196,7 +269,7 @@ async function verifyMeasurement(packet, errors) {
       r.metric.replace(/^levels\./, '') === metric && r.relationship === relationship.expected)) {
       errors.push('Relationship missing from workload manifest: ' + metric)
     }
-    metrics.add(metric.split('.')[0])
+    metrics.add(metric === 'execution.branchPrediction.mispredictions' ? 'branch' : metric.split('.')[0])
   }
   const families = { cacheHierarchy: ['l1d', 'l1i', 'l2', 'l3'], tlb: ['dtlb', 'itlb', 'tlb'], branchPrediction: ['branch'] }
   for (const { name, level } of subsystems) {
@@ -232,8 +305,9 @@ function coverageSummary(results) {
     if (!result.ok || result.fixture) continue
     for (const subsystem of result.subsystemClaims || []) {
       if (subsystem.level < 2) continue
-      const key = `${subsystem.name}:${subsystem.claim}:${subsystem.level}`
+      const key = `${result.profileId}:${subsystem.name}:${subsystem.claim}:${subsystem.level}`
       const current = coverage.get(key) || {
+        profileId: result.profileId,
         name: subsystem.name,
         claim: subsystem.claim,
         level: subsystem.level,
@@ -245,10 +319,28 @@ function coverageSummary(results) {
   }
   return Array.from(coverage.values())
     .sort((a, b) => (
-      a.name.localeCompare(b.name) ||
+      a.profileId.localeCompare(b.profileId) || a.name.localeCompare(b.name) ||
       b.level - a.level ||
       a.claim.localeCompare(b.claim)
     ))
+}
+
+function errorSummary(results) {
+  const byProfile = new Map()
+  for (const { profileId, deviations = [] } of results) {
+    for (const { metric, delta } of deviations) {
+      const key = JSON.stringify([profileId, metric])
+      if (!byProfile.has(key)) byProfile.set(key, { profileId, metric, errors: [] })
+      byProfile.get(key).errors.push(Math.abs(delta))
+    }
+  }
+  return Array.from(byProfile.values(), ({ profileId, metric, errors }) => {
+    errors.sort((a, b) => a - b)
+    const count = errors.length
+    return { profileId, metric, count, medianAbsoluteError:
+      (errors[Math.floor((count - 1) / 2)] + errors[Math.floor(count / 2)]) / 2,
+      p95AbsoluteError: errors[Math.ceil(count * 0.95) - 1], maxAbsoluteError: errors[count - 1] }
+  })
 }
 
 async function main() {
@@ -291,6 +383,12 @@ async function main() {
         profileId: packet.profileId,
         subsystems: Array.isArray(packet.subsystems) ? packet.subsystems.length : 0,
         subsystemClaims: subsystemClaims(packet),
+        deviations: errors.length || fixture || !packet.subsystems.some(s => s.level >= 2) ? [] : packet.measurements.flatMap(m => {
+          const metric = m.relationship.metric
+          const delta = m.simulator[metric] - m.hardwareCounters[metric]
+          const name = metric.replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
+          return Number.isFinite(delta) ? [{ metric: name, variant: m.variant, delta }] : []
+        }),
         measurements: Array.isArray(packet.measurements) ? packet.measurements.length : 0,
         errors,
       })
@@ -307,7 +405,7 @@ async function main() {
   const coverage = coverageSummary(results)
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed, packets: results, coverage }, null, 2))
+    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, errorsByProfile: errorSummary(results) }, null, 2))
   } else {
     for (const result of results) {
       const status = result.ok ? 'ok  ' : 'fail'
@@ -319,7 +417,7 @@ async function main() {
     if (coverage.length > 0) {
       console.log('coverage')
       for (const item of coverage) {
-        console.log(`     ${item.name}: ${item.claim} L${item.level} (${item.packets} packet${item.packets === 1 ? '' : 's'})`)
+        console.log(`     ${item.profileId} ${item.name}: ${item.claim} L${item.level} (${item.packets} packet${item.packets === 1 ? '' : 's'})`)
       }
     }
   }

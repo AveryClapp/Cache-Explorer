@@ -5,7 +5,7 @@
   "language": "c",
   "optLevel": "-O2",
   "config": "intel",
-  "limit": 25000,
+  "limit": 2000000,
   "variants": [
     {
       "id": "predictable",
@@ -13,25 +13,23 @@
     },
     {
       "id": "alternating",
-      "defines": ["RUN_ALTERNATING=1"]
+      "defines": [
+        "RUN_ALTERNATING=1"
+      ]
     }
   ],
   "expectedRelationships": [
     {
       "metric": "execution.pipeline.cycles",
-      "relationship": "alternating > predictable",
-      "lastObserved": {
-        "predictable": 10906,
-        "alternating": 55031
-      }
+      "relationship": "alternating > predictable"
     },
     {
       "metric": "summary.estimatedCycles",
-      "relationship": "alternating > predictable",
-      "lastObserved": {
-        "predictable": 10906,
-        "alternating": 55031
-      }
+      "relationship": "alternating > predictable"
+    },
+    {
+      "metric": "execution.branchPrediction.mispredictions",
+      "relationship": "alternating > predictable"
     }
   ]
 }
