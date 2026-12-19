@@ -1,0 +1,72 @@
+name: Reference replay
+on:
+  pull_request:
+    paths:
+      - backend/cache-simulator/**
+      - benchmarks/regression.py
+      - .github/workflows/replay.yml
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: |
+          cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure
+          python3 benchmarks/regression.py build/cache-sim --runs 1 --seed "$GITHUB_RUN_NUMBER"
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Measure build and matched replay
+        run: |
+          args=()
+          if [[ -d baseline/backend/cache-simulator ]]; then
+            cmake -S baseline/backend/cache-simulator -B previous -DCMAKE_BUILD_TYPE=Release
+            cmake --build previous --parallel 3 --target cache-sim
+            args+=(--base previous/cache-sim)
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            args+=(--long)
+          fi
+          cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
+          /usr/bin/time -f %e -o build-seconds.txt cmake --build build --parallel 3 --target cache-sim
+          python3 benchmarks/regression.py build/cache-sim "${args[@]}" > replay.json
+      - name: Summarize replay
+        if: always() && hashFiles('replay.json') != ''
+        run: |
+          {
+            echo '| Pattern | Events | Events/s | Peak RSS bytes | Time vs base |'
+            echo '|---|---:|---:|---:|---:|'
+            jq -r '.cases[] | "| \(.pattern) | \(.events) | \(.candidate.events_per_second) | \(.candidate.peak_rss_bytes) | \(.time_ratio // "—") |"' replay.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: replay-${{ github.sha }}
+          path: |
+            replay.json
+            build-seconds.txt
