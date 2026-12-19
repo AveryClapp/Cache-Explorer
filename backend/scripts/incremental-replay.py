@@ -40,7 +40,11 @@ def main(command):
         print("Incremental cache unavailable. Running normally.", file=sys.stderr)
         os.execvp(command[0], command)
     digest = hashlib.sha256(json.dumps(command).encode())
+    def identity(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     with open(command[0], "rb") as binary:
+        original = identity(os.fstat(binary.fileno()))
         for block in iter(lambda: binary.read(1 << 20), b""):
             digest.update(block)
     with tempfile.TemporaryFile() as trace:
@@ -68,7 +72,8 @@ def main(command):
             with slot.open("rb") as saved:
                 tag = saved.read(64)
                 data = saved.read(MAX_REPORT + 1)
-            if len(data) <= MAX_REPORT and tag == key.encode() and complete(data):
+            if (len(data) <= MAX_REPORT and tag == key.encode() and complete(data)
+                    and identity(os.stat(command[0])) == original):
                 print("Incremental replay hit", file=sys.stderr)
                 sys.stdout.buffer.write(data)
                 return 0
@@ -83,6 +88,8 @@ def main(command):
             status = proc.wait()
     if status == 0 and len(data) <= MAX_REPORT and complete(data):
         try:
+            if identity(os.stat(command[0])) != original:
+                return status
             with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
                 temp.write(key.encode() + data)
             os.replace(temp.name, slot)
