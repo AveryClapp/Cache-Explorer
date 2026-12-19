@@ -91,3 +91,26 @@ Read [deployment readiness](DEPLOYMENT_READINESS.md) before hosting it.
 - A first install, Docker build or pass download needs network access. Once installed, local source analysis works offline.
 
 Continue to the [user guide](USER_GUIDE.md), [contributor checks](../CONTRIBUTING.md) or [support](../SUPPORT.md).
+
+### Incremental replay for trusted local runs
+
+```bash
+backend/scripts/cache-explore examples/matrix_row.c --json --incremental
+python3 tests/integration/check-incremental.py
+```
+
+This opt-in mode still compiles and executes the program. It reuses the simulator
+output only for a byte-identical ordered trace, simulator binary and argument
+list. Address randomization and scheduling differences can prevent hits.
+On a hit stderr includes `Incremental replay hit`. A changed function can change
+the cache state of every subsequent function, so changed traces replay in full.
+
+The cache holds 16 reports of at most 2 MiB each and one staging file under
+`~/.cache/cache-explorer/replays/hardware-explorer-replay-v1`. Reports can include local paths and addresses.
+Use a private directory via `HARDWARE_EXPLORER_REPLAY_DIR` to isolate projects.
+Traces spool to temporary storage (up to 256 MiB). Larger traces bypass reuse.
+Streaming, sampling and segment caching are incompatible with this option.
+
+Incremental mode accepts C/C++ only. Results live under a private
+`hardware-explorer-replay-v1` child of the configured cache directory.
+Files in the parent directory are left untouched.

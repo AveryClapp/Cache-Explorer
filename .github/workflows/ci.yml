@@ -83,6 +83,9 @@ jobs:
       - name: Check trace pipes, buffer boundaries and streaming output
         run: python3 tests/integration/check-trace-input.py backend/cache-simulator/build/cache-sim
 
+      - name: Check replay cache identity, completeness and permissions
+        run: python3 tests/integration/check-incremental.py
+
       - name: Check trace capture and action result gates
         run: bash tests/integration/test-trace-contracts.sh
 
