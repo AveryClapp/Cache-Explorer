@@ -90,18 +90,31 @@ def main():
             hits = workload(path, pattern, chunk, args.seed)
             trials = {k: [] for k in binaries}
             repeats = 1 if count > chunk else args.runs
+            invalid = None
             for trial in range(repeats + 1):
                 for key in (reversed(binaries) if trial % 2 else binaries):
-                    samples = [run(binaries[key], path, chunk, pattern, hits)
-                               for _ in range(count // chunk if trial else 1)]
+                    if key == "base" and invalid:
+                        continue
+                    try:
+                        samples = [run(binaries[key], path, chunk, pattern, hits)
+                                   for _ in range(count // chunk if trial else 1)]
+                    except (ValueError, KeyError, RuntimeError) as error:
+                        if key != "base":
+                            raise
+                        invalid = str(error)
+                        print("Skipping invalid baseline:", error, file=sys.stderr)
+                        continue
                     if trial:
                         trials[key].append((sum(s[0] for s in samples), max(s[1] for s in samples)))
             case = {"pattern": pattern, "events": count, "chunk": chunk}
             for key, samples in trials.items():
+                if key == "base" and invalid:
+                    case["base_error"] = invalid
+                    continue
                 duration = median(s[0] for s in samples)
                 case[key] = {"seconds": duration, "events_per_second": round(count / duration),
                              "peak_rss_bytes": max(s[1] for s in samples)}
-            if args.base:
+            if args.base and not invalid:
                 ratio = case["candidate"]["seconds"] / case["base"]["seconds"]
                 case["time_ratio"] = ratio
                 # Process startup dominates the 10K probes. Only gate sustained replay.
