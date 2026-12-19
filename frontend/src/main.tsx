@@ -8,6 +8,8 @@ let workspaceStarted = false
 function renderLocation() {
   const report = new URLSearchParams(location.hash.slice(1)).get('report')
   if (report === null) workspaceStarted = true
+  // A modal in the top layer still blocks interaction when its parent is hidden.
+  else document.querySelector<HTMLDialogElement>('dialog.run-report[open]')?.close()
   root.render(
     <StrictMode>
       {workspaceStarted && <div hidden={report !== null} inert={report !== null}><App /></div>}
