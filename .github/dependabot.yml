@@ -5,21 +5,37 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      actions-routine:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      frontend-routine:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
     directory: "/backend/server"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      server-routine:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
     directory: "/vscode-extension"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      extension-routine:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]

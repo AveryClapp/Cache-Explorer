@@ -30,6 +30,7 @@ export function generateCacheKey(inputs) {
     hardwareLab: inputs.hardwareLab || {},
     compiler: inputs.compiler || null,
     executor: inputs.executor || 'direct',
+    sandboxImageId: inputs.sandboxImageId,
   };
 
   const stableValue = value => {

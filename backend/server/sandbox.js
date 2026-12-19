@@ -8,8 +8,9 @@
  * - Docker's maintained default seccomp system call filtering
  */
 
-import { spawn } from 'child_process';
-import { writeFile, mkdir, rm } from 'fs/promises';
+import { execFile, spawn } from 'child_process';
+import { chmod, writeFile, mkdir, rm } from 'fs/promises';
+import { promisify } from 'node:util';
 import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { CONFIG } from './config.js';
@@ -22,50 +23,91 @@ const SANDBOX_CONFIG = {
   cpuQuota: 100000,              // 1 full CPU (100000/100000)
   pidLimit: 50,                  // Max processes
   timeout: 45000,                // Max execution time (ms) - compilation + execution + simulation
-  // Security
-  networkDisabled: true,
-  readOnlyRoot: true,
-  noNewPrivileges: true,
-  dropCapabilities: ['ALL'],
 };
 
-function removeContainer(containerName, timeoutMs = 5000) {
-  return new Promise(resolve => {
-    const cleanup = spawn('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutHandle);
-      resolve();
-    };
-    const timeoutHandle = setTimeout(() => {
-      cleanup.kill('SIGKILL');
-      finish();
-    }, timeoutMs);
-    timeoutHandle.unref?.();
-    cleanup.once('close', finish);
-    cleanup.once('error', finish);
-  });
+const exec = promisify(execFile);
+const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
+let imageId;
+const pendingCleanup = new Set();
+const stopping = new Set();
+// An empty listing alone cannot disprove a delayed, unacknowledged create.
+const unconfirmedCreates = new Set();
+const runnerId = process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default';
+const ownerLabel = 'org.hardware-explorer.sandbox=' + runnerId;
+export const sandboxImageId = () => imageId;
+export const cleanupPending = () => stopping.size > 0 || pendingCleanup.size > 0;
+const unavailable = message => Object.assign(new Error(message), { statusCode: 503, type: 'sandbox_unavailable' });
+
+// Fail closed on a previous instance's live containers. Never remove a sibling
+// runner's work on startup. Docker --rm clears exited jobs automatically.
+export async function verifyRunnerIdle(run = docker) {
+  if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(runnerId)) {
+    throw unavailable('Invalid sandbox runner identity');
+  }
+  const { stdout } = await run(['ps', '-aq', '--filter', 'label=' + ownerLabel]);
+  if (stdout.trim()) throw unavailable('Outstanding sandbox jobs. Confirm cleanup before restarting.');
 }
 
-/**
- * Check if Docker is available and the sandbox image exists
- */
-export async function checkSandboxAvailable() {
-  return new Promise((resolve) => {
-    const proc = spawn('docker', ['image', 'inspect', SANDBOX_CONFIG.image], {
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
+const removals = new Map();
+export function confirmRemoval(name, run = docker) {
+  if (!removals.has(name)) {
+    removals.set(name, removeContainer(name, run).finally(() => removals.delete(name)));
+  }
+  return removals.get(name);
+}
 
-    proc.on('close', (code) => {
-      resolve(code === 0);
-    });
+// Cleanup has its own bounded deadline. Never add those retries to a new job.
+export function retryCleanup() {
+  for (const name of pendingCleanup) void confirmRemoval(name).catch(() => {});
+}
 
-    proc.on('error', () => {
-      resolve(false);
-    });
-  });
+export function checkAdmission() {
+  if (!cleanupPending()) return;
+  retryCleanup();
+  throw unavailable('Sandbox cleanup unavailable');
+}
+
+// Refuse further work when the daemon cannot confirm that cancelled runs are gone.
+async function removeContainer(name, run) {
+  pendingCleanup.add(name);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await run(['rm', '-f', name]);
+    } catch {
+      // --rm can race cancellation. Check absence independently of the error message.
+      try {
+        const filter = /^[0-9a-f]{64}$/.test(name) ? 'id=' + name : 'name=^/' + name + '$';
+        const { stdout } = await run(['ps', '-aq', '--filter', filter]);
+        if (stdout.trim() || unconfirmedCreates.has(name)) continue;
+      } catch { continue; }
+    }
+    unconfirmedCreates.delete(name);
+    pendingCleanup.delete(name);
+    return;
+  }
+  console.error('Cannot confirm sandbox removal', name);
+  throw unavailable('Sandbox cleanup unavailable');
+}
+
+// A bounded probe is shared across concurrent health and execution requests.
+let probe;
+let nextProbe = 0;
+export function checkSandboxAvailable(run = docker) {
+  if (!probe || performance.now() >= nextProbe) {
+    nextProbe = Infinity;
+    probe = inspectImage(run).finally(() => { nextProbe = performance.now() + 2000; });
+  }
+  return probe;
+}
+
+async function inspectImage(run) {
+  try {
+    const { stdout } = await run(['image', 'inspect', '--format', '{{.Id}}',
+      imageId ?? process.env.HARDWARE_EXPLORER_SANDBOX_IMAGE ?? SANDBOX_CONFIG.image]);
+    if (!/^sha256:[a-f0-9]{64}$/.test(stdout.trim())) return false;
+    imageId ??= stdout.trim(); // Never follow a retagged image while serving.
+    return imageId === stdout.trim();
+  } catch { return false; }
 }
 
 /**
@@ -86,7 +128,7 @@ export async function checkSandboxAvailable() {
  * @param {Function} options.onProgress - Progress callback
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-export async function runInSandbox(options) {
+export async function runInSandbox(options, run = docker) {
   const {
     code,
     language = 'c',
@@ -109,6 +151,20 @@ export async function runInSandbox(options) {
     SANDBOX_CONFIG.timeout,
   );
 
+  const deadline = Math.min(options.deadline ?? Infinity, performance.now() + executionTimeout);
+  function budget() {
+    if (signal?.aborted) throw { cancelled: true };
+    checkAdmission();
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw { timeout: true, exitCode: 124 };
+    return remaining;
+  }
+  budget();
+  if (!await checkSandboxAvailable(run)) throw unavailable('Sandbox image unavailable');
+  budget();
+  let interrupted = false;
+  let containerId;
+  let creating = false;
   // Create temp directory for this execution
   const execId = randomUUID();
   const containerName = `hardware-explorer-${execId}`;
@@ -121,14 +177,20 @@ export async function runInSandbox(options) {
 
   try {
     // Create temp directory and write source file
-    await mkdir(tempDir, { recursive: true });
-    await writeFile(inputFile, code);
+    await mkdir(tempDir, { mode: 0o700 });
+    await writeFile(inputFile, code, { flag: 'wx', mode: 0o600 });
+    // Only the bind-mounted file is readable by the container UID. Its parent stays private.
+    await chmod(inputFile, 0o444);
 
     if (onProgress) onProgress({ stage: 'preparing' });
 
-    // Build docker run arguments
+    // Create without running user code. Only a confirmed ID can be started.
     const dockerArgs = [
-      'run',
+      'create',
+      '--pull=never',
+      '--label', ownerLabel,
+      '--user', '65532:65532',
+      '--memory-swap', SANDBOX_CONFIG.memoryLimit,
       '--rm',                                           // Remove container after execution
       '--name', containerName,                          // Enables reliable timeout/cancel cleanup
       '--network', 'none',                              // No network access
@@ -146,7 +208,7 @@ export async function runInSandbox(options) {
     dockerArgs.push('-v', `${inputFile}:/workspace/input.${ext}:ro`);
 
     // Add image name
-    dockerArgs.push(SANDBOX_CONFIG.image);
+    dockerArgs.push(imageId);
 
     // Add run.sh positional arguments:
     // CODE_FILE, LANGUAGE, CONFIG, OPT_LEVEL, PREFETCH, SAMPLE_RATE, EVENT_LIMIT, FAST_MODE
@@ -169,9 +231,24 @@ export async function runInSandbox(options) {
 
     if (onProgress) onProgress({ stage: 'compiling' });
 
-    // Run Docker container
+    // Let the bounded create RPC settle on cancellation. Killing the client
+    // cannot cancel a daemon-side create. Recheck the original deadline after it.
+    budget();
+    const blockAdmission = () => stopping.add(containerName);
+    signal?.addEventListener('abort', blockAdmission, { once: true });
+    creating = true;
+    try {
+      const { stdout } = await run(dockerArgs);
+      if (!/^[0-9a-f]{64}$/.test(stdout.trim())) throw unavailable('Invalid container ID');
+      containerId = stdout.trim();
+      creating = false;
+    } finally {
+      signal?.removeEventListener('abort', blockAdmission);
+    }
+
     const result = await new Promise((resolve, reject) => {
-      const proc = spawn('docker', dockerArgs);
+      const remaining = budget();
+      const proc = spawn('docker', ['start', '--attach', containerId]);
 
       const stdoutChunks = [];
       const stderrChunks = [];
@@ -179,18 +256,16 @@ export async function runInSandbox(options) {
       let timedOut = false;
       let aborted = false;
       let outputExceeded = false;
-      let containerCleanup = Promise.resolve();
-      let stopRequested = false;
       const stopContainer = () => {
-        if (stopRequested) return;
-        stopRequested = true;
-        containerCleanup = removeContainer(containerName);
+        if (interrupted) return;
+        interrupted = true;
+        stopping.add(containerName);
         proc.kill('SIGKILL');
       };
       const timeoutHandle = setTimeout(() => {
         timedOut = true;
         stopContainer();
-      }, executionTimeout);
+      }, remaining);
       timeoutHandle.unref?.();
 
       const abortHandler = () => {
@@ -234,10 +309,10 @@ export async function runInSandbox(options) {
         }
       });
 
-      proc.on('close', async (exitCode) => {
+      const onClose = (exitCode) => {
+        if (exitCode !== 0) stopping.add(containerName);
         clearTimeout(timeoutHandle);
         signal?.removeEventListener('abort', abortHandler);
-        await containerCleanup;
         const stdout = Buffer.concat(stdoutChunks).toString();
         const stderr = Buffer.concat(stderrChunks).toString();
         if (timedOut || exitCode === 124) {
@@ -261,23 +336,29 @@ export async function runInSandbox(options) {
         } else {
           reject({ stdout, stderr, exitCode });
         }
-      });
-
-      proc.on('error', (err) => {
+      };
+      proc.once('close', onClose);
+      proc.once('error', (err) => {
+        proc.off('close', onClose);
         clearTimeout(timeoutHandle);
         signal?.removeEventListener('abort', abortHandler);
         reject(err);
       });
     });
 
+    containerId = undefined; // Successful exit is auto-removed by Docker.
     if (onProgress) onProgress({ stage: 'done' });
 
     return result;
 
   } finally {
-    await removeContainer(containerName);
-    // Cleanup temp directory
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    if (creating) unconfirmedCreates.add(containerName);
+    stopping.delete(containerName);
+    try {
+      if (creating || containerId) await confirmRemoval(containerId ?? containerName, run);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }
 

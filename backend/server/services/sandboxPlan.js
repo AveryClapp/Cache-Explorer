@@ -1,5 +1,5 @@
 import { comparisonFidelity, experimentReport } from './comparison.js';
-import { runInSandbox } from '../sandbox.js';
+import { runInSandbox, sandboxImageId } from '../sandbox.js';
 import { CONFIG } from '../config.js';
 import { normalizeEventLimit, sandboxSource, normalizeRequestTimeout, validateWorkPlan } from './requestValidation.js';
 
@@ -49,7 +49,7 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
   const failures = [];
   const caveats = ['Each profile runs in a separate sandbox. Program inputs and execution must be deterministic for comparable results.'];
   const provenance = { resultKind: experiment ? 'hardware-experiment' : 'hardware-comparison',
-    executor: 'sandbox', configs, caveats };
+    executor: 'sandbox', sandboxImageId: sandboxImageId(), configs, caveats };
   let stopped;
   for (const [index, variant] of plans.entries()) {
     const input = inputs[index];
@@ -62,17 +62,18 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
       if (timeout <= 0) stopped = 'timeout';
       if (remaining <= 0) stopped = 'resource_limit';
       if (stopped) {
-        failures.push({ variant: variant.id, config, type: stopped });
+        failures.push({ variant: variant.id, config, type: stopped, skipped: true });
         continue;
       }
       let data;
       try {
-        const { stdout, stderr } = await execute({ ...input, config, signal, timeout, maxOutputBytes: remaining });
+        const { stdout, stderr } = await execute({ ...input, config, signal, timeout, deadline, maxOutputBytes: remaining });
         remaining -= Buffer.byteLength(stdout) + Buffer.byteLength(stderr);
         if (remaining < 0) throw { resourceLimit: true };
         data = JSON.parse(stdout);
       } catch (err) {
         // Failed processes can consume their entire output allowance. Stop the plan.
+        if (err.statusCode === 503) throw err;
         stopped = err.cancelled ? 'cancelled' : err.timeout ? 'timeout' : err.resourceLimit ? 'resource_limit' : 'sandbox_error';
         failures.push({ variant: variant.id, config, type: stopped });
         continue;

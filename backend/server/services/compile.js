@@ -1,7 +1,7 @@
 import { getCompiler } from '../compilers.js';
 import { CONFIG } from '../config.js';
 import { getHardwareProfile } from '../hardwareProfiles.js';
-import { runInSandbox, parseSandboxError } from '../sandbox.js';
+import { runInSandbox, parseSandboxError, sandboxImageId } from '../sandbox.js';
 import { createErrorResponse } from './errorParser.js';
 import { hardwareLabArgs, validateHardwareLabRequest } from './hardwareLab.js';
 import { runProcess } from './processRunner.js';
@@ -62,7 +62,7 @@ export function prepareCompile(body, sandbox) {
   const options = {
     config, language, optLevel, prefetch: body.prefetch ?? 'none', sampleRate: body.sample ?? 1,
     eventLimit: normalizeEventLimit(body.limit), fastMode: body.fast === true, segmentCaching: body.cacheSegments === true,
-    sandbox,
+    sandbox, ...(sandbox && { sandboxImageId: sandboxImageId() }),
   };
   const compiler = !sandbox && body.compiler ? getCompiler(body.compiler) : null;
   const cacheInputs = {

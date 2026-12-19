@@ -1,8 +1,9 @@
 // Requires the production sandbox image built by docker/build-image.sh.
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { runSandboxPlan } from '../../backend/server/services/sandboxPlan.js'
-import { runInSandbox } from '../../backend/server/sandbox.js'
+import { checkAdmission, cleanupPending, runInSandbox, verifyRunnerIdle } from '../../backend/server/sandbox.js'
 
 const code = `
 #include <stdio.h>
@@ -17,6 +18,27 @@ int main(void) {
   return 200;
 }`
 const decorate = (data, options) => { data.sandbox = options.sandbox }
+
+test('restart rejects outstanding jobs owned by this runner', async () => {
+  const label = 'org.hardware-explorer.sandbox=' + (process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default')
+  const id = execFileSync('docker', ['create', '--label', label, 'cache-explorer-sandbox:latest'], { encoding: 'utf8' }).trim()
+  try {
+    await assert.rejects(verifyRunnerIdle(), { statusCode: 503 })
+  } finally {
+    execFileSync('docker', ['rm', id])
+  }
+  await verifyRunnerIdle()
+})
+
+test('the unprivileged sandbox can read input with a private host umask', async () => {
+  const previous = process.umask(0o077)
+  try {
+    const result = await runInSandbox({ code, defines: ['COUNT=16'] })
+    assert.ok(JSON.parse(result.stdout).traceCompleteness.endMarker)
+  } finally {
+    process.umask(previous)
+  }
+})
 
 test('real containers honor variant defines and provide complete traces', async () => {
   const report = await runSandboxPlan({ code }, ['educational', 'intel'],
@@ -37,6 +59,7 @@ test('output budget terminates a real sandbox and skips pending profiles', async
   const report = await runSandboxPlan({ code }, ['educational', 'intel'], ['one:COUNT=8'],
     null, decorate, options => runInSandbox({ ...options, maxOutputBytes: 128 }))
   assert.deepEqual(report.failures.map(f => f.type), ['resource_limit', 'resource_limit'])
+  assert.equal(report.failures[1].skipped, true)
   assert.deepEqual(report.summary, [])
 })
 
@@ -50,13 +73,23 @@ test('inner sandbox deadline rejects partial output but exit status 124 is valid
 })
 
 test('timeouts and user cancellation terminate a running container', async () => {
+  const containers = () => execFileSync('docker', ['ps', '-aq', '--filter', 'name=^/hardware-explorer-'], { encoding: 'utf8' }).trim().split('\n')
+  const before = new Set(containers())
   const options = { code: 'int main(void) { for (;;) {} }', eventLimit: 50 }
   await assert.rejects(runInSandbox({ ...options, timeout: 1500 }), err => err.timeout === true)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 1500)
+  let blocked = false
+  const timer = setTimeout(() => {
+    controller.abort()
+    blocked = cleanupPending()
+    assert.throws(checkAdmission, { statusCode: 503 })
+  }, 1500)
   try {
     await assert.rejects(runInSandbox({ ...options, signal: controller.signal }), err => err.cancelled === true)
   } finally {
     clearTimeout(timer)
   }
+  assert.ok(blocked)
+  assert.equal(cleanupPending(), false)
+  assert.deepEqual(containers().filter(id => id && !before.has(id)), [])
 })
