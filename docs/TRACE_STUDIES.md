@@ -13,7 +13,7 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
 - Each letter denotes a core. Commas separate sockets. Threads map to cores
   round-robin in order of first data access or prefetch record. P and E select hypothetical
   32 KiB and 16 KiB eight-way private L1 caches with 64-byte lines. A store
-  invalidates peer copies. There is no migration, SMT, shared LLC, power
+  invalidates peer copies. There is no migration, SMT, shared LLC, package power
   model or vendor scheduler.
 - A page belongs to the first socket that accesses any part of its 4 KiB.
   Each private demand miss goes directly to that home. Each socket records
@@ -22,7 +22,7 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
   physical bandwidth. Change placement to isolate sensitivity to locality.
 - `--combine-stores 4` explores treating non-atomic stores as a stream.
   Per-core FIFO buffers coalesce byte masks within a line and flush on full
-  coverage, replacement, a demand read or atomic access on the core, or EOF.
+  coverage, replacement, a demand read or atomic access on the core, a\n  peer demand to the same line, or EOF. Compare-exchange records are\n  rejected because the format omits the write outcome.
   Count differences are hypothetical write transactions. They do not change
   the independent demand-cache model or predict write-back traffic.
 - `--speculative-prefetches` treats explicit prefetch records as candidate
@@ -35,3 +35,16 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
 The model rejects known truncation and stops at two million events or line
 accesses, 262,144 pages or 65,536 thread IDs. A legacy input with no trailer
 has unknown coverage. Keep the original capture metadata with each run.
+
+### Time and energy assumptions
+
+`coreTypes` totals demand accesses and misses for each core class. To study
+a specific elapsed interval, pass `--elapsed-ns N` (up to four billion ns).
+Use a matching, unsampled trace. Each home socket reports demand fill bytes
+divided by that duration in decimal GB/s. No duration means no reported rate.
+
+Optionally supply **both** `--p-pj` and `--e-pj` with your assumed picojoules
+per demand line access. Counts times those coefficients give access energy
+per core class. Dividing picojoules by nanoseconds yields milliwatts.
+These estimates omit idle, compute, shared fabric and DRAM costs. No coefficient
+is inferred from a CPU name. Change one input at a time and document its source.

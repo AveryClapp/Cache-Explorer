@@ -24,17 +24,23 @@ struct Options {
   std::string layout = "PE,PE";
   unsigned local = 180, remote = 300, buffers = 0;
   bool speculative = false;
+  unsigned elapsed_ns = 0, p_pj = 0, e_pj = 0;
   explicit Options(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string option = argv[i];
       if (option == "--speculative-prefetches") speculative = true;
       else if (i + 1 >= argc) throw std::invalid_argument("expected option value");
+      else if (option == "--elapsed-ns") elapsed_ns = number(argv[++i], 4000000000u);
+      else if (option == "--p-pj") p_pj = number(argv[++i], 1000000);
+      else if (option == "--e-pj") e_pj = number(argv[++i], 1000000);
       else if (option == "--layout") layout = argv[++i];
       else if (option == "--local") local = number(argv[++i], 100000);
       else if (option == "--remote") remote = number(argv[++i], 100000);
       else if (option == "--combine-stores") buffers = number(argv[++i], 8);
       else throw std::invalid_argument("unknown option");
     }
+    if ((p_pj == 0) != (e_pj == 0))
+      throw std::invalid_argument("specify both per-access energy assumptions");
     if (layout.empty() || layout.size() > 63 || layout.front() == ',' || layout.back() == ',' ||
         layout.find(",,") != std::string::npos || layout.find_first_not_of("PE,") != std::string::npos ||
         layout.size() - std::count(layout.begin(), layout.end(), ',') > 32)
@@ -85,6 +91,14 @@ struct Core {
     pending.clear();
   }
 
+  void flush_line(uint64_t address) {
+    auto it = std::find_if(pending.begin(), pending.end(), [address](const auto &b) { return b.base == address; });
+    if (it != pending.end()) {
+      ++flushes;
+      pending.erase(it);
+    }
+  }
+
   void discard(uint64_t address) {
     unused += outstanding.erase(address);
     l1.invalidate(address);
@@ -113,6 +127,7 @@ public:
 
   void observe(const TraceEvent &event) {
     if (event.is_branch || event.is_icache) return;
+    if (event.is_cmpxchg) throw std::invalid_argument("compare-exchange outcome is absent from this trace");
     const size_t next = placement.size() % cores.size();
     auto &core = cores[placement.emplace(event.thread_id, next).first->second];
     if (placement.size() > 65536) throw std::length_error("too many threads");
@@ -133,7 +148,9 @@ public:
           }
           return;
         }
-        const bool atomic = event.is_atomic || event.is_rmw || event.is_cmpxchg;
+        // Peer demand makes pending bytes visible before a later store can combine.
+        if (opt.buffers) for (auto &other : cores) if (&other != &core) other.flush_line(base);
+        const bool atomic = event.is_atomic || event.is_rmw;
         if (opt.buffers && write && !atomic) {
           const auto offset = unsigned(part.access_address - base);
           const auto bytes = std::min<uint64_t>(64-offset, range.end_address()-part.access_address+1);
@@ -184,10 +201,31 @@ public:
                 << ",\"flushes\":" << c.flushes << ",\"fullLines\":" << c.full
                 << ",\"mergedFragments\":" << c.fragments-c.flushes << '}';
     }
+    std::cout << "],\"coreTypes\":[";
+    for (char kind : {'P', 'E'}) {
+      uint64_t accesses = 0, misses = 0, count = 0;
+      for (const auto &c : cores) if (c.kind == kind) {
+        ++count;
+        accesses += c.accesses;
+        misses += c.misses;
+      }
+      if (kind == 'E') std::cout << ',';
+      std::cout << "{\"kind\":\"" << kind << "\",\"cores\":" << count
+                << ",\"accesses\":" << accesses << ",\"misses\":" << misses;
+      if (opt.p_pj) {
+        const auto cost = kind == 'P' ? opt.p_pj : opt.e_pj;
+        std::cout << ",\"assumedPjPerAccess\":" << cost << ",\"accessEnergyPj\":" << accesses * cost;
+        if (opt.elapsed_ns) std::cout << ",\"accessPowerMw\":" << double(accesses * cost) / opt.elapsed_ns;
+      }
+      std::cout << '}';
+    }
     std::cout << "],\"sockets\":[";
     for (const auto &s : sockets) {
       if (&s != sockets.data()) std::cout << ',';
-      std::cout << "{\"localBytes\":" << s.local*64 << ",\"crossSocketBytes\":" << s.remote*64 << '}';
+      std::cout << "{\"localBytes\":" << s.local*64 << ",\"crossSocketBytes\":" << s.remote*64;
+      if (opt.elapsed_ns) std::cout << ",\"intervalNs\":" << opt.elapsed_ns << ",\"demandGBps\":"
+                                    << (s.local + s.remote) * 64.0 / opt.elapsed_ns;
+      std::cout << '}';
     }
     std::cout << "],\"threads\":[";
     for (const auto &pair : placement) {
