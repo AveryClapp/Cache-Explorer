@@ -22,6 +22,12 @@ function load(fallback: Snapshot[] = []) {
   try { return read(localStorage.getItem(key)).slice(0, 6) } catch { return fallback }
 }
 
+// Preserve visible punctuation without introducing links, mentions or table cells.
+function markdownCell(value: string) {
+  return value.replace(/[\r\n]+/g, ' ').replace(/[\\`*_~[\]<>|&@#!]/g,
+    char => '&#' + char.charCodeAt(0) + ';')
+}
+
 function table(runs: Snapshot[]) {
   const first = runs[0]
   return [
@@ -146,7 +152,7 @@ export function RunReport({ current, selected, close, sources }: {
     const rows = table(runs)
     if (markdown) rows.splice(1, 0, rows[0].map(() => '---'))
     const text = markdown ? 'Simulator estimates · changes from first column\n\n' + rows.map(row =>
-      '| ' + row.map(s => s.replace(/[^\p{L}\p{N} .%()+−-]/gu, ' ')).join(' | ') + ' |').join('\n')
+      '| ' + row.map(markdownCell).join(' | ') + ' |').join('\n')
       : location.origin + location.pathname + '#report=' + encodeURIComponent(JSON.stringify(runs))
     try {
       await navigator.clipboard.writeText(text)

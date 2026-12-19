@@ -708,7 +708,7 @@ function App() {
 
   // Capture the exact shortcuts before Monaco consumes them as editor commands.
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (document.querySelector('.shared-report')) return
+    if (document.querySelector('.shared-report, dialog.run-report[open]')) return
     const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     if (!primary || e.isComposing || e.altKey || e.shiftKey) return
     if (!isEmbedMode && e.code === 'KeyK') {
