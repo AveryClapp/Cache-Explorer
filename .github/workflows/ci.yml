@@ -73,6 +73,11 @@ jobs:
       - name: Run simulator tests
         run: ctest --test-dir backend/cache-simulator/build --output-on-failure --no-tests=error
 
+      - name: Check offline trace studies
+        run: |
+          cmake --build backend/cache-simulator/build --target hardware-explorer-study
+          python3 tests/integration/check-trace-study.py
+
       - name: Check trace pipes, buffer boundaries and streaming output
         run: python3 tests/integration/check-trace-input.py backend/cache-simulator/build/cache-sim
 

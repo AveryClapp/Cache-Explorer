@@ -22,7 +22,9 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
   physical bandwidth. Change placement to isolate sensitivity to locality.
 - `--combine-stores 4` explores treating non-atomic stores as a stream.
   Per-core FIFO buffers coalesce byte masks within a line and flush on full
-  coverage, replacement, a demand read or atomic access on the core, a\n  peer demand to the same line, or EOF. Compare-exchange records are\n  rejected because the format omits the write outcome.
+  coverage, replacement, a demand read or atomic access on the core, a
+  peer demand to the same line, or EOF. Compare-exchange records are
+  rejected because the format omits the write outcome.
   Count differences are hypothetical write transactions. They do not change
   the independent demand-cache model or predict write-back traffic.
 - `--speculative-prefetches` treats explicit prefetch records as candidate
