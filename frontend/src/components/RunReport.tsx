@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import type { Snapshot } from '../utils/snapshot'
+import { sourceBasename } from '../utils/sourcePath'
+import type { Snapshot, ReportSources } from '../utils/snapshot'
 import { csvRow, downloadText } from '../utils/export'
 
 const key = 'hardware-explorer-summaries-v1'
@@ -13,6 +14,7 @@ function read(value: string | null): Snapshot[] {
     return data.filter(r => r && [r.label, r.setup, r.quality].every(s => typeof s === 'string' && s.length <= 128)
       && Array.isArray(r.values) && r.values.length === metrics.length
       && r.values.every((n: unknown) => n === null || Number.isFinite(n)))
+      .map(({ label, setup, quality, values }) => ({ label, setup, quality, values }))
   } catch { return [] }
 }
 
@@ -64,10 +66,46 @@ export function SharedReport({ encoded }: { encoded: string }) {
   </main>
 }
 
-export function RunReport({ current, selected, close }: {
+// Bound work to a linear scan. A single changed span may include unchanged lines.
+function changedSpan(before: string, after: string) {
+  const a = before.split('\n'), b = after.split('\n')
+  let start = 0, tail = 0
+  const length = Math.min(a.length, b.length)
+  while (start < length && a[start] === b[start]) start++
+  while (tail < length - start && a[a.length - tail - 1] === b[b.length - tail - 1]) tail++
+  const block = (lines: string[], prefix: string) => lines.slice(start, lines.length - tail)
+    .map((line, i) => `${prefix} ${i + start + 1}  ${line}`)
+  return [...block(a, '−'), ...block(b, '+')].join('\n')
+}
+
+function SourceAppendix({ sources }: { sources: ReportSources }) {
+  const changes = sources[0].files.map((a, i) => {
+    const b = sources[1].files[i]
+    if (a.code === b.code) return null
+    return <section key={a.id}><h4>{sourceBasename(a.name)}</h4>
+      <pre>{changedSpan(a.code, b.code)}</pre></section>
+  })
+  return <section>
+    <h3>Current split · source appendix</h3>
+    <p>Up to five reported lines per run by L1 misses. See the coverage row for trace limits.</p>
+    {sources.map(({ lines }, i) => {
+      const top = [...(lines ?? [])].filter(l => l.misses > 0).sort((a, b) => b.misses - a.misses).slice(0, 5)
+      return <section key={i}>
+        <h4>Run {i ? 'B' : 'A'}</h4>
+        {top.length ? <ol>{top.map(({ file, line, misses }, j) =>
+          <li key={j}>{sourceBasename(file)}:{line} · {misses.toLocaleString()} misses</li>)}</ol> : <p>No hot lines reported.</p>}
+      </section>
+    })}
+    {changes.some(Boolean) ? <><p>Changed spans from A (−) to B (+). Unchanged lines within a span are included.</p>{changes}</> : <p>Identical source.</p>}
+  </section>
+}
+
+export function RunReport({ current, selected, close, sources }: {
+  sources?: ReportSources
   current: Snapshot[]; selected: number; close: () => void
 }) {
   const [saved, setSaved] = useState(load)
+  const [includeSource, setIncludeSource] = useState(false)
   const [message, setMessage] = useState('')
   const sheet = useRef<HTMLDivElement>(null)
   const runs = [...saved, ...current]
@@ -98,11 +136,18 @@ export function RunReport({ current, selected, close }: {
     downloadText('comparison.html', `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>Hardware Explorer comparison</title><style>body{font:1rem system-ui;margin:3%}table{border-collapse:collapse;width:100%}
-th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhere}th:first-child{text-align:left}meter{display:block;width:100%}
+th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhere}th:first-child{text-align:left}meter{display:block;width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 @media print{@page{size:landscape}body{font-size:9pt}}</style><body>Hardware Explorer · ${new Date().toISOString()}${content}</body></html>`, 'text/html')
   }
   return <dialog className="run-report" aria-label="Run comparison" ref={el => { if (el && !el.open) el.showModal() }} onClose={close}>
-    <div ref={sheet}><Sheet runs={runs} /></div>
+    <div ref={sheet}>
+      <Sheet runs={runs} />
+      {sources && includeSource && <SourceAppendix sources={sources} />}
+    </div>
+    {sources && <label className="report-opt-in">
+      <input type="checkbox" checked={includeSource} onChange={e => setIncludeSource(e.target.checked)} />
+      Include source changes and hot lines in local HTML only
+    </label>}
     <div className="report-controls">
       <button className="btn" disabled={saved.length >= 6} onClick={pin}>Save {current[selected].label}</button>
       {saved.length > 0 && <button className="btn" onClick={() => save([])}>Clear saved runs</button>}
@@ -112,6 +157,6 @@ th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhe
       <button className="btn" onClick={() => copy(false)}>Copy report link</button>
       <button className="btn" onClick={close}>Done</button>
     </div>
-    <p role="status">{message || 'Up to six saved summaries. Links include all visible labels and values, without source. They do not expire.'}</p>
+    <p role="status">{message || 'Up to six saved summaries. Links contain summary labels, settings and metrics only. They do not expire.'}</p>
   </dialog>
 }

@@ -1297,7 +1297,11 @@ function App() {
 
   const resultActions = (
     <div className="results-actions">
-      {result && <ExportMenu reports={reports} selected={showB && reports?.length === 2 ? 1 : 0} onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
+      {result && <ExportMenu reports={reports}
+        sources={reports?.length === 2 && paired ? [
+          { files, lines: paired.a.hotLines }, { files: otherFiles, lines: paired.b.hotLines },
+        ] : undefined}
+        selected={showB && reports?.length === 2 ? 1 : 0} onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
       {isEmbedMode && <button className="btn btn-small btn-primary" onClick={isLoading ? cancelAnalysis : runAnalysis}>
         {isLoading ? 'Cancel' : 'Run analysis'}
       </button>}

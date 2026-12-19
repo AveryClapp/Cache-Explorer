@@ -128,5 +128,8 @@
 }
 .run-report th:first-child { text-align: left; position: sticky; left: 0; background: var(--panel); }
 .run-report meter { display: block; width: 100%; }
+.run-report pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-code); }
+.run-report ol { padding-inline-start: var(--space-6); margin-bottom: var(--space-3); }
+.report-opt-in { display: flex; align-items: center; gap: var(--space-2); margin-block: var(--space-4); }
 .report-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .shared-report { margin: 5vh auto; }

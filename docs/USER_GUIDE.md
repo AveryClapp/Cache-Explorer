@@ -108,3 +108,8 @@ It does not upload the program, require sign-in or expire. Treat the link as
 public, including any labels you typed. A recipient sees a static, unverified
 summary without running the program. **Clear saved runs** clears local history
 only. To produce a PDF, download HTML, open it and choose Print → Save as PDF.
+
+For a fresh split, select **Include source changes and hot lines** to add a
+local HTML appendix. It shows the full span between the first and last change
+in each modified file. Treat that HTML and any PDF made from it as source code.
+Links, saved summaries, CSV and Markdown exclude this appendix.

@@ -1,6 +1,8 @@
-import type { CacheResult } from '../types'
+import type { CacheResult, FileTab, HotLine } from '../types'
 import { canCompare, coverageIssue, estimatedCycles, executionMetrics, l1Misses, memoryMisses } from '../utils/resultQuality'
 
+// Local-only. Keep separate from the serialized summary.
+export type ReportSources = { files: FileTab[]; lines: HotLine[] }[]
 export type Snapshot = { label: string; setup: string; quality: string; values: (number | null)[] }
 
 export function snapshot(result: CacheResult, label: string, setup: string): Snapshot {
