@@ -22,7 +22,8 @@ jq '{traceCompleteness, l1: .levels.l1d}' columns.json rows.json
 | Rows | 248,164 | 9,614 | 95.3% |
 
 The event count also changed substantially. Inspect the optimized code before
-attributing all the improvement to cache locality. Check the end marker and both event counts before comparing runs.\nA shortened trace covers a different fraction of each traversal.
+attributing all the improvement to cache locality. Check the end marker and both event counts before comparing runs.
+A shortened trace covers a different fraction of each traversal.
 
 ## Matrix traversal · isolate one change
 
