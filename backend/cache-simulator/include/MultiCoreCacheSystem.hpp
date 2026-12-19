@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -20,7 +21,7 @@ struct FalseSharingEvent {
   uint32_t line;
   uint32_t thread_id;
   bool is_write;
-  uint8_t repeats = 1;
+  uint64_t repeats = 1;
   uint32_t byte_offset;
 
   FalseSharingEvent() = default;
@@ -35,6 +36,8 @@ struct FalseSharingReport {
   std::vector<FalseSharingEvent> accesses;
   uint64_t total_accesses = 0;
   uint32_t invalidation_count = 0;
+  // Accesses after the fixed sample window, grouped by thread.
+  std::vector<FalseSharingEvent> overflow;
 };
 
 struct MultiCoreStats {
@@ -43,6 +46,7 @@ struct MultiCoreStats {
   CacheStats l3;
   uint64_t coherence_invalidations = 0;
   uint64_t false_sharing_events = 0;
+  bool false_sharing_limited = false;
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
 };
 
@@ -82,6 +86,7 @@ private:
   };
   struct LineHistory {
     std::vector<LineAccess> samples;
+    std::unique_ptr<std::unordered_map<uint32_t, FalseSharingEvent>> overflow;
     uint64_t total_accesses = 0;
     void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
     bool multiple_threads = false;
@@ -95,6 +100,8 @@ private:
   static constexpr size_t max_prefetched_lines_per_core = 65536;
   std::unordered_map<uint64_t, LineHistory> line_accesses;
   std::unordered_set<uint64_t> false_sharing_lines;
+  std::deque<uint64_t> history_order;
+  bool false_sharing_limited = false;
 
   uint64_t coherence_invalidations = 0;
   uint64_t false_sharing_count = 0;

@@ -102,9 +102,10 @@ The portable normalizer has separate Linux and macOS coverage.
 
 ## Legacy Linux x86-64 path
 
-`cache_profiler.cpp` and the Unix `backend/scripts/cache-explore-pin` wrapper
-remain unchanged for compatibility. They are separate from the new Windows
-adapter and are not covered by its verification.
+The Unix `backend/scripts/cache-explore-pin` wrapper sets `--max` to the
+simulator ceiling of 2,000,000 events by default and accepts smaller positive
+limits. It preserves explicitly named trace files. The legacy `cache_profiler.cpp`
+recorder is separate from the Windows adapter and its verification.
 
 This directory does not currently include the legacy makefile, so the former
 `make PIN_ROOT=...` instructions are not a working fresh-install recipe.

@@ -30,6 +30,7 @@ export interface TLBHierarchyStats {
 export interface CoherenceStats {
   invalidations: number
   falseSharingEvents: number
+  falseSharingLimited?: boolean
 }
 
 export interface PrefetchStats {

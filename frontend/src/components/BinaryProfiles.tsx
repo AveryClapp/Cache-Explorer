@@ -66,8 +66,8 @@ export function BinaryProfiles({ bundle, onChange }: { bundle: HotspotBundle | n
     </div> : <>
       <div className="binary-provenance" aria-label="Capture and model provenance">
         <div><span>CPU model</span><strong>{bundle.profile.displayName}</strong><small>{bundle.profile.modelConfidence} · modeled, not measured</small></div>
-        <div><span>Capture</span><strong>{bundle.capture.kind} · x86</strong><small>Sampling 1 in {number(bundle.capture.sampleRate)} · limit {number(bundle.capture.eventLimit)}</small></div>
-        <div><span>Coverage</span><strong>{bundle.capture.truncated ? 'Event limit reached' : 'Capture completed'}</strong><small>{number(bundle.codeHotspots.length)} ranked sites · subset only</small></div>
+        <div><span>Capture</span><strong>{bundle.capture.kind} · x86</strong><small>Sampling 1 in {number(bundle.capture.sampleRate)} · limit {bundle.capture.eventLimit ? number(bundle.capture.eventLimit) : 'unknown'}</small></div>
+        <div><span>Coverage</span><strong>{bundle.capture.truncated ? 'Event limit reached' : bundle.capture.eventLimit ? 'Capture completed' : 'Coverage unknown'}</strong><small>{number(bundle.codeHotspots.length)} ranked sites · subset only</small></div>
       </div>
       <details className="binary-notes"><summary>Limits, confidence, and sharing privacy</summary>
         <ul>{bundle.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>

@@ -44,4 +44,9 @@ assert.throws(() => importBinaryProfile('{"capture":null}'))
 assert.throws(() => importBinaryProfile('x'.repeat(16 * 1024 * 1024 + 1)))
 const clang = structuredClone(original); clang.capture.kind = 'clang-cl'
 assert.equal(importBinaryProfile(JSON.stringify(clang)).codeHotspots[0].lookup.rva, '0x10ff')
+clang.capture.eventLimit = 0
+clang.capture.truncated = false
+assert.equal(importBinaryProfile(JSON.stringify(clang)).capture.eventLimit, 0)
+reject(b => b.capture.eventLimit = -1)
+reject(b => b.capture.eventLimit = 2000001)
 console.log('Binary bundle schema, privacy, identity, metrics, grouping and capture-specific lookup tests passed.')

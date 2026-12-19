@@ -1,6 +1,8 @@
 #include "../include/MultiCoreTraceProcessor.hpp"
 #include "../profiles/CacheConfig.hpp"
 #include <cassert>
+#include <sstream>
+#include "../include/JsonOutput.hpp"
 #include <iostream>
 
 CacheConfig make_test_l1_config() {
@@ -95,6 +97,23 @@ void test_false_sharing_history_is_sampled_and_counted() {
   std::cout << "[PASS] test_false_sharing_history_is_sampled_and_counted\n";
 }
 
+void test_sharing_after_initialization() {
+  MultiCoreCacheSystem cache(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+  for (uint64_t i = 0; i < 65536; ++i) cache.write(i * 64, 1, "init.c", 1);
+  for (int i = 0; i < 100; ++i) cache.write(0x400000, 1, "a.c", 2);
+  for (int i = 0; i < 100; ++i) cache.write(0x400004, 2, "b.c", 3);
+  cache.write(0x400008, 3, "c.c", 4);
+  const auto reports = cache.get_false_sharing_reports(true);
+  assert(reports.size() == 1 && reports[0].total_accesses == 201);
+  assert(cache.get_stats().false_sharing_limited);
+  std::ostringstream json;
+  JsonOutput::write_false_sharing(json, reports);
+  const auto text = json.str();
+  const std::string count = "\"count\": 100}";
+  assert(text.find(count) != std::string::npos && text.find(count) != text.rfind(count));
+  assert(text.find("\"count\": 1}") != std::string::npos);
+}
+
 void test_repeated_sharing_witness() {
   MultiCoreTraceProcessor processor(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
   for (int i = 0; i < 65; ++i) processor.process(*parse_trace_event("S 0x1000 4 a.c:1 T1"));
@@ -146,6 +165,7 @@ int main() {
   test_hot_line_ties_and_threads();
   test_resident_sharers();
   test_repeated_sharing_witness();
+  test_sharing_after_initialization();
   std::cout << "=== Multi-Core Trace Processor Tests ===\n\n";
 
   test_false_sharing_preserves_byte_offsets();

@@ -624,11 +624,13 @@ void JsonOutput::write_false_sharing(std::ostream& out,
 
         struct Samples { const FalseSharingEvent *first = nullptr; size_t count = 0; };
         std::unordered_map<uint32_t, Samples> by_thread;
-        for (const auto& a : fs.accesses) {
+        auto count_access = [&](const FalseSharingEvent& a) {
             auto &samples = by_thread[a.thread_id];
             if (!samples.first) samples.first = &a;
             samples.count += a.repeats;
-        }
+        };
+        for (const auto& a : fs.accesses) count_access(a);
+        for (const auto& a : fs.overflow) count_access(a);
 
         bool first_thread = true;
         for (const auto& [tid, samples] : by_thread) {
@@ -803,9 +805,10 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
 // ========== Coherence Statistics ==========
 
 void JsonOutput::write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                       uint64_t false_sharing_events) {
+                                       uint64_t false_sharing_events, bool limited) {
     out << "  \"coherence\": {\n";
     out << "    \"invalidations\": " << invalidations << ",\n";
+    if (limited) out << "    \"falseSharingLimited\": true,\n";
     out << "    \"falseSharingEvents\": " << false_sharing_events << "\n";
     out << "  },\n";
 }

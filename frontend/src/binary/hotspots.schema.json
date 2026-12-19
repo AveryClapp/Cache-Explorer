@@ -36,7 +36,8 @@
         },
         "eventLimit": {
           "type": "integer",
-          "minimum": 1,
+          "description": "Zero means the capture limit is unknown for an offline trace.",
+          "minimum": 0,
           "maximum": 2000000
         },
         "truncated": {

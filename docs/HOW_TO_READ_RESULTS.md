@@ -109,6 +109,12 @@ Green indicates a reduction and red indicates an increase.
 Total stalls include all modeled stall sources,
 so a different line can lead the list for a specific bottleneck.
 
+For multicore runs the simulator tracks up to 65,536 cache lines at once.
+It keeps detected false sharing and recycles the oldest unconfirmed lines.
+When `coherence.falseSharingLimited` is true, detection is partial. Thread
+counts include all accesses in each retained history, even when the example
+locations are sampled.
+
 **Limited**, **Incomplete** and **Sampled** describe trace coverage. These
 runs can help locate hot lines, but they do not support speedup claims.
 In **Split**, check both reports before interpreting the B − A column.

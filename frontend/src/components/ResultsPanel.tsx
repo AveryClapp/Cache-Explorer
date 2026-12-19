@@ -87,8 +87,8 @@ interface ResultsPanelProps {
   onSetup: () => void
   config: string
   customConfig: CustomCacheConfig
-  onCompareCPUs: () => void
-  onOpenLab: () => void
+  onCompareCPUs?: () => void
+  onOpenLab?: () => void
   onSplit?: () => void
   comparison?: ReactNode
   secondary: boolean
@@ -155,7 +155,7 @@ export function ResultsPanel({
             {result.events === 0
               ? <p role="status">No events were recorded. Try running without sampling.</p>
               : result.summary && <BottleneckSummaryPanel files={files} onJump={onJump} summary={result.summary} execution={result.subsystems?.execution ?? result.execution} coverage={coverageIssue(result)} />}
-            {!secondary && <div className="report-actions">
+            {!secondary && onCompareCPUs && onOpenLab && <div className="report-actions">
               {onSplit && <button className="text-action" onClick={onSplit}><Icon name="compare" />Split editor</button>}
               <button className="text-action" onClick={onCompareCPUs}><Icon name="cpu" />Compare CPUs</button>
               <button className="text-action" onClick={onOpenLab}><Icon name="tune" />Hardware Lab</button>
@@ -177,6 +177,11 @@ export function ResultsPanel({
             <MetricCards result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
             {result.suggestions && <SuggestionsPanel suggestions={result.suggestions} />}
 
+            {result.coherence?.falseSharingLimited && (
+              <p role="status" className="trace-completeness-notice warning">
+                False sharing history reached its limit. Some shared lines and earlier accesses may be missing.
+              </p>
+            )}
             {result.coherence && result.coherence.falseSharingEvents > 0 && !result.falseSharing?.length && (
               <div className="panel warning">
                 <div className="panel-header">

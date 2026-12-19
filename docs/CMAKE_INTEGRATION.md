@@ -211,6 +211,9 @@ For direct compiler invocations, use
 `backend\scripts\hardware-explore-clang-cl.ps1`; the
 `cache-explore-clang-cl.ps1` compatibility name remains available.
 
+Offline normalization uses `eventLimit: 0` when the original limit is
+unknown. The viewer marks coverage as unknown for these captures.
+
 Run an instrumented PE32 target through the capture wrapper to produce a
 portable v2 trace. Application stdout remains separate from the trace:
 

@@ -364,7 +364,7 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
 
   const auto tlb = with_skipped_segments(processor.get_cache_system().get_tlb_stats(), skipped);
   JsonOutput::write_tlb_stats(out, tlb);
-  JsonOutput::write_coherence_stats(out, stats.coherence_invalidations, stats.false_sharing_events);
+  JsonOutput::write_coherence_stats(out, stats.coherence_invalidations, stats.false_sharing_events, stats.false_sharing_limited);
   JsonOutput::write_hot_lines_multicore(out, hot);
   JsonOutput::write_suggestions(out, OptimizationSuggester::analyze(
       false_sharing, hot, stats, cfg.l1_data.line_size));
@@ -583,6 +583,13 @@ static int run_simulator(int argc, char *argv[]) {
   }
 
   const size_t event_count = events.size();
+  // A valid runtime can sample every event out. Its trailer still proves
+  // that the capture channel worked and records what the program observed.
+  if (opts.require_events && event_count == 0 && !trace_parser.manifest().end) {
+    std::cerr << "No trace events received. Rebuild the binary with the current runtime"
+                 " or use cache-explore run --legacy-stdout for older binaries.\n";
+    return 2;
+  }
   bool multicore = threads.size() > 1;
   if (multicore && !opts.lab.empty()) {
     std::cerr << "Hardware Lab sensitivity does not support multithreaded traces yet; no overrides were silently ignored.\n";
@@ -705,6 +712,8 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "\n=== Coherence ===\n";
       std::cout << "Invalidations: " << stats.coherence_invalidations << "\n";
 
+      if (stats.false_sharing_limited)
+        std::cerr << "Warning: false sharing history limit reached. Some lines may be missing.\n";
       if (!false_sharing.empty()) {
         std::cout << "\n=== FALSE SHARING DETECTED ===\n";
         for (const auto &fs : false_sharing) {

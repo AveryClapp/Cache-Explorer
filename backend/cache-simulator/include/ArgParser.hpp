@@ -36,6 +36,7 @@ struct SimulatorOptions {
     // Trace comes from the LLVM runtime, which ends a clean run with a
     // '# hardware-explorer-end' trailer; report traceCompleteness in JSON.
     bool expect_trace_end = false;
+    bool require_events = false;
     std::vector<std::string> lab;
     bool prefetch_policy_set = false;
     bool prefetch_degree_set = false;

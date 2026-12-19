@@ -95,8 +95,22 @@ void MultiCoreCacheSystem::LineHistory::record(
     // Retain the first 63 samples and the latest differing witness once full.
     // Equal adjacent accesses share a run, expanded only for reported lines.
     if (total_accesses > max_samples_per_line) {
-      if (!other_thread && !other_offset) return;
-      if (--samples.back().repeats == 0) samples.pop_back();
+      if (!overflow) overflow = std::make_unique<std::unordered_map<uint32_t, FalseSharingEvent>>();
+      // Count the access that falls out of the window, even if its thread
+      // will no longer have a witness in the retained samples.
+      const bool replace = other_thread || other_offset;
+      auto &last = samples.back();
+      const auto tid = replace ? last.thread_id : thread;
+      auto [it, inserted] = overflow->try_emplace(tid);
+      if (inserted) {
+        it->second = replace
+            ? FalseSharingEvent(0, last.file, last.line, tid, last.is_write, last.byte_offset)
+            : FalseSharingEvent(0, std::string(file), line, tid, write, offset);
+      } else {
+        ++it->second.repeats;
+      }
+      if (!replace) return;
+      if (--last.repeats == 0) samples.pop_back();
     }
     auto &last = samples.back();
     if (last.thread_id == thread && last.byte_offset == offset && last.is_write == write &&
@@ -116,9 +130,18 @@ void MultiCoreCacheSystem::track_access_for_false_sharing(
 
   auto existing = line_accesses.find(line_addr);
   if (existing == line_accesses.end()) {
-    if (line_accesses.size() >= max_tracked_lines)
-      return;
-    existing = line_accesses.emplace(line_addr, LineHistory{}).first;
+    // Bound retained histories, not the address range examined. Keep confirmed
+    // reports and recycle the oldest unconfirmed line after a large scan.
+    if (line_accesses.size() >= max_tracked_lines) {
+      false_sharing_limited = true;
+      while (!history_order.empty() && false_sharing_lines.count(history_order.front()))
+        history_order.pop_front();
+      if (history_order.empty()) return;
+      line_accesses.erase(history_order.front());
+      history_order.pop_front();
+    }
+    history_order.push_back(line_addr);
+    existing = line_accesses.try_emplace(line_addr).first;
   }
 
   auto &history = existing->second;
@@ -191,6 +214,7 @@ MultiCoreStats MultiCoreCacheSystem::get_stats() const {
   stats.l3 = has_l3() ? l3_->get_stats() : CacheStats{};
   stats.coherence_invalidations = coherence_invalidations;
   stats.false_sharing_events = false_sharing_count;
+  stats.false_sharing_limited = false_sharing_limited;
   return stats;
 }
 
@@ -219,6 +243,12 @@ MultiCoreCacheSystem::get_false_sharing_reports(bool compact) const {
     auto it = line_accesses.find(line_addr);
     if (it != line_accesses.end()) {
       report.total_accesses = it->second.total_accesses;
+      if (it->second.overflow) {
+        for (const auto &entry : *it->second.overflow) {
+          report.overflow.push_back(entry.second);
+          report.overflow.back().cache_line_addr = line_addr;
+        }
+      }
       report.accesses.reserve(compact ? it->second.samples.size()
                                       : std::min<uint64_t>(report.total_accesses, max_samples_per_line));
       for (const auto &a : it->second.samples) {

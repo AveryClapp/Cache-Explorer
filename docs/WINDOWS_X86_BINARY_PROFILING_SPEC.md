@@ -2,7 +2,8 @@
 
 Status: Preview implementation — capture, multi-image PDB, local binary UI/export, Ghidra script and experimental IDA adapter. GUI/product compatibility remains gated below.
 
-Tracking issue: [#73](https://github.com/AveryClapp/Cache-Explorer/issues/73)  
+Tracking issue: [#73](https://github.com/AveryClapp/Cache-Explorer/issues/73)
+
 Target: Hardware Explorer Preview
 
 ## 1. Summary
@@ -351,7 +352,7 @@ and lookup provenance, but never labels a site `instruction-exact`:
     "target": "i686-pc-windows-msvc",
     "addressWidth": 32,
     "sampleRate": 100,
-    "eventLimit": 10000000,
+    "eventLimit": 2000000,
     "truncated": false
   },
   "images": [

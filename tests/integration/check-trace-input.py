@@ -55,7 +55,10 @@ for flags in (["--json"], ["--stream"]):
         assert report["accesses"] == 66
     else:
         assert report["accessCount"] == 66
-        assert {a["threadId"]: a["count"] for a in report["accesses"]} == {1: 63, 2: 1}
+        assert {a["threadId"]: a["count"] for a in report["accesses"]} == {1: 65, 2: 1}
+    after_scan = simulate(b"Z 0x0 4194304 init.c:1 T1\nS 0x400000 4 a.c:2 T1\nS 0x400004 4 a.c:3 T2\n", "educational")
+    assert after_scan["coherence"]["falseSharingLimited"]
+    assert after_scan["coherence"]["falseSharingEvents"] == 1
 # Unaligned source and destination ranges must keep their own addresses and direction.
 frames = subprocess.check_output([sim, "--stream", "--config", "educational"],
     input=b"M 0x103f 0x207e 8 a.c:7 T1\n").splitlines()

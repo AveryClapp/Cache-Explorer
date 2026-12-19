@@ -47,7 +47,7 @@ export function FalseSharingDisplay({ falseSharing, lineSize = 64 }: Props) {
                   ))}
                 </div>
                 {samples.map(a => (
-                  <div className="sharing-sample" key={a.threadId} title={`${a.count} samples for this thread, first location shown`}>
+                  <div className="sharing-sample" key={a.threadId} title={`${a.count} accesses by this thread, one location shown`}>
                     <span style={{ borderColor: color(a.threadId) }}>Thread {a.threadId}</span>
                     <code title={a.file}>{sourceLineKey(a.file, a.line)}</code>
                     <span>{a.isWrite ? 'Write' : 'Read'} +{a.offset}</span>

@@ -252,6 +252,8 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.flamegraph_output = true;
         } else if (arg == "--fast") {
             opts.fast_mode = true;
+        } else if (arg == "--require-events") {
+            opts.require_events = true;
         } else if (arg == "--expect-trace-end") {
             opts.expect_trace_end = true;
         } else if (arg == "--l1-size" && i + 1 < argc) {
