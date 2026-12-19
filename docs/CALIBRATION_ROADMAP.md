@@ -130,6 +130,8 @@ load and frequency policy in `benchmarkControls`. Repeat at least five times,
 alternating variants. Store all measured durations as positive integer
 `wallTimeNs` samples per variant. Document any unavailable counters or multiplexing.
 
+Include the verified microarchitecture (for example, `Zen 4`) in `machine.cpu`
+for AMD evidence. Both ends of a comparison must declare the same metric.
 Predeclare a per-variant `maxAbsoluteError` in the metric's units before
 collecting measurements. For example, 0.02 means two percentage points on a
 0–1 hit-rate scale. Use the exact relationship key in both counter maps.

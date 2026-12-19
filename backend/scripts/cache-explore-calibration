@@ -167,6 +167,7 @@ async function verifyMeasurement(packet, errors) {
   const profile = getHardwareProfile(packet.profileId)
   const generations = {
     intel: /\b12(th|\d{3})/i, intel14: /\b14(th|\d{3})/i,
+    amd: /\bZen\s*4\b/i, zen3: /\bZen\s*3\b/i,
     apple: /\bM1\b/i, m2: /\bM2\b/i, m3: /\bM3\b/i,
   }
   if (!profile || profile.id === 'educational' ||
@@ -191,6 +192,12 @@ async function verifyMeasurement(packet, errors) {
     if (!Array.isArray(wallTimeNs) || wallTimeNs.length < 5 ||
         !wallTimeNs.every(n => Number.isSafeInteger(n) && n > 0)) {
       errors.push('Expected at least five positive wall-time samples in ns for ' + variant)
+    }
+    const endpoints = relationship.expected.split(/\s*[<>]\s*/)
+    if (!endpoints.includes(variant) || !endpoints.every(id => measurements.some(m =>
+        m.variant === id && m.relationship.metric === relationship.metric &&
+        m.relationship.expected === relationship.expected))) {
+      errors.push('Both compared variants must declare the same metric and relationship')
     }
     const key = relationship.metric
     const observed = hardwareCounters[key]

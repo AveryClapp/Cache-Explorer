@@ -57,6 +57,7 @@ class CalibrationGates(unittest.TestCase):
             for obj, key, wrong in (
                 (packet["machine"], "cpu", "Apple M3"),
                 (packet["machine"], "powerMode", ""),
+                (packet["measurements"][1]["relationship"], "metric", "levels.l1d.misses"),
                 (packet["measurements"][0], "wallTimeNs", [1]),
                 (packet["measurements"][0], "maxAbsoluteError", 0),
                 (packet["workload"], "manifestSha256", "a" * 64),
