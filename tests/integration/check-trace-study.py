@@ -1,0 +1,65 @@
+"""Offline scenario contract. Build the hardware-explorer-study target first."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+exe = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("backend/cache-simulator/build/hardware-explorer-study")
+
+
+def study(text, *args, error=False):
+    p = subprocess.run([exe, *args], input=text, capture_output=True, text=True)
+    if error:
+        assert p.returncode == 2 and not p.stdout, p
+        return
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+trace = """S 0x1000 32 a.c:1 T2
+S 0x1020 32 a.c:1 T2
+P1 0x2000 64 a.c:1 T3
+L 0x1000 8 a.c:1 T3
+L 0x2000 8 a.c:1 T3
+"""
+result = study(trace, "--layout", "P,E", "--combine-stores", "4", "--speculative-prefetches", "--remote", "333")
+a, b = result["cores"]
+assert result["threads"] == [{"id": 2, "core": 0}, {"id": 3, "core": 1}]
+assert (a["fullLines"], a["mergedFragments"], a["flushes"]) == (1, 1, 1)
+assert (b["useful"], b["remoteFills"], b["summedServiceCycles"]) == (1, 1, 333)
+assert result["sockets"][0] == {"localBytes": 64, "crossSocketBytes": 64}
+normal = study(trace, "--layout", "PP")
+assert normal["cores"][1]["remoteFills"] == normal["cores"][1]["useful"] == 0
+assert normal["cores"][0]["storeFragments"] == 0
+cross = study("S 0x103f 4 a.c:1 T1\n", "--combine-stores", "1")
+assert cross["cores"][0]["flushes"] == 2
+evict = "".join(f"P1 {i * 4096:#x} 64 a.c:1 T1\n" for i in range(10))
+c = study(evict, "--speculative-prefetches")["cores"][0]
+assert c["unused"] > 0 and c["unused"] + c["pending"] == c["speculativeFills"]
+study(trace, "--layout", "PP,,EE", error=True)
+study(trace, "--combine-stores", "9", error=True)
+study(trace+"# hardware-explorer-end 5 9\n", error=True)
+with_hint = "P1 0x103f 64 p.c:1 T4\n" + trace
+baseline = study(with_hint)
+scenario = study(with_hint, "--speculative-prefetches")
+assert scenario["threads"] == baseline["threads"]
+assert scenario["cores"][0]["speculativeFills"] == 1
+for op in ("L", "S"):
+    separated = study(f"S 0x1000 32 a.c:1 T1\n{op} 0x1000 4 a.c:2 T2\nS 0x1020 32 a.c:1 T1\n", "--combine-stores", "4")
+    assert separated["cores"][0]["fullLines"] == 0 and separated["cores"][0]["flushes"] == 2
+study("C 0x1000 8 a.c:1 T1\n", error=True)
+study(trace, "--p-pj", "9", error=True)
+closed = trace + "# hardware-explorer-end 5 5\n"
+legacy = study(closed, "--elapsed-ns", "128", "--p-pj", "9", "--e-pj", "3")
+assert legacy["completeTrailer"] and legacy["samplingCoverage"] == "unknown"
+assert "demandGBps" not in legacy["sockets"][0] and "accessPowerMw" not in legacy["coreTypes"][0]
+header = "# hardware-explorer-trace 2\n# capture clang-cl i686-pc-windows-msvc 32 1 2000000 false\n"
+study(header.replace("32 1 ", "32 4 ") + closed, error=True)
+assert "demandGBps" not in study(header + trace, "--elapsed-ns", "128")["sockets"][0]
+costed = study(header + closed, "--layout", "P,E", "--p-pj", "9", "--e-pj", "3", "--elapsed-ns", "128")
+assert costed["samplingCoverage"] == "unsampled"
+assert costed["sockets"][0]["demandGBps"] == 1
+assert [c["accessEnergyPj"] for c in costed["coreTypes"]] == [18, 6]
+assert costed["coreTypes"][0]["accessPowerMw"] == 18/128
+assert "accessPowerMw" not in normal["coreTypes"][0]
+print("Trace study checks passed")

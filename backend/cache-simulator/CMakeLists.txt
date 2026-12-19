@@ -62,3 +62,7 @@ if(BUILD_TESTING)
     add_test(NAME ${test} COMMAND ${test})
   endforeach()
 endif()
+
+# Experimental offline replay, excluded from product and release builds.
+add_executable(hardware-explorer-study EXCLUDE_FROM_ALL src/TraceStudy.cpp)
+target_link_libraries(hardware-explorer-study CacheSimulator)
