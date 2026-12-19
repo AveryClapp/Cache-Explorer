@@ -60,3 +60,23 @@ backend/scripts/cache-explore workloads --verify --json --history reports/worklo
 backend/scripts/cache-explore workloads --history-summary reports/workloads/history.json
 tests/integration/test-workload-snapshots.sh
 ```
+
+## Reference replay in CI
+
+Run `python3 benchmarks/regression.py path/to/cache-sim --base path/to/previous`
+on Linux or macOS. The educational preset must agree exactly with a separate
+LRU model for aligned and unaligned loads and stores, including accesses
+that cross multiple lines. Alternating writers must invalidate
+on every handoff. Vary `--seed` to repeat a specific mixed trace.
+
+The PR check fails above 1.20 times the base median for one million events.
+Shorter trials include startup and are informational. Nightly `--long` measures
+100 independent million-event replays with cold caches, **not** a continuous
+100M-event trace. Artifacts include wall time, peak process RSS, executable
+size and build time. Compare on one runner. These are simulator measurements,
+not evidence of physical CPU accuracy.
+
+The 1M performance gate fails if the reference binary fails correctness checks.
+Scheduled runs collect recent successful scheduled artifacts into `history.json`
+and `history.html`. Run `python3 benchmarks/replay_history.py path/to/*/replay.json`
+to produce the same chart locally for matching seeds and platforms.
