@@ -1,0 +1,42 @@
+"""Offline scenario contract. Build the hardware-explorer-study target first."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+exe = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("backend/cache-simulator/build/hardware-explorer-study")
+
+
+def study(text, *args, error=False):
+    p = subprocess.run([exe, *args], input=text, capture_output=True, text=True)
+    if error:
+        assert p.returncode == 2 and not p.stdout, p
+        return
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+trace = """S 0x1000 32 a.c:1 T2
+S 0x1020 32 a.c:1 T2
+P1 0x2000 64 a.c:1 T3
+L 0x1000 8 a.c:1 T3
+L 0x2000 8 a.c:1 T3
+"""
+result = study(trace, "--layout", "P,E", "--combine-stores", "4", "--speculative-prefetches", "--remote", "333")
+a, b = result["cores"]
+assert result["threads"] == [{"id": 2, "core": 0}, {"id": 3, "core": 1}]
+assert (a["fullLines"], a["mergedFragments"], a["flushes"]) == (1, 1, 1)
+assert (b["useful"], b["remoteFills"], b["summedServiceCycles"]) == (1, 1, 333)
+assert result["sockets"][0] == {"localBytes": 64, "crossSocketBytes": 64}
+normal = study(trace, "--layout", "PP")
+assert normal["cores"][1]["remoteFills"] == normal["cores"][1]["useful"] == 0
+assert normal["cores"][0]["storeFragments"] == 0
+cross = study("S 0x103f 4 a.c:1 T1\n", "--combine-stores", "1")
+assert cross["cores"][0]["flushes"] == 2
+evict = "".join(f"P1 {i * 4096:#x} 64 a.c:1 T1\n" for i in range(10))
+c = study(evict, "--speculative-prefetches")["cores"][0]
+assert c["unused"] > 0 and c["unused"] + c["pending"] == c["speculativeFills"]
+study(trace, "--layout", "PP,,EE", error=True)
+study(trace, "--combine-stores", "9", error=True)
+study(trace+"# hardware-explorer-end 5 9\n", error=True)
+print("Trace study checks passed")
