@@ -9,7 +9,7 @@
  */
 
 import { execFile, spawn } from 'child_process';
-import { writeFile, mkdir, rm } from 'fs/promises';
+import { chmod, writeFile, mkdir, rm } from 'fs/promises';
 import { promisify } from 'node:util';
 import { randomUUID } from 'crypto';
 import { join } from 'path';
@@ -118,7 +118,9 @@ export async function runInSandbox(options) {
   try {
     // Create temp directory and write source file
     await mkdir(tempDir, { mode: 0o700 });
-    await writeFile(inputFile, code);
+    await writeFile(inputFile, code, { flag: 'wx', mode: 0o600 });
+    // Only the bind-mounted file is readable by the container UID. Its parent stays private.
+    await chmod(inputFile, 0o444);
 
     if (onProgress) onProgress({ stage: 'preparing' });
 
@@ -231,6 +233,7 @@ export async function runInSandbox(options) {
       });
 
       proc.on('close', (exitCode) => {
+        if (exitCode !== 0) interrupted = true;
         clearTimeout(timeoutHandle);
         signal?.removeEventListener('abort', abortHandler);
         const stdout = Buffer.concat(stdoutChunks).toString();

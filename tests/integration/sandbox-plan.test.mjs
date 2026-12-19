@@ -19,6 +19,16 @@ int main(void) {
 }`
 const decorate = (data, options) => { data.sandbox = options.sandbox }
 
+test('the unprivileged sandbox can read input with a private host umask', async () => {
+  const previous = process.umask(0o077)
+  try {
+    const result = await runInSandbox({ code, defines: ['COUNT=16'] })
+    assert.ok(JSON.parse(result.stdout).traceCompleteness.endMarker)
+  } finally {
+    process.umask(previous)
+  }
+})
+
 test('real containers honor variant defines and provide complete traces', async () => {
   const report = await runSandboxPlan({ code }, ['educational', 'intel'],
     ['small:COUNT=8', 'large:COUNT=128'], null, decorate)
