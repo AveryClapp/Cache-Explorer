@@ -148,7 +148,12 @@ export async function executeCompile(plan, { cli, signal, emit = () => {}, direc
     try { result = JSON.parse(output.stdout); } catch { /* handled below */ }
     if (result?.error) throw { ...output, stderr: result.raw || output.stderr };
     if (!result?.levels) fail('No valid simulation result received', 502, 'server_error');
-    delete result.cacheState;
+    // Retain small local grids only. Bulk comparisons and sandbox responses stay compact.
+    const cores = result.cacheState?.l1d;
+    if (options.sandbox || options.segmentCaching || !Array.isArray(cores) || !cores.length || cores.length > 32 ||
+        cores.some(c => !Number.isInteger(c?.sets) || c.sets <= 0 || !Number.isInteger(c.ways) ||
+          c.ways <= 0 || !Array.isArray(c.lines) || c.lines.length !== c.sets * c.ways) ||
+        cores.reduce((n, c) => n + c.lines.length, 0) > 4096) delete result.cacheState;
     return result;
   } catch (err) {
     if (signal?.aborted || err.statusCode) throw err;

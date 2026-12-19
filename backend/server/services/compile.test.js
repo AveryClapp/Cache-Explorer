@@ -56,3 +56,14 @@ test('cancellation wins over a late result and releases the temporary project', 
   }), { name: 'AbortError' });
   assert.ok(path && !existsSync(path));
 });
+
+test('small final state grids are exposed only for trusted local runs', async () => {
+  for (const sandbox of [true, false]) {
+    for (const n of [1, 4097]) {
+      const cacheState = { l1d: [{ core: 0, sets: n, ways: 1, lines: Array(n).fill({ v: 0 }) }] };
+      const fake = async () => ({ stdout: JSON.stringify({ levels: {}, cacheState }) });
+      const result = await executeCompile(prepareCompile(body, sandbox), { direct: fake, isolated: fake });
+      assert.equal(Boolean(result.cacheState), !sandbox && n === 1);
+    }
+  }
+});

@@ -234,8 +234,9 @@ void test_multicore_prefetch_coherence_safety() {
   cache.read(0x1000, 1);
 
   auto stats = cache.get_stats();
-  // Should have coherence invalidations from core 0's M line
-  assert(stats.coherence_invalidations >= 1);
+  // The owner forwards the modified data and keeps a shared copy.
+  assert(stats.modified_forwards >= 1);
+  assert(stats.coherence_invalidations == 0);
 
   std::cout << "[PASS] test_multicore_prefetch_coherence_safety\n";
 }
@@ -394,7 +395,8 @@ void test_integration_producer_consumer() {
   auto stats = cache.get_stats();
 
   // Should have coherence traffic (producer's M lines accessed by consumer)
-  assert(stats.coherence_invalidations >= 1);
+  assert(stats.modified_forwards >= 1);
+  assert(stats.coherence_invalidations == 0);
 
   std::cout << "[PASS] test_integration_producer_consumer\n";
 }

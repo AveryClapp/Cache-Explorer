@@ -29,6 +29,7 @@ interface Props {
 }
 
 export default function ReportDetails({ result, baselineResult, diffMode }: Props) {
+  const [core, setCore] = useState(0)
   const execution = result.subsystems?.execution ?? result.execution
   const branch = execution?.available && execution.branchPrediction
   const annotations = result.sourceAnnotations?.filter(row => row.metrics.cycles > 0)
@@ -72,14 +73,14 @@ export default function ReportDetails({ result, baselineResult, diffMode }: Prop
               <span className="panel-title">L1 cache grid</span>
               <span className="panel-badge">Final State</span>
             </div>
-            <CacheGrid cacheState={result.cacheState.l1d} />
+            <CacheGrid cacheState={result.cacheState.l1d} selectedCore={core} onCoreChange={setCore} compact />
           </div>
         )}
       </Section>
       {(result.profile || topology) && (
         <Section title="Hardware model" hint={result.profile?.displayName || 'Topology and coherence'}>
           {result.profile && <HardwareProfilePanel profile={result.profile} cacheConfig={result.cacheConfig} />}
-          <TopologyPanel topology={topology} />
+          <TopologyPanel topology={topology} coherence={result.coherence} />
         </Section>
       )}
     </div>

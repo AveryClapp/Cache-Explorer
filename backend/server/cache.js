@@ -14,8 +14,8 @@ let pruneInterval = null;
  */
 export function generateCacheKey(inputs) {
   const normalized = {
-    // Invalidate older multicore counts and potentially timed-out sandbox results.
-    schemaVersion: 8,
+    // Earlier results count modified data forwards as invalidations and lack access windows.
+    schemaVersion: 9,
     language: inputs.language,
     files: inputs.files.map(f => ({ name: f.name, code: f.code, language: f.language })),
     config: inputs.config,

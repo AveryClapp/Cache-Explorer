@@ -25,6 +25,7 @@ SnoopResult CoherenceController::snoop(int requester, uint64_t address, bool exc
       cache->invalidate(address);
     } else {
       if (!cache->get_line_for_writeback(address, dirty)) continue;
+      cache->downgrade_to_shared(address);
       record(CoherenceEvent::BusRead, address, requester, core);
       if (dirty) record(CoherenceEvent::Writeback, address, core, requester);
     }

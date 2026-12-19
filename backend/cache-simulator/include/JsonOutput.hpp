@@ -258,7 +258,7 @@ public:
      * Write coherence statistics as JSON object.
      */
     static void write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                      uint64_t false_sharing_events, bool limited = false);
+                                      uint64_t false_sharing_events, bool limited = false, uint64_t forwards = 0);
 
     // ========== Streaming Mode Messages ==========
 

@@ -45,6 +45,7 @@ struct MultiCoreStats {
   CacheStats l2;
   CacheStats l3;
   uint64_t coherence_invalidations = 0;
+  uint64_t modified_forwards = 0;
   uint64_t false_sharing_events = 0;
   bool false_sharing_limited = false;
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
@@ -87,7 +88,7 @@ private:
   struct LineHistory {
     std::vector<LineAccess> samples;
     std::unique_ptr<std::unordered_map<uint32_t, FalseSharingEvent>> overflow;
-    uint64_t total_accesses = 0;
+    uint64_t total_accesses = 0, invalidating_writes = 0;
     void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
     bool multiple_threads = false;
     bool multiple_offsets = false;
@@ -104,6 +105,7 @@ private:
   bool false_sharing_limited = false;
 
   uint64_t coherence_invalidations = 0;
+  uint64_t modified_forwards = 0;
   uint64_t false_sharing_count = 0;
   uint32_t line_size;
 
@@ -120,7 +122,7 @@ private:
 
   void issue_prefetches(int core, uint64_t miss_addr, uint64_t pc = 0);
 
-  void track_access_for_false_sharing(uint64_t addr, uint32_t thread_id,
+  LineHistory *track_access_for_false_sharing(uint64_t addr, uint32_t thread_id,
                                        bool is_write, std::string_view file,
                                        uint32_t line);
 
@@ -148,6 +150,11 @@ public:
   [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports(bool compact = false) const;
 
   [[nodiscard]] int get_num_cores() const { return num_cores; }
+  struct Contention {
+    uint64_t address, writes, accesses;
+    std::vector<uint64_t> by_core;
+  };
+  std::vector<Contention> contention() const;
   const CoherenceController& get_coherence_controller() const { return coherence; }
   bool has_shared_l3() const { return has_l3(); }
   [[nodiscard]] uint32_t get_line_size() const { return line_size; }

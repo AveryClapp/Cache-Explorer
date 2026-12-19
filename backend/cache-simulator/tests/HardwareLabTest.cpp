@@ -84,6 +84,7 @@ static void translation_and_memory() {
     const auto rows = baseline.get_memory_evidence().hottest();
     assert(rows.size() == 1 && rows[0].accesses == 8 && rows[0].misses == 8);
     assert(rows[0].sample.stride_bytes == 4096);
+    assert(rows[0].transitions[3] == 6);
     assert(rows[0].sample.competing_address.has_value());
     std::ostringstream json;
     JsonOutput::write_memory_observations(json, baseline);
@@ -99,10 +100,39 @@ static void translation_and_memory() {
     }
     assert(baseline.get_memory_evidence().hottest(1000).size() == 512);
     assert(baseline.get_memory_evidence().omitted_accesses == 88);
+    const auto &evidence = baseline.get_memory_evidence();
+    assert(evidence.width == 32 && evidence.addresses.size() == 16);
+    uint64_t count = 0, touches = 0;
+    for (const auto &w : evidence.windows) {
+        count += w.count;
+        for (auto n : w.touches) touches += n;
+    }
+    assert(count == 600 && touches == 16);
+    // Expiring reuse history must not reassign the first sixteen heatmap rows.
+    TraceEvent event;
+    event.size = 4; event.file = "many.c"; event.line = 1;
+    for (int i = 600; i < 65540; ++i) {
+        event.address = i * 64;
+        baseline.process(event);
+    }
+    event.address = 3 * 64;
+    baseline.process(event);
+    assert(evidence.addresses.size() == 16 && evidence.addresses[3] == event.address);
+    assert(evidence.windows[(evidence.accesses - 1) / evidence.width].touches[3] == 1);
+    MultiCoreCacheSystem cores(2, cfg.l1_data, cfg.l2, cfg.l3);
+    for (int i = 0; i < 100; ++i) cores.write(0x8000, i % 2);
+    const auto contention = cores.contention();
+    assert(contention.size() == 1 && contention[0].writes == 99);
+    assert(contention[0].by_core[0] == 50 && contention[0].by_core[1] == 50);
 }
 static void coherence_history() {
     auto cfg = parse({"--config", "educational"}).cache_config;
     MultiCoreCacheSystem cache(2, cfg.l1_data, cfg.l2, cfg.l3);
+    MultiCoreCacheSystem readers(2, cfg.l1_data, cfg.l2, cfg.l3);
+    readers.read(0x1000, 1);
+    readers.read(0x1000, 2);
+    for (int core : {0, 1})
+        assert(readers.get_l1_coherence_state(core, 0x1000) == CoherenceState::Shared);
     for (int i = 0; i < 400; ++i) cache.write(0x1000 + (i % 2) * 4, i % 2 + 1, "sharing.c", 5);
     const auto& controller = cache.get_coherence_controller();
     assert(controller.observed_events() == 399);
