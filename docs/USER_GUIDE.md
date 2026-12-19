@@ -95,3 +95,21 @@ For interpretation and examples see [How to read results](HOW_TO_READ_RESULTS.md
 - [Windows IA-32 capture](../backend/pin-tool/README.md) records an existing binary. Use **More → Binary profiles** to inspect a supported export. See the [integration guide](../integrations/README.md) for symbol and decompiler workflows.
 
 For help see [Support](../SUPPORT.md).
+
+### Comparing more than two runs
+
+After running, open **Export → Compare & share**. Save the selected report
+with a short label, change the program or settings and run again. Save up to
+six summaries in this browser. Every change is relative to the first column.
+The bars show estimated cycles relative to the largest comparable estimate.
+
+**Copy report link** puts the visible labels and summaries in the URL fragment.
+It does not upload the program, require sign-in or expire. Treat the link as
+public, including any labels you typed. A recipient sees a static, unverified
+summary without running the program. **Clear saved runs** clears local history
+only. To produce a PDF, download HTML, open it and choose Print → Save as PDF.
+
+For a fresh split, select **Include source changes and hot lines** to add a
+local HTML appendix. It shows the full span between the first and last change
+in each modified file. Treat that HTML and any PDF made from it as source code.
+Links, saved summaries, CSV and Markdown exclude this appendix.

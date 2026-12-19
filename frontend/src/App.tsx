@@ -16,6 +16,7 @@ import type { ProductArea } from './utils/productArea'
 import { RunSetupButton, SettingsToolbar } from './components/SettingsToolbar'
 import { EnvironmentStatus } from './components/EnvironmentStatus'
 import { ExamplesSidebar } from './components/ExamplesSidebar'
+import { snapshot } from './utils/snapshot'
 import { ExportMenu } from './components/ExportMenu'
 import { invalidCache, isApple, RUN_SHORTCUT_LABEL } from './constants/options'
 import { Icon } from './components/Icon'
@@ -707,6 +708,7 @@ function App() {
 
   // Capture the exact shortcuts before Monaco consumes them as editor commands.
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (document.querySelector('.shared-report, dialog.run-report[open]')) return
     const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     if (!primary || e.isComposing || e.altKey || e.shiftKey) return
     if (!isEmbedMode && e.code === 'KeyK') {
@@ -1289,9 +1291,18 @@ function App() {
     navigateProductArea('analyze')
   }
 
+  const reports = !result || outdated || isLoading || isEmbedMode ? undefined
+    : copy && paired && !primary.outdated && !secondary.outdated
+      ? [snapshot(paired.a, 'A', config + ' ' + optLevel), snapshot(paired.b, 'B', copy.config + ' ' + copy.optLevel)]
+      : [snapshot(result, 'Current', reportConfig + ' ' + reportOpt)]
+
   const resultActions = (
     <div className="results-actions">
-      {result && <ExportMenu onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
+      {result && <ExportMenu reports={reports}
+        sources={reports?.length === 2 && paired ? [
+          { files, lines: paired.a.hotLines }, { files: otherFiles, lines: paired.b.hotLines },
+        ] : undefined}
+        selected={showB && reports?.length === 2 ? 1 : 0} onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
       {isEmbedMode && <button className="btn btn-small btn-primary" onClick={isLoading ? cancelAnalysis : runAnalysis}>
         {isLoading ? 'Cancel' : 'Run analysis'}
       </button>}
