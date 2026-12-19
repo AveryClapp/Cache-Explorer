@@ -22,6 +22,13 @@ inputs:
     description: 'Fail if cache performance regresses from baseline'
     required: false
     default: 'false'
+  artifact-name:
+    description: 'Unique result artifact name for matrix jobs'
+    default: 'cache-analysis-results'
+  base-sha:
+    description: 'Optional trusted local base commit SHA for the same standalone source. Requires full checkout history.'
+    required: false
+    default: ''
   baseline-file:
     description: 'Path to baseline JSON file for regression detection'
     required: false
@@ -115,10 +122,23 @@ runs:
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        BASE_SHA: ${{ inputs.base-sha }}
         INPUT_BASELINE_FILE: ${{ inputs.baseline-file }}
       run: |
         export PATH="/usr/lib/llvm-18/bin:$PATH"
         CACHE_EXPLORE="${{ github.action_path }}/../backend/scripts/cache-explore"
+
+        if [ -n "$BASE_SHA" ]; then
+          if ! [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ && "$INPUT_SOURCE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(c|cpp|cc|cxx)$ ]] ||
+            [[ "$INPUT_SOURCE" == *../* || -n "$INPUT_BASELINE_FILE" ]]; then
+            echo "::error::Expected a full base SHA and one trusted repository-relative standalone source"
+            exit 1
+          fi
+          BASE_PATH="$RUNNER_TEMP/base.${INPUT_SOURCE##*.}"
+          git show "$BASE_SHA:$INPUT_SOURCE" > "$BASE_PATH"
+          INPUT_BASELINE_FILE="$RUNNER_TEMP/base-analysis.json"
+          "$CACHE_EXPLORE" "$BASE_PATH" --config "$INPUT_CONFIG" --json > "$INPUT_BASELINE_FILE"
+        fi
 
         # Run analysis
         RESULT_FILE="${{ runner.temp }}/cache-result.json"
@@ -160,6 +180,7 @@ runs:
         echo "| L3 Hit Rate | ${L3_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
         echo "| Total Events | ${EVENTS} |" >> $GITHUB_STEP_SUMMARY
 
+        gate=pass
         # Check threshold
         if [ -n "$INPUT_THRESHOLD" ] && [ "$INPUT_THRESHOLD" != "0.0" ]; then
           if ! [[ "$INPUT_THRESHOLD" =~ ^(0([.][0-9]+)?|1([.]0+)?)$ ]]; then
@@ -170,33 +191,38 @@ runs:
           if (( $(echo "$L1_HIT_RATE < $THRESHOLD" | bc -l) )); then
             echo ""
             echo "::error::L1 hit rate ($L1_HIT_RATE) is below threshold ($THRESHOLD)"
-            exit 1
+            gate=fail
           fi
         fi
 
         # Check regression
-        if [ "$INPUT_FAIL_ON_REGRESSION" = "true" ]; then
+        if [[ "$INPUT_FAIL_ON_REGRESSION" == true || -n "$INPUT_BASELINE_FILE" ]]; then
           if [ ! -f "$INPUT_BASELINE_FILE" ] || ! jq -e -f "$GITHUB_ACTION_PATH/complete-trace.jq" "$INPUT_BASELINE_FILE" >/dev/null; then
             echo "::error::Regression checks require a baseline file from a complete run."
             exit 1
           fi
-          BASELINE_L1=$(jq -er '(.levels.l1d // .levels.l1).hitRate' "$INPUT_BASELINE_FILE")
-          if (( $(echo "$L1_HIT_RATE < $BASELINE_L1 - 0.01" | bc -l) )); then
-            echo "::error::L1 hit rate regressed from $BASELINE_L1 to $L1_HIT_RATE"
-            exit 1
+          BASELINE_L1=$(jq -er '(.levels.l1d // .levels.l1) | (.hits / (.hits + .misses) * 10000 | floor) / 10000' "$INPUT_BASELINE_FILE")
+          comparison=$(awk -v old="$BASELINE_L1" -v new="$L1_HIT_RATE" 'BEGIN {printf "L1 hit rate %.2f%% → %.2f%% (%+.2f percentage points)", old*100,new*100,(new-old)*100}')
+          echo "$comparison" >> "$GITHUB_STEP_SUMMARY"
+          echo "comparison=$comparison" >> "$GITHUB_OUTPUT"
+          if [[ "$INPUT_FAIL_ON_REGRESSION" == true ]] && (( $(echo "$L1_HIT_RATE < $BASELINE_L1 - 0.01" | bc -l) )); then
+            echo "::error::$comparison"
+            gate=fail
           fi
         fi
+        echo "gate=$gate" >> "$GITHUB_OUTPUT"
 
     - name: Upload results artifact
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       with:
-        name: cache-analysis-results
+        name: ${{ inputs.artifact-name }}
         path: ${{ steps.analyze.outputs.result_json }}
 
     - name: Post PR comment
       if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
       shell: bash
       env:
+        COMPARISON: ${{ steps.analyze.outputs.comparison }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_SOURCE: ${{ inputs.source }}
         INPUT_CONFIG: ${{ inputs.config }}
@@ -241,6 +267,8 @@ runs:
         **Source:** \`${INPUT_SOURCE}\`
         **Config:** \`${INPUT_CONFIG}\`
 
+        ${COMPARISON}
+
         ### Cache Hit Rates
 
         | Level | Hit Rate |
@@ -270,7 +298,7 @@ runs:
         EXISTING_COMMENT_ID=$(gh api \
           -H "Accept: application/vnd.github+json" \
           "/repos/${REPO}/issues/${PR_NUMBER}/comments" \
-          --jq '.[] | select(.body | contains("hardware-explorer-analysis") or contains("Cache Explorer Analysis")) | .id' \
+          --jq '.[] | select(.user.login == "github-actions[bot]") | select(.body | contains("hardware-explorer-analysis") or contains("Cache Explorer Analysis")) | .id' \
           | head -1)
 
         if [ -n "$EXISTING_COMMENT_ID" ]; then
@@ -290,3 +318,8 @@ runs:
             -f body="$COMMENT_BODY"
           echo "Created new PR comment"
         fi
+
+    - name: Enforce thresholds after reporting
+      if: steps.analyze.outputs.gate == 'fail'
+      shell: bash
+      run: exit 1

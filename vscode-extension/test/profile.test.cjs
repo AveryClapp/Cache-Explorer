@@ -29,3 +29,15 @@ test('websocket reports use event counts, fractional hit rates and partial trace
   assert.match(warning({ countMismatch: true }), /Incomplete/);
   assert.match(warning({ limitReached: true }), /limit reached/);
 });
+
+test('line hints belong to this input, omit partial traces, and cover middle rates', () => {
+  const { lineHints } = require('../out/profileData');
+  const row = { file: 'C:\\tmp\\cache-explorer-abc\\main.c', line: 1, misses: 3, missRate: 0.15 };
+  const result = { levels: { l1d: {}, l2: {} }, hotLines: [
+    row, { ...row, file: '/other/main.c' }, { ...row, file: 'main.cpp' }, { ...row, line: 4 },
+  ] };
+  assert.deepEqual(lineHints(result, 'c', 3), [
+    { index: 0, severity: 1, title: '85.0% L1 hit rate · 3 misses', suggestions: [] },
+  ]);
+  assert.deepEqual(lineHints({ ...result, traceCompleteness: { limitReached: true } }, 'c', 3), []);
+});

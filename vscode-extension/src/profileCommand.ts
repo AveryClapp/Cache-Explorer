@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import WebSocket from 'ws';
 
-import { CacheResult, isLoopbackServer, percent, validatedServerUrl } from './profileData';
+import { CacheResult, isLoopbackServer, lineHints, validatedServerUrl } from './profileData';
 
 const LEGACY_PROFILE_ALIASES: Record<string, string> = {
   'modern-desktop': 'intel',
@@ -13,6 +13,8 @@ export async function profileCurrentFile(
   document: vscode.TextDocument,
   options: { allowRemotePrompt?: boolean } = {},
 ): Promise<CacheResult | null> {
+  const generation = ++nextRequest;
+  pending.set(document, generation);
   const config = vscode.workspace.getConfiguration('cacheExplorer');
   const serverUrl = config.get<string>('serverUrl') || 'ws://localhost:3001/ws';
   const endpoint = validatedServerUrl(serverUrl);
@@ -110,7 +112,7 @@ export async function profileCurrentFile(
                 case 'result':
                   cleanup();
                   if (!resolved) {
-                    if (document.version !== version || document.isClosed) {
+                    if (pending.get(document) !== generation || document.version !== version || document.isClosed) {
                       resolved = true;
                       resolve(null);
                       return;
@@ -185,59 +187,51 @@ export async function profileCurrentFile(
   );
 }
 
-// Decoration types for inline annotations
-const hitDecorationType = vscode.window.createTextEditorDecorationType({
-  backgroundColor: 'rgba(0, 255, 0, 0.1)',
-  after: {
-    color: 'rgba(0, 200, 0, 0.7)',
-    margin: '0 0 0 1em',
-  },
-});
+let nextRequest = 0;
+const pending = new WeakMap<vscode.TextDocument, number>();
+const hints = new Map<vscode.TextDocument, ReturnType<typeof lineHints>>();
+const changed = new vscode.EventEmitter<void>();
+const markers = ['testing.iconPassed', 'editorWarning.foreground', 'editorError.foreground'].map(id =>
+  vscode.window.createTextEditorDecorationType({ textDecoration: 'underline', color: new vscode.ThemeColor(id) }));
 
-const missDecorationType = vscode.window.createTextEditorDecorationType({
-  backgroundColor: 'rgba(255, 0, 0, 0.1)',
-  after: {
-    color: 'rgba(200, 0, 0, 0.7)',
-    margin: '0 0 0 1em',
-  },
-});
+function paint(editor: vscode.TextEditor) {
+  const rows = hints.get(editor.document) ?? [];
+  markers.forEach((marker, i) => {
+    editor.setDecorations(marker, rows.filter(row => row.severity === i).map(row => ({
+      range: editor.document.lineAt(row.index).range,
+      hoverMessage: new vscode.MarkdownString().appendText([row.title, ...row.suggestions].join('\n')),
+    })));
+  });
+}
 
 function applyDecorations(document: vscode.TextDocument, results: CacheResult) {
-  const editor = vscode.window.visibleTextEditors.find(
-    (e) => e.document === document
-  );
+  hints.set(document, lineHints(results, document.languageId, document.lineCount));
+  vscode.window.visibleTextEditors.filter(e => e.document === document).forEach(paint);
+  changed.fire();
+}
 
-  if (!editor || !results.hotLines) {
-    return;
+export function registerAnnotations(context: vscode.ExtensionContext) {
+  function forget(document: vscode.TextDocument) {
+    pending.delete(document);
+    if (!hints.delete(document)) return;
+    vscode.window.visibleTextEditors.filter(e => e.document === document).forEach(paint);
+    changed.fire();
   }
-
-  const hitDecorations: vscode.DecorationOptions[] = [];
-  const missDecorations: vscode.DecorationOptions[] = [];
-
-  for (const hotLine of results.hotLines) {
-    if (hotLine.line <= 0 || hotLine.line > document.lineCount) {
-      continue;
-    }
-
-    const line = document.lineAt(hotLine.line - 1);
-    const range = new vscode.Range(line.range.end, line.range.end);
-
-    const decoration: vscode.DecorationOptions = {
-      range,
-      renderOptions: {
-        after: {
-          contentText: ` // ${percent(hotLine.missRate)} miss rate (${hotLine.misses} misses)`,
-        },
+  context.subscriptions.push(...markers, changed,
+    vscode.languages.registerCodeLensProvider(['c', 'cpp', 'rust'], {
+      onDidChangeCodeLenses: changed.event,
+      provideCodeLenses(document) {
+        return (hints.get(document) ?? []).map(row =>
+          new vscode.CodeLens(document.lineAt(row.index).range, {
+            title: row.title, command: 'editor.action.showHover',
+          }));
       },
-    };
-
-    if (hotLine.missRate > 0.20) {
-      missDecorations.push(decoration);
-    } else if (hotLine.missRate < 0.05) {
-      hitDecorations.push(decoration);
-    }
-  }
-
-  editor.setDecorations(hitDecorationType, hitDecorations);
-  editor.setDecorations(missDecorationType, missDecorations);
+    }),
+    vscode.workspace.onDidChangeTextDocument(e => { if (e.contentChanges.length) forget(e.document); }),
+    vscode.workspace.onDidCloseTextDocument(forget),
+    vscode.workspace.onDidChangeConfiguration(e => {
+      if (e.affectsConfiguration('cacheExplorer')) vscode.workspace.textDocuments.forEach(forget);
+    }),
+    vscode.window.onDidChangeVisibleTextEditors(editors => editors.forEach(paint)),
+  );
 }
