@@ -188,7 +188,13 @@ async function verifyMeasurement(packet, errors) {
   }
   const variants = new Map(manifest.variants.map(v => [v.id, v]))
   const metrics = new Set()
-  for (const { variant, relationship, wallTimeNs, hardwareCounters, simulator, maxAbsoluteError } of measurements) {
+  if (workload.eventLimit !== manifest.limit) errors.push('Workload trace limit does not match manifest')
+  for (const { variant, relationship, wallTimeNs, hardwareCounters, simulator, maxAbsoluteError, trace } of measurements) {
+    if (trace?.endMarker !== true || trace.limitReached !== false || trace.sampleRate !== 1 ||
+        trace.countMismatch || !Number.isSafeInteger(trace.events) || trace.events <= 0 ||
+        trace.events > manifest.limit || trace.events !== trace.eventsEmitted || trace.events !== trace.eventsObserved) {
+      errors.push('Expected a complete unsampled trace for ' + variant)
+    }
     if (!Array.isArray(wallTimeNs) || wallTimeNs.length < 5 ||
         !wallTimeNs.every(n => Number.isSafeInteger(n) && n > 0)) {
       errors.push('Expected at least five positive wall-time samples in ns for ' + variant)
@@ -204,7 +210,8 @@ async function verifyMeasurement(packet, errors) {
     const predicted = simulator[key]
     const rate = /(?:hitRate|missRate)$/i.test(key)
     if (![observed, predicted, maxAbsoluteError].every(n => Number.isFinite(n) && n >= 0 && (!rate || n <= 1)) ||
-        Math.abs(observed - predicted) > maxAbsoluteError) {
+        Math.abs(observed - predicted) > maxAbsoluteError + (maxAbsoluteError === 0 ? 0 :
+          Number.EPSILON * Math.max(observed, predicted))) {
       errors.push('Missing or out-of-bounds measurement for ' + variant + ' ' + key)
     }
     const spec = variants.get(variant)
@@ -217,7 +224,7 @@ async function verifyMeasurement(packet, errors) {
       r.metric.replace(/^levels\./, '') === metric && r.relationship === relationship.expected)) {
       errors.push('Relationship missing from workload manifest: ' + metric)
     }
-    metrics.add(metric.split('.')[0])
+    metrics.add(metric === 'execution.branchPrediction.mispredictions' ? 'branch' : metric.split('.')[0])
   }
   const families = { cacheHierarchy: ['l1d', 'l1i', 'l2', 'l3'], tlb: ['dtlb', 'itlb', 'tlb'], branchPrediction: ['branch'] }
   for (const { name, level } of subsystems) {
@@ -273,6 +280,24 @@ function coverageSummary(results) {
     ))
 }
 
+function errorSummary(results) {
+  const byProfile = new Map()
+  for (const { profileId, deviations = [] } of results) {
+    for (const { metric, delta } of deviations) {
+      const key = JSON.stringify([profileId, metric])
+      if (!byProfile.has(key)) byProfile.set(key, { profileId, metric, errors: [] })
+      byProfile.get(key).errors.push(Math.abs(delta))
+    }
+  }
+  return Array.from(byProfile.values(), ({ profileId, metric, errors }) => {
+    errors.sort((a, b) => a - b)
+    const count = errors.length
+    return { profileId, metric, count, medianAbsoluteError:
+      (errors[Math.floor((count - 1) / 2)] + errors[Math.floor(count / 2)]) / 2,
+      p95AbsoluteError: errors[Math.ceil(count * 0.95) - 1], maxAbsoluteError: errors[count - 1] }
+  })
+}
+
 async function main() {
   const args = process.argv.slice(2)
   const json = args.includes('--json')
@@ -313,7 +338,7 @@ async function main() {
         profileId: packet.profileId,
         subsystems: Array.isArray(packet.subsystems) ? packet.subsystems.length : 0,
         subsystemClaims: subsystemClaims(packet),
-        deviations: errors.length || fixture ? [] : packet.measurements.flatMap(m => {
+        deviations: errors.length || fixture || !packet.subsystems.some(s => s.level >= 2) ? [] : packet.measurements.flatMap(m => {
           const metric = m.relationship.metric
           const delta = m.simulator[metric] - m.hardwareCounters[metric]
           return Number.isFinite(delta) ? [{ metric, variant: m.variant, delta }] : []
@@ -334,7 +359,7 @@ async function main() {
   const coverage = coverageSummary(results)
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed, packets: results, coverage }, null, 2))
+    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, errorsByProfile: errorSummary(results) }, null, 2))
   } else {
     for (const result of results) {
       const status = result.ok ? 'ok  ' : 'fail'

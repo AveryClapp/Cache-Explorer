@@ -120,6 +120,17 @@
         "additionalProperties": false,
         "properties": {
           "variant": { "type": "string" },
+          "trace": {
+            "type": "object",
+            "required": ["endMarker", "limitReached", "sampleRate", "events", "eventsEmitted", "eventsObserved"],
+            "properties": {
+              "endMarker": { "const": true }, "limitReached": { "const": false },
+              "countMismatch": { "const": false }, "sampleRate": { "const": 1 },
+              "events": { "type": "integer", "minimum": 1 },
+              "eventsEmitted": { "type": "integer", "minimum": 1 },
+              "eventsObserved": { "type": "integer", "minimum": 1 }
+            }
+          },
           "wallTimeNs": { "type": "array", "minItems": 5, "items": { "type": "integer", "minimum": 1 } },
           "maxAbsoluteError": { "type": "number", "minimum": 0 },
           "hardwareCounters": { "type": "object" },

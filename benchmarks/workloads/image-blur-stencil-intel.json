@@ -5,32 +5,26 @@
   "language": "c",
   "optLevel": "-O2",
   "config": "intel",
-  "limit": 100000,
+  "limit": 2000000,
   "variants": [
     {
       "id": "row"
     },
     {
       "id": "column",
-      "defines": ["RUN_COLUMN_MAJOR=1"]
+      "defines": [
+        "RUN_COLUMN_MAJOR=1"
+      ]
     }
   ],
   "expectedRelationships": [
     {
       "metric": "levels.l1d.misses",
-      "relationship": "row < column",
-      "lastObserved": {
-        "row": 2409,
-        "column": 15371
-      }
+      "relationship": "row < column"
     },
     {
       "metric": "levels.l1d.hitRate",
-      "relationship": "row > column",
-      "lastObserved": {
-        "row": 0.961,
-        "column": 0.702
-      }
+      "relationship": "row > column"
     }
   ]
 }

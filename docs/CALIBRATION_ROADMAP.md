@@ -130,6 +130,13 @@ load and frequency policy in `benchmarkControls`. Repeat at least five times,
 alternating variants. Store all measured durations as positive integer
 `wallTimeNs` samples per variant. Document any unavailable counters or multiplexing.
 
+Collect a complete replay with `--sample 1 --limit 2000000`. For each variant
+copy `traceCompleteness` into `trace` and include the result's `events` and
+`sampleRate` there. Record the manifest limit as `workload.eventLimit`. Discard
+truncated runs. Compare retired branch misses against
+`execution.branchPrediction.mispredictions`, recording the exact event and
+scope. A cycle comparison alone cannot validate branch prediction.
+
 Include the verified microarchitecture (for example, `Zen 4`) in `machine.cpu`
 for AMD evidence. Both ends of a comparison must declare the same metric.
 Predeclare a per-variant `maxAbsoluteError` in the metric's units before
@@ -138,6 +145,10 @@ collecting measurements. For example, 0.02 means two percentage points on a
 Use the median measured value and document how it was derived. Keep raw samples
 with the review. Inspect the signed deviations (simulator minus hardware)
 from `backend/scripts/cache-explore calibration --json packet.json`.
+The `errorsByProfile` array gives sample count, median, nearest-rank p95 and
+maximum absolute error separately for each profile and metric. These describe
+accepted variant measurements only, not confidence intervals. Review rejected
+packets and workload coverage alongside them.
 The validator rejects missing controls, exceeded tolerances and mismatched
 manifests. Coverage is separate for each profile. A passing packet alone
 cannot promote a vendor profile or remove Preview.

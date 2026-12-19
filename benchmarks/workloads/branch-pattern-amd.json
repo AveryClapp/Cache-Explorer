@@ -5,7 +5,7 @@
   "language": "c",
   "optLevel": "-O2",
   "config": "amd",
-  "limit": 25000,
+  "limit": 2000000,
   "variants": [
     {
       "id": "predictable",
@@ -25,6 +25,10 @@
     },
     {
       "metric": "summary.estimatedCycles",
+      "relationship": "alternating > predictable"
+    },
+    {
+      "metric": "execution.branchPrediction.mispredictions",
       "relationship": "alternating > predictable"
     }
   ]

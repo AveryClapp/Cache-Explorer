@@ -5,7 +5,7 @@
   "language": "c",
   "optLevel": "-O2",
   "config": "amd",
-  "limit": 100000,
+  "limit": 2000000,
   "variants": [
     {
       "id": "row"
