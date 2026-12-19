@@ -16,6 +16,10 @@ pulls during a request, and refuses new work after an unconfirmed cancellation
 until the container is gone. Inspect the logged container name on the Docker
 host and restore daemon access before retrying. The service reports HTTP 503
 while cleanup is unconfirmed. A retry triggers another bounded cleanup check.
+Creation and execution are separate. A cancelled creation cannot launch the
+program. If Docker never acknowledges creation, absence alone cannot clear
+the block. Verify the daemon has settled and inspect the runner label before
+restarting the server.
 
 Assign a stable, unique `HARDWARE_EXPLORER_RUNNER_ID` per replica sharing a
 Docker host (default `default`). The server refuses to start if jobs with the

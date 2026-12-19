@@ -55,3 +55,40 @@ test('concurrent sandbox availability checks share a single bounded probe', asyn
   assert.deepEqual(checks, [true, true]);
   assert.equal(calls, 1);
 });
+
+test('cancellation during creation waits for the ID and never starts the job', async () => {
+  const controller = new AbortController();
+  const id = 'b'.repeat(64);
+  const calls = [];
+  const run = async args => {
+    if (args[0] === 'image') return { stdout: 'sha256:' + 'a'.repeat(64) };
+    calls.push(args);
+    if (args[0] === 'create') {
+      controller.abort();
+      assert.equal(cleanupPending(), true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(calls.length, 1);
+      return { stdout: id + '\n' };
+    }
+    return { stdout: '' };
+  };
+  await assert.rejects(runInSandbox({ code: 'int main(void) {}', signal: controller.signal }, run),
+    { cancelled: true });
+  assert.deepEqual(calls.map(args => args[0]), ['create', 'rm']);
+  assert.deepEqual(calls[1], ['rm', '-f', id]);
+  assert.equal(cleanupPending(), false);
+});
+
+test('an unanswered create stays blocked after an empty listing until removal succeeds', async () => {
+  let name;
+  const run = async args => {
+    if (args[0] === 'image') return { stdout: 'sha256:' + 'a'.repeat(64) };
+    if (args[0] === 'create') name = args[args.indexOf('--name') + 1];
+    if (args[0] === 'ps') return { stdout: '' };
+    throw new Error('daemon not responding');
+  };
+  await assert.rejects(runInSandbox({ code: 'int main(void) {}' }, run), { statusCode: 503 });
+  assert.equal(cleanupPending(), true);
+  await confirmRemoval(name, async () => ({}));
+  assert.equal(cleanupPending(), false);
+});
