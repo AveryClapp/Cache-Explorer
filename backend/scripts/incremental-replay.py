@@ -90,9 +90,11 @@ def main(command):
         try:
             if identity(os.stat(command[0])) != original:
                 return status
-            with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
-                temp.write(key.encode() + data)
-            os.replace(temp.name, slot)
+            with tempfile.TemporaryDirectory(dir=root) as staging:
+                pending = Path(staging) / "result"
+                pending.write_bytes(key.encode() + data)
+                pending.chmod(0o600)
+                os.replace(pending, slot)
         except OSError:
             print("Could not save incremental result", file=sys.stderr)
     return status

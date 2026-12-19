@@ -30,5 +30,16 @@ with tempfile.TemporaryDirectory() as tmp:
         run(a+b+end.replace(b"2 2", b"2 3"))
     for item in Path(tmp).iterdir():
         assert item.stat().st_mode & 0o077 == 0
+    # An unwritable slot must leave neither partial data nor a staging directory.
+    with tempfile.TemporaryDirectory() as blocked:
+        root_path = Path(blocked)
+        for nibble in "0123456789abcdef":
+            (root_path / (nibble + ".cache")).mkdir()
+        output = subprocess.run([sys.executable, wrapper, sim, "--json", "--expect-trace-end"],
+                                env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=blocked),
+                                input=a+b+end, capture_output=True, check=True)
+        assert json.loads(output.stdout)["events"] == 2
+        assert b"Could not save" in output.stderr
+        assert len(list(root_path.iterdir())) == 16
     os.chmod(tmp, 0o755)
     run(a+b+end, config="amd")
