@@ -41,12 +41,19 @@ level to investigate. Recheck the final version with production flags.
 For example, reverse the loop order in B and press Ctrl+Enter or ⌘+Enter.
 Both runs use the same prefetch, compiler, trace and simulation settings.
 You can select a different CPU or optimization level above each editor.
+For custom caches, choose **Custom** on either side and open run setup for
+that side. A and B keep separate cache sizes and associativity.
+
+For Rust, the LLVM version in `rustc -vV` should match the LLVM tools used
+by the simulator. With rustup’s default compiler, the local runner prefers
+an installed native toolchain with that LLVM major. Set `RUSTUP_TOOLCHAIN`
+to pin a specific compiler before starting the server.
 
 The table shows B minus A. Focus either editor or select **Report A** or
 **Report B** to inspect the corresponding source lines and full report. Cycle counts are model
 estimates. Verify that both programs still produce equivalent output.
 
-On small screens choose **A** or **B** above the editor to switch sources.
+In a narrow editor, choose **Edit A** or **Edit B** to switch sources.
 **Close split** keeps A. Copy any B edits you want to keep before closing.
 
 **Compare workload** in the workload catalog keeps each workload’s saved

@@ -124,6 +124,24 @@ try {
   const resultRows = await pair.locator('tbody tr').count()
   assert(resultRows === 5, `expected 5 comparison metrics, saw ${resultRows}`)
 
+  const sizes = [['A', '8192'], ['B', '65536']]
+  const repro = page.locator('.provenance-repro code')
+  for (const [side, size] of sizes) {
+    await page.getByLabel(`CPU ${side}`, { exact: true }).selectOption('custom')
+    await page.locator('.run-setup-button').click()
+    await page.getByLabel('L1 data size').selectOption(size)
+    await page.getByRole('button', { name: 'Done', exact: true }).click()
+  }
+  await page.getByRole('button', { name: 'Run both' }).click()
+  await visible(pair, 'custom CPU comparison', 120000)
+  for (const [side, size] of sizes) {
+    const report = page.getByRole('button', { name: `Report ${side}` })
+    assert((await report.textContent()).includes(`L1 ${Number(size) / 1024} KiB`), 'report label identifies the differing cache')
+    await report.click()
+    const command = await repro.textContent()
+    assert(command.includes(`--l1-size ${size} `) && command.includes('--prefetch none'), `Incorrect settings for ${side}: ${command}`)
+  }
+
   // Check presets independently of the displayed results, including two-level CPUs.
   const { profiles } = await (await fetch(`${apiUrl}/profiles`)).json()
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })

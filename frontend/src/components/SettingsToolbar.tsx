@@ -78,7 +78,7 @@ export function RunSetupButton({
       className={`run-setup-button${open ? ' active' : ''}`}
       onClick={onToggle}
       title={details.join('\n')}
-      aria-label={`Run setup: ${configLabel}, ${optLabel}`}
+      aria-label={`Run setup${side ? ' ' + side : ''}: ${configLabel}, ${optLabel}`}
       aria-expanded={open}
       aria-controls="settings-toolbar-advanced"
     >

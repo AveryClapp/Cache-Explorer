@@ -103,15 +103,19 @@ Hot lines initially rank by estimated stall cycles when available. The gutter
 follows the selected metric. The bar under each line shows its share of that
 metric across all reported hot lines. Filtering by file keeps the same scale.
 The colors match the editor gutter. Amber starts at 5% and red at 25%.
-When comparing complete runs, the bars and gutter use neutral colors.
+In baseline diff mode, the bars and gutter use neutral colors.
 The change column shows the current value relative to the baseline.
 Green indicates a reduction and red indicates an increase.
 Total stalls include all modeled stall sources,
 so a different line can lead the list for a specific bottleneck.
 
 **Limited**, **Incomplete** and **Sampled** describe trace coverage. These
-runs can help locate hot lines, but they do not support speedup claims. The
-experiment view ranks variants only on CPUs with complete, comparable rows
+runs can help locate hot lines, but they do not support speedup claims.
+In **Split**, check both reports before interpreting the B − A column.
+For example, −200 estimated cycles means B used 200 fewer modeled cycles.
+The table hides changes when either run lacks a comparable estimate.
+
+Workload comparisons rank builds only on CPUs with complete, comparable rows
 for all variants. An overall winner requires every requested CPU and a unique
 lowest total. Cache service cycles are never substituted for execution cycles.
 

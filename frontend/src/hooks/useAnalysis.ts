@@ -53,8 +53,8 @@ function stream(body: string, signal: AbortSignal, update: (stage: Stage, progre
   })
 }
 
-export function useAnalysis(currentInputs: string) {
-  const [completed, setCompleted] = useState<{ inputs: string; value: Outcome } | null>(null)
+export function useAnalysis(currentInputs: string | null) {
+  const [completed, setCompleted] = useState<{ inputs: string; pair: symbol; value: Outcome } | null>(null)
   const [stage, setStage] = useState<Stage>('idle')
   const [longRunning, setLongRunning] = useState(false)
   const { progress, queueProgress, clearProgress } = useThrottledProgress()
@@ -69,13 +69,19 @@ export function useAnalysis(currentInputs: string) {
   }, [clearProgress])
 
   useEffect(() => cancelAnalysis, [cancelAnalysis])
+  useEffect(() => {
+    if (currentInputs === null) {
+      cancelAnalysis()
+      setCompleted(null)
+    }
+  }, [currentInputs, cancelAnalysis])
 
-  const submit = useCallback(async (files: FileTab[], payload: Record<string, unknown>, inputs: string) => {
+  const submit = useCallback(async (files: FileTab[], payload: Record<string, unknown>, inputs: string, pair: symbol) => {
     cancelAnalysis()
     const invalid = files.every(file => !file.code.trim()) ? 'No code to analyze'
       : files.reduce((n, file) => n + file.code.length, 0) > 100000 ? 'Code too long (max 100KB total)' : null
     if (invalid) {
-      setCompleted({ inputs, value: { error: { type: 'validation_error', message: invalid } } })
+      setCompleted({ inputs, pair, value: { error: { type: 'validation_error', message: invalid } } })
       return
     }
 
@@ -100,9 +106,9 @@ export function useAnalysis(currentInputs: string) {
         })
         value = outcome(await response.json())
       }
-      if (value && !signal.aborted) setCompleted({ inputs, value })
+      if (value && !signal.aborted) setCompleted({ inputs, pair, value })
     } catch (err) {
-      if (!signal.aborted) setCompleted({ inputs, value: { error: {
+      if (!signal.aborted) setCompleted({ inputs, pair, value: { error: {
         type: 'server_error', message: err instanceof Error ? err.message : 'Connection failed',
       } } })
     } finally {
@@ -113,5 +119,5 @@ export function useAnalysis(currentInputs: string) {
 
   const outdated = Boolean(completed && completed.inputs !== currentInputs)
   const current = outdated ? null : completed?.value
-  return { result: current?.result ?? null, error: current?.error ?? null, outdated, stage, progress, longRunning, submit, cancelAnalysis }
+  return { pair: current ? completed?.pair : undefined, result: current?.result ?? null, error: current?.error ?? null, outdated, stage, progress, longRunning, submit, cancelAnalysis }
 }

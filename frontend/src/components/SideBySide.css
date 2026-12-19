@@ -39,7 +39,16 @@
 @media (min-width: 769px) {
   .workspace.split .results-panel { width: clamp(340px, 32vw, 520px); }
 }
-@media (max-width: 768px) {
+.pair-settings button span { display: none; }
+@container (width < 680px) {
+  .pair-settings button span { display: inline; }
+  .pair-settings button, .pair-settings select { min-height: 36px; }
+  .pair-settings button[aria-pressed=true] {
+    background: var(--accent);
+    color: var(--accent-foreground);
+    font-weight: 600;
+  }
+  .pair-A button[aria-pressed=true] { background: var(--signal-info); color: var(--accent-foreground); }
   .pair-settings { grid-template-columns: minmax(0, 1fr); }
   .pair-settings > div { border: 0; padding-block: var(--space-1); }
   .pair-settings select:first-of-type { flex: 1; }
@@ -54,7 +63,23 @@
 
 .report-switch button:first-child { color: var(--signal-info); }
 .report-switch button + button { color: var(--accent); }
-.report-switch span { margin-left: auto; font-size: var(--text-xs); color: var(--text-muted); }
+.report-switch button {
+  flex: 1;
+  text-align: left;
+  padding-block: var(--space-2);
+  line-height: 1.4;
+}
+.report-switch span {
+  display: block;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+.pair-hint {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  margin-bottom: var(--space-3);
+}
 .pair-results { overflow: auto; margin-bottom: var(--space-4); }
 .pair-results p { font-size: var(--text-sm); color: var(--signal-warning); margin-bottom: var(--space-2); }
 .pair-results table { border-collapse: collapse; width: 100%; font-size: var(--text-xs); }

@@ -492,6 +492,32 @@ fi
 
 # Compile based on language
 if [[ "$LANG" == "rust" ]]; then
+  # The pass reads rustc's IR with system opt. Only when using rustup's
+  # default, prefer an already installed native toolchain with matching LLVM.
+  # Never change a pinned toolchain, install a compiler, or change global defaults.
+  if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]] && command -v rustup >/dev/null &&
+     [[ "$(command -v rustc)" -ef "$(command -v rustup)" ]] &&
+     [[ "$(rustup show active-toolchain 2>/dev/null)" == *" (default)" ]]; then
+    rust_info=$(rustc -vV)
+    if [[ "$rust_info" != *"LLVM version: $LLVM_MAJOR."* ]]; then
+      host=$(sed -n 's/^host: //p' <<<"$rust_info")
+      while read -r candidate _; do
+        [[ -n "$host" && "$candidate" == *"-$host" ]] || continue
+        compiler=$(rustup which --toolchain "$candidate" rustc 2>/dev/null) || continue
+        if [[ "$("$compiler" -vV)" == *"LLVM version: $LLVM_MAJOR."* ]]; then
+          export RUSTUP_TOOLCHAIN="$candidate"
+          break
+        fi
+      done < <(rustup toolchain list)
+    fi
+  fi
+
+  # rustc accepts 0–3, s and z without the CLI's -O prefix.
+  RUST_OPT_LEVEL="${OPT_LEVEL#-O}"
+  case "$RUST_OPT_LEVEL" in
+    0|1|2|3|s|z) ;;
+    *) echo "Unsupported Rust optimization level: $OPT_LEVEL" >&2; exit 2 ;;
+  esac
   # Check if code uses no_std (simple heuristic)
   if grep -q '#!\[no_std\]' "$INPUT_FILE"; then
     RUST_MODE="no_std"
@@ -528,7 +554,7 @@ if [[ "$LANG" == "rust" ]]; then
     RUST_STUB="$RUN_DIR/cache-explore-rust-stub-$$.rs"
 
     # Step 1: Compile Rust to LLVM IR
-    if ! rustc --edition 2021 -C opt-level=0 -C panic=abort -g --emit=llvm-ir \
+    if ! rustc --edition 2021 -C opt-level="$RUST_OPT_LEVEL" -C panic=abort -g --emit=llvm-ir \
       -o "$RUST_IR" "$INPUT_FILE" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then
         ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
@@ -606,7 +632,7 @@ STUB_EOF
     RUST_OBJ="$RUN_DIR/cache-explore-rust-$$.o"
 
     # Step 1: Compile Rust to LLVM IR
-    if ! rustc --edition 2021 -C opt-level=1 -C panic=abort \
+    if ! rustc --edition 2021 -C opt-level="$RUST_OPT_LEVEL" -C panic=abort \
       -C debug-assertions=no -C overflow-checks=no -g --emit=llvm-ir \
       -o "$RUST_IR" "$INPUT_FILE" 2>"$RUN_DIR/diagnostics"; then
       if [[ -n "$JSON_OUTPUT" ]]; then

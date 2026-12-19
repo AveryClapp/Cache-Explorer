@@ -40,7 +40,7 @@ function setWorkbenchTheme(dark: boolean) {
   monaco.editor.setTheme('hardware')
 }
 
-// The workspace owns A's model and undo history. The split owns B's model.
+// Detach both project models before Monaco tears down the diff widget.
 function SplitEditor({ code, path, language, options, bind, onChange, split }: {
   code: string; path: string; language: string; options: editor.IStandaloneEditorConstructionOptions
   bind: EditorPanelProps['onEditorMount']; onChange: (code: string) => void; split: SplitProps
@@ -49,16 +49,15 @@ function SplitEditor({ code, path, language, options, bind, onChange, split }: {
   const instance = useRef<editor.IStandaloneDiffEditor | null>(null)
   useLayoutEffect(() => () => {
     const diff = instance.current
-    const models = diff?.getModel()
     diff?.setModel(null)
-    models?.modified.dispose()
     instance.current = null
   }, [])
   const handlers = useRef({ onChange, split })
   useLayoutEffect(() => { handlers.current = { onChange, split } })
   return (
     <DiffEditor language={language} theme="hardware"
-      original={initial.a} originalModelPath={path} keepCurrentOriginalModel keepCurrentModifiedModel modified={initial.b}
+      original={initial.a} originalModelPath={path} keepCurrentOriginalModel
+      modified={initial.b} modifiedModelPath={split.path} keepCurrentModifiedModel
       options={{ ...options, originalEditable: !options.readOnly, renderSideBySide: true,
         diffWordWrap: 'on', fontSize: 13, lineHeight: 21, folding: false,
         renderOverviewRuler: false, renderGutterMenu: false, glyphMargin: false,
@@ -80,6 +79,7 @@ function SplitEditor({ code, path, language, options, bind, onChange, split }: {
 }
 
 interface SplitProps {
+  path: string
   code: string
   showB: boolean
   select: (side: 'A' | 'B') => void
@@ -124,6 +124,7 @@ interface EditorPanelProps {
   /** Right side of the status bar: backend health and compiler. */
   environment?: React.ReactNode
   vimMode: boolean
+  otherVimStatusRef: React.RefObject<HTMLDivElement | null>
   vimStatusRef: React.RefObject<HTMLDivElement | null>
 
   // Examples drawer
@@ -170,7 +171,7 @@ export function EditorPanel({
   stage,
   progress,
   environment,
-  vimMode,
+  vimMode, otherVimStatusRef,
   vimStatusRef,
   examplesOpen = false,
   onToggleExamples,
@@ -189,43 +190,21 @@ export function EditorPanel({
     wordWrap: isMobile ? 'on' : 'off', wrappingIndent: 'same',
   }), [isMobile, isReadOnly])
 
-  // Each open tab owns one undo stack. Dispose closed files after Monaco
-  // switches models, and release the rest when leaving the workspace.
-  const modelPath = `inmemory://workspace/${activeFileId}`
-  const models = useRef(new Map<string, editor.ITextModel>())
-  const views = useRef(new WeakMap<editor.ITextModel, editor.ICodeEditorViewState>())
-  function bindEditor(instance: editor.IStandaloneCodeEditor, api: Monaco) {
-    const remember = () => {
-      const model = instance.getModel()
-      if (!model) return
-      models.current.set(model.uri.path.slice(1), model)
-      const state = views.current.get(model)
-      if (state) instance.restoreViewState(state)
+  const area = useRef<HTMLDivElement>(null)
+  const [narrow, setNarrow] = useState(isMobile)
+  useLayoutEffect(() => {
+    const element = area.current
+    if (!element) return
+    const measure = () => {
+      // A hidden mobile editor has zero width. Keep its mounted model until it returns.
+      if (element.clientWidth) setNarrow(element.clientWidth < 680)
     }
-    remember()
-    instance.onWillChangeModel(() => {
-      const model = instance.getModel()
-      const state = instance.saveViewState()
-      if (model && state) views.current.set(model, state)
-    })
-    instance.onDidChangeModel(remember)
-    onEditorMount(instance, api)
-  }
-  useEffect(() => {
-    const open = models.current
-    return () => {
-      for (const model of open.values()) model.dispose()
-      open.clear()
-    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
   }, [])
-  useEffect(() => {
-    for (const [id, model] of models.current) {
-      if (!files.some(file => file.id === id)) {
-        model.dispose()
-        models.current.delete(id)
-      }
-    }
-  }, [files])
+  const modelPath = `inmemory://workspace/${activeFileId}`
   const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null)
   const showingDiff = Boolean(diffMode && baselineCode)
   useLayoutEffect(() => () => {
@@ -257,7 +236,7 @@ export function EditorPanel({
     : outdated ? 'Run again to update results' : 'Ready'
 
   return (
-    <div className={`editor-area${isMobile && mobilePane !== 'editor' ? ' mobile-hidden' : ''}`}>
+    <div ref={area} className={`editor-area${isMobile && mobilePane !== 'editor' ? ' mobile-hidden' : ''}`}>
       {/* Tab Bar */}
       {!isEmbedMode && (
         <div className="tab-bar">
@@ -295,12 +274,13 @@ export function EditorPanel({
 
       {split?.controls}
       <div className="editor-container">
-        {split && !isMobile ? (
+        {split && !isMobile && !narrow ? (
           <SplitEditor key={modelPath} code={code} path={modelPath} language={monacoLanguage} options={options}
-            bind={bindEditor} onChange={onCodeChange} split={split} />
+            bind={onEditorMount} onChange={onCodeChange} split={split} />
         ) : split?.showB ? (
-          <Editor key={`b-${activeFileId}`} language={monacoLanguage} theme="hardware" value={split.code}
-            onChange={value => split.update(value ?? '')} onMount={split.mount} options={options} />
+          <Editor key={split.path} path={split.path} keepCurrentModel saveViewState={false}
+            language={monacoLanguage} theme="hardware" value={split.code}
+            onChange={value => split.update(value ?? '')} onMount={split.mount} options={{ ...options, ariaLabel: 'Source B' }} />
         ) : diffMode && baselineCode ? (
           <>
             <div className="diff-labels">
@@ -320,7 +300,7 @@ export function EditorPanel({
               onMount={(editor, monaco) => {
                 diffRef.current = editor
                 const modifiedEditor = editor.getModifiedEditor()
-                bindEditor(modifiedEditor, monaco)
+                onEditorMount(modifiedEditor, monaco)
                 modifiedEditor.onDidChangeModelContent(() => {
                   const newValue = modifiedEditor.getValue()
                   onCodeChange(newValue)
@@ -339,8 +319,8 @@ export function EditorPanel({
             theme="hardware"
             value={code}
             onChange={(value) => !isReadOnly && onCodeChange(value || '')}
-            onMount={bindEditor}
-            options={options}
+            onMount={onEditorMount}
+            options={split ? { ...options, ariaLabel: 'Source A' } : options}
           />
         )}
       </div>
@@ -382,7 +362,12 @@ export function EditorPanel({
           </div>
         </div>
       )}
-      {vimMode && !isEmbedMode && <div ref={vimStatusRef} className="vim-status-bar" />}
+      {vimMode && !isEmbedMode && (
+        <div className="vim-status-bar">
+          <div hidden={split?.showB}><div ref={vimStatusRef} /></div>
+          {split && <div hidden={!split.showB}><div ref={otherVimStatusRef} /></div>}
+        </div>
+      )}
     </div>
   )
 }

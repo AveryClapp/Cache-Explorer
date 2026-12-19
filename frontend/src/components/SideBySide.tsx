@@ -1,5 +1,5 @@
 import { HARDWARE_OPTIONS, OPT_LEVEL_OPTIONS } from '../constants/options'
-import type { CacheResult } from '../types'
+import type { CacheResult, CustomCacheConfig } from '../types'
 import { canCompare, coverageIssue, estimatedCycles, executionMetrics, l1Misses, memoryMisses } from '../utils/resultQuality'
 import './SideBySide.css'
 
@@ -12,18 +12,17 @@ export function SplitSettings({ a, b, onA, onB, active, select }: {
   return (
     <div className="pair-settings">
       {(['A', 'B'] as const).map(label => {
-        const [settings, update] = label === 'A' ? [a, onA] : [b, onB]
+        const [{ config, optLevel }, update] = label === 'A' ? [a, onA] : [b, onB]
         return (
           <div key={label} className={`pair-${label}`}>
             <button type="button" aria-pressed={active === label} onClick={() => select(label)}
-              title={`Inspect ${label}`}>{label}</button>
-            <select aria-label={`CPU ${label}`} value={settings.config}
-              onChange={event => { update({ ...settings, config: event.target.value }); select(label) }}>
-              {HARDWARE_OPTIONS.filter(o => o.value !== 'custom' || a.config === 'custom' || b.config === 'custom')
-                .map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              title={`Inspect ${label}`}><span>Edit </span>{label}</button>
+            <select aria-label={`CPU ${label}`} value={config}
+              onChange={event => { update({ optLevel, config: event.target.value }); select(label) }}>
+              {HARDWARE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
-            <select aria-label={`Optimization ${label}`} value={settings.optLevel}
-              onChange={event => { update({ ...settings, optLevel: event.target.value }); select(label) }}>
+            <select aria-label={`Optimization ${label}`} value={optLevel}
+              onChange={event => { update({ config, optLevel: event.target.value }); select(label) }}>
               {OPT_LEVEL_OPTIONS.map(o => <option key={o.value} value={o.value} title={o.desc}>{o.label}</option>)}
             </select>
           </div>
@@ -34,6 +33,44 @@ export function SplitSettings({ a, b, onA, onB, active, select }: {
 }
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
+
+type Report = Settings & { error: boolean; customConfig: CustomCacheConfig }
+
+function customLabel(cache: CustomCacheConfig, other: Report) {
+  const differences = (['l1', 'l2', 'l3'] as const).flatMap(level => {
+    const size = cache[`${level}Size`]
+    const ways = cache[`${level}Assoc`]
+    const parts = []
+    if (size !== other.customConfig[`${level}Size`]) parts.push(size ? `${size / 1024} KiB` : 'off')
+    if (size && ways !== other.customConfig[`${level}Assoc`]) parts.push(`${ways}-way`)
+    return parts.length ? [`${level.toUpperCase()} ${parts.join(' ')}`] : []
+  })
+  if (cache.lineSize !== other.customConfig.lineSize) differences.push(`${cache.lineSize} B lines`)
+  return other.config === 'custom' && differences.length ? differences.join(' · ') : 'Custom'
+}
+
+export function ReportSwitch({ side, select, a, b }: {
+  side: 'A' | 'B'; select: (side: 'A' | 'B') => void
+  a: Report; b: Report
+}) {
+  return (
+    <div className="report-switch" role="group" aria-label="Inspect report">
+      {(['A', 'B'] as const).map(label => {
+        const { config, optLevel, error, customConfig } = label === 'A' ? a : b
+        const profile = config === 'custom'
+          ? customLabel(customConfig, label === 'A' ? b : a)
+          : HARDWARE_OPTIONS.find(o => o.value === config)?.label ?? config
+        return (
+          <button key={label} aria-pressed={side === label} onClick={() => select(label)}
+            aria-label={`Report ${label}${error ? ' · Error' : ''}`} aria-describedby={`report-config-${label}`}>
+            Report {label}{error && ' · Error'}
+            <span id={`report-config-${label}`}>{profile} · {optLevel}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
 
 export function PairResults({ a, b }: { a: CacheResult; b: CacheResult }) {
   const cyclesA = estimatedCycles(a)

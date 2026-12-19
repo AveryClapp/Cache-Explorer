@@ -1,3 +1,4 @@
+import { useProjectModels, useVim } from './hooks/useProjectModels'
 import { useComparison, compareProfiles, postAnalysis, readApiFailureMessage, type ComparisonRow } from './hooks/useComparison'
 import { lazy, Suspense, useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react'
 import type { Monaco } from '@monaco-editor/react'
@@ -58,7 +59,7 @@ import {
   useBaseline,
   useAnalysis,
 } from './hooks'
-import { PairResults, SplitSettings } from './components/SideBySide'
+import { PairResults, ReportSwitch, SplitSettings } from './components/SideBySide'
 import { createFileTab, getFileExtension, sourcePayload } from './utils/file'
 
 // Utilities
@@ -230,6 +231,10 @@ function formatCompactCount(value: number) {
   return value.toLocaleString()
 }
 
+function cloneProject(files: FileTab[], config: string, optLevel: string, customConfig = defaultCustomConfig) {
+  return { config, optLevel, customConfig, source: Object.fromEntries(files.map(f => [f.id, f.code])), dirty: false }
+}
+
 function App() {
   // Embed mode detection from URL params
   const urlParams = new URLSearchParams(window.location.search)
@@ -241,11 +246,10 @@ function App() {
     createFileTab('main.c', DEFAULT_EXAMPLE, 'c')
   ])
   // A remains the open project. B shares the file list but owns a snapshot of the text.
-  const [copy, setCopy] = useState<{
-    config: string; optLevel: string; source: Record<string, string>; dirty: boolean
-  } | null>(() => !isEmbedMode && urlParams.get('view') === 'experiments' && !urlParams.has('s')
-    ? { config: 'educational', optLevel: '-O0', source: { [files[0].id]: files[0].code }, dirty: false }
-    : null)
+  const [copy, setCopy] = useState<ReturnType<typeof cloneProject> | null>(() =>
+    !isEmbedMode && urlParams.get('view') === 'experiments' && !urlParams.has('s')
+      ? cloneProject(files, 'educational', '-O0') : null)
+  const trackModel = useProjectModels(files, !!copy)
   const [side, setSide] = useState<'A' | 'B'>('A')
   const [activeFileId, setActiveFileId] = useState<string>(() => files[0]?.id || '')
   const [mainFileId, setMainFileId] = useState<string>(() => files[0]?.id || '')
@@ -278,18 +282,28 @@ function App() {
     }))
   }, [activeFileId])
 
+  const originalFiles = useRef(files)
   const closeFile = useCallback((id: string) => {
     if (files.length <= 1) return // Don't close last file
-    if (copy?.dirty && copy.source[id] !== files.find(f => f.id === id)?.code && !window.confirm('Also discard this file in B?')) return
     const idx = files.findIndex(f => f.id === id)
-    setFiles(prev => prev.filter(f => f.id !== id))
-    // If closing active file, switch to adjacent
-    if (id === activeFileId) {
-      const newIdx = Math.min(idx, files.length - 2)
-      const newActive = files.filter(f => f.id !== id)[newIdx]
-      if (newActive) setActiveFileId(newActive.id)
+    if (idx < 0) return
+    const file = files[idx]
+    const original = originalFiles.current.find(f => f.id === id)?.code ?? ''
+    if (file.code !== original || (copy && copy.source[id] !== original)) {
+      const scope = copy ? ' in both editors' : ''
+      if (!window.confirm(`Close ${file.name}${scope} and discard unsaved edits?`)) return
     }
-  }, [files, activeFileId, copy])
+    const remaining = files.filter(f => f.id !== id)
+    setFiles(remaining)
+    if (copy) {
+      const source = { ...copy.source }
+      delete source[id]
+      setCopy({ ...copy, source })
+    }
+    const next = remaining[Math.min(idx, remaining.length - 1)]
+    if (id === activeFileId) setActiveFileId(next.id)
+    if (id === mainFileId) setMainFileId(next.id)
+  }, [files, activeFileId, mainFileId, copy])
 
   const renameFile = useCallback((id: string, name: string) => {
     setFiles(prev => prev.map(f =>
@@ -305,7 +319,6 @@ function App() {
     setActiveFileId(newFile.id)
   }, [])
 
-  const originalFiles = useRef(files)
   const loadExampleByKey = useCallback((exampleKey: string) => {
     const example = EXAMPLES[exampleKey]
     if (!example) return false
@@ -375,8 +388,8 @@ function App() {
   const [cacheSegments, setCacheSegments] = useState(false)
   const [requestedLimit, setEventLimit] = useState(1000000)  // Default 1M events
   const eventLimit = Math.min(requestedLimit || 2000000, 2000000)
-  const runKey = useCallback((files: FileTab[], cpu = config, opt = optLevel) => JSON.stringify([
-    files, cpu, opt, prefetchPolicy, selectedCompiler, customConfig,
+  const runKey = useCallback((files: FileTab[], cpu = config, opt = optLevel, geometry = customConfig) => JSON.stringify([
+    files, cpu, opt, prefetchPolicy, selectedCompiler, cpu === 'custom' ? geometry : null,
     defines, sampleRate, fastMode, cacheSegments, eventLimit,
   ]), [config, optLevel, prefetchPolicy, selectedCompiler, customConfig,
     defines, sampleRate, fastMode, cacheSegments, eventLimit])
@@ -385,8 +398,10 @@ function App() {
   const otherFiles = useMemo(() => copy ? files.map(file => ({
     ...file, code: copy.source[file.id] ?? file.code,
   })) : files, [copy, files])
-  const otherInputs = useMemo(() => copy ? runKey(otherFiles, copy.config, copy.optLevel) : '', [copy, otherFiles, runKey])
+  const otherInputs = useMemo(() => copy ? runKey(otherFiles, copy.config, copy.optLevel, copy.customConfig) : null, [copy, otherFiles, runKey])
   const secondary = useAnalysis(otherInputs)
+  const paired = primary.pair === secondary.pair && primary.result && secondary.result
+    ? { a: primary.result, b: secondary.result } : null
   const showB = !!copy && side === 'B'
   const { result, error, outdated, longRunning } = showB ? secondary : primary
   const { stage, progress } = !copy || primary.stage !== 'idle' ? primary : secondary
@@ -484,8 +499,6 @@ function App() {
   const otherEditor = useRef<editor.IStandaloneCodeEditor | null>(null)
   const reportEditor = showB ? otherEditor : editorRef
   const monacoRef = useRef<Monaco | null>(null)
-  const vimStatusRef = useRef<HTMLDivElement>(null)
-  const vimModeRef = useRef<{ dispose: () => void } | null>(null)
 
   useEffect(() => {
     if (activeProductArea !== 'analyze') {
@@ -574,6 +587,7 @@ function App() {
     `${prefetchPolicy === 'none' ? 'no' : prefetchPolicy} prefetch`, `${formatCompactCount(eventLimit)} events`,
   ].join(', ')
   const runSettings = `${optLevel}, ${traceSettings}`
+  const reportGeometry = showB ? copy.customConfig : customConfig
   const reportConfig = showB ? copy.config : config
   const reportOpt = showB ? copy.optLevel : optLevel
   const targetSummary = `${CONFIG_NAMES[reportConfig] || reportConfig} at ${reportOpt}, ${traceSettings}`
@@ -646,6 +660,8 @@ function App() {
   }, [])
 
   const [editorVersion, setEditorVersion] = useState(0)
+  const vimStatusRef = useVim(vimMode, editorRef, editorVersion)
+  const otherVimStatusRef = useVim(vimMode, otherEditor, editorVersion)
   const [jump, setJump] = useState<{ id: string; line: number } | null>(null)
   useEffect(() => {
     if (!jump || jump.id !== activeFileId || !reportEditor.current) return
@@ -662,6 +678,7 @@ function App() {
   }, [activeFileId, jump, editorVersion, reportEditor])
 
   const mountB = (editor: editor.IStandaloneCodeEditor, api: Monaco) => {
+    trackModel(editor)
     otherEditor.current = editor
     monacoRef.current = api
     setEditorVersion(v => v + 1)
@@ -669,43 +686,15 @@ function App() {
   }
 
   const handleEditorMount = (editor: editor.IStandaloneCodeEditor, monaco: Monaco) => {
+    trackModel(editor)
     editorRef.current = editor
     setEditorVersion(v => v + 1)
     monacoRef.current = monaco
     editor.onDidDispose(() => {
       if (editorRef.current !== editor) return
       editorRef.current = null
-      vimModeRef.current?.dispose()
-      vimModeRef.current = null
     })
   }
-
-  useEffect(() => {
-    let cancelled = false
-    if (vimMode && editorRef.current && vimStatusRef.current) {
-      const editorInstance = editorRef.current
-      const statusNode = vimStatusRef.current
-      import('monaco-vim')
-        .then(({ initVimMode }) => {
-          if (cancelled || editorRef.current !== editorInstance || vimStatusRef.current !== statusNode) return
-          vimModeRef.current?.dispose()
-          vimModeRef.current = initVimMode(editorInstance, statusNode)
-        })
-        .catch(err => {
-          console.warn('Failed to initialize Vim mode:', err)
-        })
-    } else if (vimModeRef.current) {
-      vimModeRef.current.dispose()
-      vimModeRef.current = null
-    }
-    return () => {
-      cancelled = true
-      if (vimModeRef.current) {
-        vimModeRef.current.dispose()
-        vimModeRef.current = null
-      }
-    }
-  }, [vimMode, editorVersion])
 
   // Mobile detection - update on resize
   useEffect(() => {
@@ -775,28 +764,23 @@ function App() {
           ? state.files.filter(file => file.name && typeof file.code === 'string' && file.language)
           : []
 
-        if (sharedFiles.length > 0) {
-          const newFiles = sharedFiles.map(file => ({
-            ...createFileTab(file.name, file.code, file.language),
-            isMain: file.isMain,
-          }))
-          const mainFile = newFiles.find(file => file.name === state.mainFileName)
-            || newFiles.find(file => file.isMain)
-            || newFiles[0]
-          const active = newFiles.find(file => file.name === state.activeFileName) || mainFile
-
-          setFiles(newFiles)
-          setActiveFileId(active.id)
-          setMainFileId(mainFile.id)
-        } else {
-          const lang = state.language || 'c'
-          const newFile = createFileTab(`main${getFileExtension(lang)}`, state.code, lang)
-          setFiles([newFile])
-          setActiveFileId(newFile.id)
-          setMainFileId(newFile.id)
-        }
+        const lang = state.language || 'c'
+        const newFiles = sharedFiles.length
+          ? sharedFiles.map(file => ({ ...createFileTab(file.name, file.code, file.language), isMain: file.isMain }))
+          : [createFileTab(`main${getFileExtension(lang)}`, state.code, lang)]
+        const mainFile = newFiles.find(file => file.name === state.mainFileName)
+          || newFiles.find(file => file.isMain) || newFiles[0]
+        const active = newFiles.find(file => file.name === state.activeFileName) || mainFile
+        originalFiles.current = newFiles
+        setFiles(newFiles)
+        setActiveFileId(active.id)
+        setMainFileId(mainFile.id)
         const sharedConfig = state.config || 'educational'
         const restoredConfig = canonicalHardwareConfigId(sharedConfig)
+        if (params.get('view') === 'experiments' && params.get('embed') !== 'true') {
+          setCopy(state.experimentVariants ? null : cloneProject(newFiles, restoredConfig || 'educational', state.optLevel, { ...defaultCustomConfig, ...state.customConfig }))
+          setSide('A')
+        }
         if (restoredConfig) {
           setConfig(restoredConfig)
         } else {
@@ -1000,9 +984,11 @@ function App() {
   }, [cacheSegments, defines, eventLimit, fastMode, optLevel, prefetchPolicy, sampleRate, selectedCompiler])
   const hardwarePayload = useMemo(() => ({ ...hardwareOptions, ...sourcePayload(files) }), [hardwareOptions, files])
 
-  const runIssue = config === 'custom' || copy?.config === 'custom' ? invalidCache(customConfig) : ''
+  const issueA = config === 'custom' && invalidCache(customConfig)
+  const issueB = copy?.config === 'custom' && invalidCache(copy.customConfig)
+  const runIssue = copy && (issueA || issueB) ? `${issueA ? 'A' : 'B'} · ${issueA || issueB}` : issueA || ''
   const runAnalysis = () => {
-    if (runIssue) { setRunSetupOpen(true); return }
+    if (runIssue) { setSide(issueA ? 'A' : 'B'); setRunSetupOpen(true); return }
     setRunSetupOpen(false)
     setExamplesOpen(false)
     setSelectedHotLineFile('')
@@ -1010,17 +996,19 @@ function App() {
     // identify the same snapshot so a fast run never compiles the previous text.
     function snapshot(source: FileTab[], instance: editor.IStandaloneCodeEditor | null) {
       const model = instance?.getModel()
-      if (!model || (instance === editorRef.current && model.uri.path !== `/${activeFileId}`)) return source
+      if (!model || model.uri.path !== `/${activeFileId}`) return source
       const text = model.getValue()
       return source.map(file => file.id === activeFileId ? { ...file, code: text } : file)
     }
-    function analyze(run: typeof primary, source: FileTab[], config: string, optLevel: string) {
+    // Identical inputs alone do not establish that two measurements belong together.
+    const pair = Symbol()
+    function analyze(run: typeof primary, source: FileTab[], config: string, optLevel: string, customConfig: CustomCacheConfig) {
       void run.submit(source, {
         ...hardwareOptions, ...sourcePayload(source), config, optLevel, ...(config === 'custom' && { customConfig }),
-      }, runKey(source, config, optLevel))
+      }, runKey(source, config, optLevel, customConfig), pair)
     }
-    analyze(primary, snapshot(files, editorRef.current), config, optLevel)
-    if (copy) analyze(secondary, snapshot(otherFiles, otherEditor.current), copy.config, copy.optLevel)
+    analyze(primary, snapshot(files, editorRef.current), config, optLevel, customConfig)
+    if (copy) analyze(secondary, snapshot(otherFiles, otherEditor.current), copy.config, copy.optLevel, copy.customConfig)
   }
 
   const runBatchAnalysis = useCallback(() => {
@@ -1038,7 +1026,7 @@ function App() {
     setMobilePane('editor')
     setDiffMode(false)
     setSide('A')
-    if (!copy) setCopy({ config, optLevel, source: Object.fromEntries(files.map(f => [f.id, f.code])), dirty: false })
+    if (!copy) setCopy(cloneProject(files, config, optLevel, customConfig))
     if (requestedArea !== 'analyze') navigateProductArea('analyze')
   }
 
@@ -1259,12 +1247,14 @@ function App() {
     // Actions (@)
     { id: 'run', icon: '@', label: copy ? 'Run both' : 'Run analysis', shortcut: RUN_SHORTCUT_LABEL, action: () => { if (!isLoading) runAnalysis() }, category: 'actions' },
     { id: 'share', icon: '@', label: copy ? 'Share source A' : 'Share / Copy link', action: () => { void handleShare() }, category: 'actions' },
-    { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (primary.result) { setBaselineFromHook(primary.result, config, files); setBaselineFiles(files) } }, category: 'actions' },
-    { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
-    { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
+    ...(copy ? [] : [
+      { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (primary.result) { setBaselineFromHook(primary.result, config, files); setBaselineFiles(files) } }, category: 'actions' },
+      { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
+      { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
+    ] as CommandItem[]),
     { id: 'export-json', icon: '@', label: 'Export results as JSON', action: () => result && exportAsJSON(result), category: 'actions' },
     { id: 'export-csv', icon: '@', label: 'Export results as CSV', action: () => result && exportAsCSV(result), category: 'actions' },
-    { id: 'batch-analyze', icon: '@', label: 'Run this code across CPUs', action: runBatchAnalysis, category: 'actions' },
+    { id: 'batch-analyze', icon: '@', label: copy ? 'Run A across CPUs' : 'Run this code across CPUs', action: runBatchAnalysis, category: 'actions' },
     { id: 'compare-cpus', icon: '@', label: 'Compare: across CPUs', action: openComparisonWorkspace, category: 'actions' },
     { id: 'hardware-experiment', icon: '@', label: copy ? 'Close split' : 'Split editor', action: copy ? closeSplit : splitEditor, category: 'actions' },
     { id: 'latency', icon: '@', label: 'Compare: measured latency', action: () => navigateProductArea('latency'), category: 'actions' },
@@ -1504,6 +1494,7 @@ function App() {
           <EditorPanel
             onSplit={isEmbedMode ? undefined : copy ? closeSplit : splitEditor}
             split={copy ? {
+              path: `inmemory://split/${activeFile.id}`,
               code: copy.source[activeFile.id] ?? code, showB, mount: mountB, select: setSide,
               update: text => setCopy(prev => prev && ({
                 ...prev, dirty: true, source: { ...prev.source, [activeFile.id]: text },
@@ -1546,6 +1537,7 @@ function App() {
             outdated={outdated}
             vimMode={vimMode}
             vimStatusRef={vimStatusRef}
+            otherVimStatusRef={otherVimStatusRef}
             isMobile={isMobile}
             mobilePane={runSetupOpen ? 'results' : mobilePane}
           />
@@ -1582,7 +1574,7 @@ function App() {
               config={reportConfig}
               optLevel={reportOpt}
               prefetchPolicy={prefetchPolicy}
-              customConfig={customConfig}
+              customConfig={reportGeometry}
               eventLimit={eventLimit}
               sampleRate={sampleRate}
               fastMode={fastMode}
@@ -1594,7 +1586,7 @@ function App() {
               }}
               onOptLevelChange={opt => showB ? setCopy({ ...copy, optLevel: opt }) : setOptLevel(opt)}
               onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}
-              onCustomConfigChange={setCustomConfig}
+              onCustomConfigChange={geometry => showB ? setCopy({ ...copy, customConfig: geometry }) : setCustomConfig(geometry)}
               onEventLimitChange={setEventLimit}
               onSampleRateChange={setSampleRate}
               onFastModeChange={setFastMode}
@@ -1602,7 +1594,7 @@ function App() {
             />
           )}
           config={reportConfig}
-          customConfig={customConfig}
+          customConfig={reportGeometry}
           targetSummary={targetSummary}
           onSetup={() => { setRunSetupOpen(true); setExamplesOpen(false) }}
           onCompareCPUs={openComparisonWorkspace}
@@ -1611,13 +1603,14 @@ function App() {
           secondary={showB}
           comparison={copy && (
             <>
-              <div className="report-switch">
-                <button aria-pressed={!showB} onClick={() => setSide('A')}>Report A{primary.error ? ' · Error' : ''}</button>
-                <button aria-pressed={showB} onClick={() => setSide('B')}>Report B{secondary.error ? ' · Error' : ''}</button>
-                <span>{isLoading ? 'Running…' : primary.error || secondary.error ? 'Check diagnostics' :
-                  primary.result && secondary.result ? 'B relative to A' : 'Run both to compare'}</span>
-              </div>
-              {primary.result && secondary.result && <PairResults a={primary.result} b={secondary.result} />}
+              <ReportSwitch side={side} select={setSide}
+                a={{ config, optLevel, customConfig, error: !!primary.error }}
+                b={{ config: copy.config, optLevel: copy.optLevel, customConfig: copy.customConfig, error: !!secondary.error }} />
+              {paired ? <PairResults {...paired} /> : !isLoading && !error && (
+                <p className="pair-hint" role="status">{primary.error || secondary.error
+                  ? `Check the error in report ${primary.error ? 'A' : 'B'}.`
+                  : 'Run both to compare results.'}</p>
+              )}
             </>
           )}
           isMobile={isMobile}

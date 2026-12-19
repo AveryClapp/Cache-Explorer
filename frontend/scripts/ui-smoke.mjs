@@ -5,6 +5,7 @@ import net from 'node:net'
 import { dirname, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import LZString from 'lz-string'
 import { chromium } from 'playwright-core'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -1823,7 +1824,64 @@ async function verifyInlineSplit(url) {
   await pair.getByRole('button', { name: 'Close split' }).click()
   await assertVisible(page.getByRole('button', { name: 'Split', exact: true }), 'back to single pane')
   await assertVisible(page.locator('.editor-container .view-line').first().filter({ hasText: /edit\s0/ }), 'keep source A')
+  // Even identical inputs cannot make a previous B result part of a new run.
+  const split = page.getByRole('button', { name: 'Split', exact: true })
+  await split.click()
+  await run.click()
+  await assertVisible(rows, 'identical source comparison')
+  await pair.getByRole('button', { name: 'Close split' }).click()
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).first().click()
+  await assertVisible(page.getByText('Run details', { exact: true }), 'new standalone run')
+  await split.click()
+  assert(!await rows.isVisible(), 'a reopened split must not reuse a stale B')
   await page.unroute('**/compile')
+}
+
+async function verifySplitEditors(url) {
+  const files = ['main.c', 'other.c'].map(name => ({ name, language: 'c', code: 'int main(void) { return 0; }' }))
+  const hash = LZString.compressToEncodedURIComponent(JSON.stringify({ files, config: 'amd', optLevel: '-O2' }))
+  await page.goto(`${url}?view=experiments#${hash}`)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const first = pane => page.locator(`.editor-container ${pane} .view-line`).first()
+  async function insert(line, text) {
+    await line.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.insertText(text)
+    await assertVisible(line.filter({ hasText: text }), 'edit ' + text)
+  }
+  const a = first('.original'), b = first('.modified')
+  await assertVisible(b, 'B restored from shared project')
+  assert(await page.getByLabel('CPU B').inputValue() === 'amd', 'B uses restored CPU')
+  await insert(a, '//alpha')
+  let warned = false
+  page.once('dialog', async dialog => { warned = dialog.type() === 'confirm'; await dialog.dismiss() })
+  await button('Close file main.c').click()
+  assert(warned && await a.filter({ hasText: 'alpha' }).isVisible(), 'closing dirty A can be cancelled')
+  await button('Select file other.c').click()
+  await button('Select file main.c').click()
+  assert(!(await b.innerText()).includes('alpha'), 'shared project edits stay on A')
+  await insert(b, '//beta')
+  await openHeaderTool('Explore')
+  await closeModal()
+  for (const [line, text] of [[b, 'beta'], [a, 'alpha']]) {
+    await assertVisible(line.filter({ hasText: text }), 'restored ' + text)
+    await line.click()
+    await page.keyboard.press('ControlOrMeta+z')
+    await line.filter({ hasText: text }).waitFor({ state: 'hidden', timeout: 4000 })
+    assert((await line.innerText()).includes('main'), 'undo preserves original source')
+  }
+  await page.setViewportSize({ width: 900, height: 720 })
+  await button('Edit B').click()
+  const compact = first('')
+  await insert(compact, '//narrow')
+  await button('Edit A').click()
+  assert(!(await compact.innerText()).includes('narrow'), 'narrow editor switches sources')
+  await button('Edit B').click()
+  await compact.filter({ hasText: 'narrow' }).click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await compact.filter({ hasText: 'narrow' }).waitFor({ state: 'hidden', timeout: 4000 })
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await assertVisible(b.filter({ hasText: 'main' }), 'B restored after resize')
 }
 
 async function verifyExperimentShareReopen(url) {
@@ -2015,6 +2073,7 @@ try {
   await runSmokeStep('edit run compare share reopen', () => verifyEditRunCompareShareReopen(url))
   await runSmokeStep('workload catalog', () => verifyWorkloadCatalogControls(url))
   await runSmokeStep('inline split', () => verifyInlineSplit(url))
+  await runSmokeStep('split editor lifetime', () => verifySplitEditors(url))
   await runSmokeStep('experiment share reopen', () => verifyExperimentShareReopen(url))
   await runSmokeStep('share round trip', () => verifyShareRoundTrip(url))
   await runSmokeStep('socket close fallback', () => verifySocketCloseFallback(url))
