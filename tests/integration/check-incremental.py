@@ -1,0 +1,34 @@
+"""Check replay identity, ordered changes, partial inputs and cache permissions."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[2]
+sim = root / "backend/cache-simulator/build/cache-sim"
+wrapper = root / "backend/scripts/incremental-replay.py"
+a, b = b"L 0x1000 8 a.c:1 T1\n", b"S 0x2000 8 a.c:2 T1\n"
+end = b"# hardware-explorer-end 2 2\n"
+
+with tempfile.TemporaryDirectory() as tmp:
+    def run(trace, hit=False, config="educational"):
+        args = [sim, "--json", "--expect-trace-end", "--config", config]
+        output = subprocess.run([sys.executable, wrapper, *args], input=trace,
+                                env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp),
+                                capture_output=True, check=True)
+        assert (b"replay hit" in output.stderr) == hit
+        assert json.loads(output.stdout) == json.loads(subprocess.check_output(args, input=trace))
+
+    run(a+b+end)
+    run(a+b+end, True)
+    run(b+a+end)
+    run(a+b+end, config="amd")
+    for _ in range(2):
+        run(a+b)
+        run(a+b+end.replace(b"2 2", b"2 3"))
+    for item in Path(tmp).iterdir():
+        assert item.stat().st_mode & 0o077 == 0
+    os.chmod(tmp, 0o755)
+    run(a+b+end, config="amd")

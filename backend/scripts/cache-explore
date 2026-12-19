@@ -197,6 +197,7 @@ esac
 
 # Default: compile and analyze a source file
 CONFIG="intel"
+USE_REPLAY=0
 VERBOSE=""
 KEEP_BINARY=""
 JSON_OUTPUT=""
@@ -237,6 +238,7 @@ usage() {
   echo "  --prefetch-degree <N>  How many lines to prefetch ahead (default: 2)"
   echo "  --compiler <path> Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)"
   echo "  --fast            Fast mode: ~3x speedup, skips 3C miss classification"
+  echo "  --incremental     Reuse identical complete CLI traces across --json runs"
   echo "  --cache-segments  Cache repeated loop segments for speedup (experimental)"
   echo "  -O<level>         Optimization level (default: -O0)"
   echo "  -D <name>=<val>   Preprocessor define (can be used multiple times)"
@@ -283,6 +285,7 @@ while [[ $# -gt 0 ]]; do
     --prefetch-degree) PREFETCH_DEGREE="$2"; shift 2 ;;
     --compiler) COMPILER_PATH="$2"; shift 2 ;;
     --fast) FAST_MODE="--fast"; shift ;;
+    --incremental) USE_REPLAY=1; shift ;;
     --cache-segments) CACHE_SEGMENTS="--cache-segments"; shift ;;
     --instrument-only) INSTRUMENT_ONLY+=("$2"); shift 2 ;;
     --exclude) EXCLUDE_PATTERNS+=("$2"); shift 2 ;;
@@ -715,12 +718,20 @@ rm -f "$RUN_DIR/diagnostics"
 echo "[2/2] Simulating cache behavior..." >&2
 
 TRACE_END_ARG="--expect-trace-end"
+REPLAY=()
+if [[ "${USE_REPLAY:-0}" == 1 ]]; then
+  if [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || -n "$CACHE_SEGMENTS" || "$SAMPLE_RATE" != 1 ]]; then
+    echo "Incremental replay requires unsampled --json without streaming or segment caching" >&2
+    exit 2
+  fi
+  REPLAY=(python3 "$SCRIPT_DIR/incremental-replay.py")
+fi
 set +e
 if [[ -n "$STREAM_OUTPUT" ]]; then
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
   PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
+  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
