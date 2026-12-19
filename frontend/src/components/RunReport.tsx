@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { sourceBasename } from '../utils/sourcePath'
 import type { Snapshot, ReportSources } from '../utils/snapshot'
 import { csvRow, downloadText } from '../utils/export'
@@ -11,15 +11,15 @@ function read(value: string | null): Snapshot[] {
   try {
     const data = JSON.parse(value)
     if (!Array.isArray(data) || data.length > 8) return []
-    return data.filter(r => r && [r.label, r.setup, r.quality].every(s => typeof s === 'string' && s.length <= 128)
+    if (!data.every(r => r && [r.label, r.setup, r.quality].every(s => typeof s === 'string' && s.length <= 128)
       && Array.isArray(r.values) && r.values.length === metrics.length
-      && r.values.every((n: unknown) => n === null || Number.isFinite(n)))
-      .map(({ label, setup, quality, values }) => ({ label, setup, quality, values }))
+      && r.values.every((n: unknown) => n === null || Number.isFinite(n)))) return []
+    return data.map(({ label, setup, quality, values }) => ({ label, setup, quality, values }))
   } catch { return [] }
 }
 
-function load() {
-  try { return read(localStorage.getItem(key)) } catch { return [] }
+function load(fallback: Snapshot[] = []) {
+  try { return read(localStorage.getItem(key)).slice(0, 6) } catch { return fallback }
 }
 
 function table(runs: Snapshot[]) {
@@ -57,12 +57,13 @@ function Sheet({ runs }: { runs: Snapshot[] }) {
   </article>
 }
 
-export function SharedReport({ encoded }: { encoded: string }) {
+export function SharedReport({ encoded, returnToWorkspace }: { encoded: string; returnToWorkspace: boolean }) {
   const runs = read(encoded)
   return <main className="run-report shared-report">
     <p>Shared snapshot · Unverified values supplied by the link author</p>
     {runs.length ? <Sheet runs={runs} /> : <p>Invalid or expired report format.</p>}
-    <a href={location.pathname}>Open Hardware Explorer</a>
+    {returnToWorkspace ? <a href="#">Return to workspace</a>
+      : <a href={location.pathname}>Open Hardware Explorer</a>}
   </main>
 }
 
@@ -104,7 +105,18 @@ export function RunReport({ current, selected, close, sources }: {
   sources?: ReportSources
   current: Snapshot[]; selected: number; close: () => void
 }) {
-  const [saved, setSaved] = useState(load)
+  const [saved, setSaved] = useState(() => load())
+  const ephemeral = useRef(false)
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key !== null && event.key !== key) return
+      ephemeral.current = false
+      setSaved(load())
+      setMessage('Saved runs updated in another tab.')
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
   const [includeSource, setIncludeSource] = useState(false)
   const [message, setMessage] = useState('')
   const sheet = useRef<HTMLDivElement>(null)
@@ -113,14 +125,24 @@ export function RunReport({ current, selected, close, sources }: {
     setSaved(next)
     try {
       localStorage.setItem(key, JSON.stringify(next))
+      ephemeral.current = false
       setMessage(next.length ? 'Saved on this device.' : 'Saved runs cleared.')
-    } catch { setMessage('Storage unavailable. Changes last only while this report is open.') }
+    } catch { ephemeral.current = true; setMessage('Storage unavailable. Changes last only while this report is open.') }
   }
   function pin() {
     const label = window.prompt('Name this run', 'Run ' + (saved.length + 1))?.trim()
-    if (label) save([...saved, { ...current[selected], label: label.slice(0, 40) }])
+    if (!label) return
+    const latest = ephemeral.current ? saved : load(saved)
+    if (latest.length >= 6) { setSaved(latest); return }
+    save([...latest, { ...current[selected], label: label.slice(0, 40) }])
   }
   async function copy(markdown: boolean) {
+    const latest = ephemeral.current ? saved : load(saved)
+    if (JSON.stringify(latest) !== JSON.stringify(saved)) {
+      setSaved(latest)
+      setMessage('Saved runs changed. Check the columns and copy again.')
+      return
+    }
     const rows = table(runs)
     if (markdown) rows.splice(1, 0, rows[0].map(() => '---'))
     const text = markdown ? 'Simulator estimates · changes from first column\n\n' + rows.map(row =>

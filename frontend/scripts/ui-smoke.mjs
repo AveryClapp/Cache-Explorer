@@ -1909,11 +1909,25 @@ async function verifyInlineSplit(url) {
     await viewer.goto(link)
     await assertVisible(viewer.getByText('First trial', { exact: true }), 'read-only report link')
     assert(!await viewer.locator('.monaco-editor').count(), 'summary never loads an editor')
+    const columns = JSON.parse(decodeURIComponent(link.split('#report=')[1]))
+    columns[0] = null
+    await viewer.goto(link.split('#')[0] + '#report=' + encodeURIComponent(JSON.stringify(columns)))
+    await assertVisible(viewer.getByText('Invalid or expired report format.'), 'no baseline substitution')
     await viewer.goto(link.split('#')[0] + '#report=invalid')
     await assertVisible(viewer.getByText('Invalid or expired report format.'), 'same-tab link replacement')
   } finally {
     await viewer.close()
   }
+  const other = await page.context().newPage()
+  try {
+    await other.goto(url + '#report=invalid')
+    await other.evaluate(() => localStorage.removeItem('hardware-explorer-summaries-v1'))
+    await report.getByText('First trial', { exact: true }).waitFor({ state: 'hidden' })
+    page.once('dialog', d => d.accept('Replacement'))
+    await report.getByText('Save B', { exact: true }).click()
+    await assertVisible(report.getByText('Replacement', { exact: true }), 'replacement label')
+    assert(!await report.getByText('First trial', { exact: true }).count(), 'cleared runs stay cleared')
+  } finally { await other.close() }
   await report.getByText('Clear saved runs').click()
   await report.getByText('Done').click()
   await pair.getByLabel('CPU B').selectOption('amd')
@@ -1943,6 +1957,11 @@ async function verifyInlineSplit(url) {
   const summary = decodeURIComponent(await page.evaluate(() => window.__copiedText))
   assert(!summary.includes('edit 0') && !summary.includes('edit 1') && !summary.includes('main.c'), 'appendix never enters links')
   await report.getByText('Done').click()
+  await page.evaluate(link => { location.hash = new URL(link).hash }, link)
+  await assertVisible(page.getByText('Return to workspace'), 'warm shared report')
+  await page.getByText('Return to workspace').click()
+  await assertVisible(pair.getByText(/B · Limited/), 'preserved paired results')
+  await assertVisible(pair.locator('.modified .view-line').first().filter({ hasText: /edit\s1/ }), 'preserved B edit')
   page.once('dialog', dialog => dialog.accept())
   await pair.getByRole('button', { name: 'Close split' }).click()
   await assertVisible(page.getByRole('button', { name: 'Split', exact: true }), 'back to single pane')
@@ -2152,7 +2171,8 @@ try {
     chromiumSandbox: true,
     args: ['--disable-dev-shm-usage'],
   })
-  page = await browser.newPage()
+  const context = await browser.newContext()
+  page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.stack || error.message))
   await page.addInitScript(() => {
