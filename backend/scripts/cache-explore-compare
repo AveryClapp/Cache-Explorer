@@ -25,6 +25,7 @@ usage() {
   echo "  --json             Output JSON format"
   echo "  -O<level>          Optimization level (default: -O0)"
   echo "  -D <name>=<val>    Preprocessor define"
+  echo "  --incremental     Reuse an identical complete trace with matching simulator and options"
   echo "  --sample <N>       Sample 1 in N events"
   echo "  --limit <N>        Max events to process"
   echo "  --prefetch <p>     Prefetch policy: none|next|stream|stride|adaptive|intel"
@@ -62,10 +63,12 @@ CACHE_SEGMENTS=""
 COMPILER_PATH=""
 INPUT_FILE=""
 
+REPLAY=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --configs) CONFIGS="$2"; shift 2 ;;
     --json) JSON_OUTPUT="1"; shift ;;
+    --incremental) REPLAY=(python3 "$(dirname "$0")/incremental-replay.py"); shift ;;
     --sample) SAMPLE_RATE="$2"; shift 2 ;;
     --limit) EVENT_LIMIT="$2"; shift 2 ;;
     --prefetch) PREFETCH="$2"; shift 2 ;;
@@ -86,6 +89,10 @@ done
 
 source "$SCRIPT_DIR/trace-runtime.sh"
 
+if (( ${#REPLAY[@]} )) && [[ -n "$CACHE_SEGMENTS" || "$SAMPLE_RATE" != 1 ]]; then
+  echo "Incremental replay requires unsampled traces without segments" >&2
+  exit 2
+fi
 # Detect compiler
 EXT="${INPUT_FILE##*.}"
 case "$EXT" in
@@ -223,7 +230,7 @@ for i in "${!CONFIG_ARRAY[@]}"; do
   cfg="${CONFIG_ARRAY[$i]}"
   result_path="$RESULT_DIR/result-$i.json"
 
-  if ! "$CACHE_SIM" --config "$cfg" "${SIM_COMMON_ARGS[@]}" < "$TRACE_FILE" > "$result_path"; then
+  if ! "${REPLAY[@]}" "$CACHE_SIM" --config "$cfg" "${SIM_COMMON_ARGS[@]}" < "$TRACE_FILE" > "$result_path"; then
     SIM_STATUS=2
     printf '{"error":"failed to simulate config"}\n' > "$result_path"
   fi

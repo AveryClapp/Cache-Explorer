@@ -53,10 +53,19 @@ source "$SCRIPT_DIR/llvm-toolchain.sh"
 resolve_pass() {
   select_toolchain || return 1
   local llvm_version="$LLVM_MAJOR"
-  # Older local plugins have no version sidecar.
-  if [[ -f "$PASS" && ( ! -f "$PASS.llvm-major" || "$(<"$PASS.llvm-major")" == "$llvm_version" ) ]]; then
+  # Older builds lack sidecars. Collectors require a matching LLVM major
+  # and must stop before any cache lookup or download fallback.
+  local local_only="${CACHE_EXPLORER_LOCAL_PASS_ONLY:-0}"
+  if [[ -f "$PASS" ]] && {
+    [[ -f "$PASS.llvm-major" && "$(<"$PASS.llvm-major")" == "$llvm_version" ]] ||
+    [[ ! -f "$PASS.llvm-major" && "$local_only" != 1 ]]
+  }; then
     RESOLVED_PASS="$PASS"
     return 0
+  fi
+  if [[ "$local_only" == 1 ]]; then
+    echo "A local CacheProfiler build with LLVM $llvm_version metadata is required" >&2
+    return 1
   fi
 
   # Detect platform
@@ -205,6 +214,7 @@ esac
 # Default: compile and analyze a source file
 CONFIG="intel"
 USE_REPLAY=0
+EXPECTED_STDOUT=""
 VERBOSE=""
 KEEP_BINARY=""
 JSON_OUTPUT=""
@@ -237,6 +247,7 @@ usage() {
   echo "  --verbose         Show each cache event"
   echo "  --keep            Keep the instrumented binary"
   echo "  --json            Output JSON format"
+  echo "  --check-stdout FILE  Require successful C/C++ exit and byte-identical stdout"
   echo "  --stream          Stream events in real-time (for WebSocket)"
   echo "  --multi-file      Compile all .c/.cpp files in the same directory"
   echo "  --sample <N>      Sample 1 in N events (e.g., 100 = 1% sampling)"
@@ -293,6 +304,13 @@ while [[ $# -gt 0 ]]; do
     --compiler) COMPILER_PATH="$2"; shift 2 ;;
     --fast) FAST_MODE="--fast"; shift ;;
     --incremental) USE_REPLAY=1; shift ;;
+    --check-stdout)
+      if [[ ! -f "$2" || ! -r "$2" ]]; then
+        echo "--check-stdout needs a readable regular file" >&2; exit 2
+      fi
+      EXPECTED_STDOUT="$2"
+      [[ "$EXPECTED_STDOUT" == /* ]] || EXPECTED_STDOUT="./$EXPECTED_STDOUT"
+      shift 2 ;;
     --cache-segments) CACHE_SEGMENTS="--cache-segments"; shift ;;
     --instrument-only) INSTRUMENT_ONLY+=("$2"); shift 2 ;;
     --exclude) EXCLUDE_PATTERNS+=("$2"); shift 2 ;;
@@ -377,6 +395,17 @@ fi
 
 # Detect language from file extension
 EXT="${INPUT_FILE##*.}"
+if [[ -n "$EXPECTED_STDOUT" ]]; then
+  case "$EXT" in
+    c|cpp|cc|cxx|C) ;;
+    *) echo "--check-stdout supports C and C++ only" >&2; exit 2 ;;
+  esac
+  # Keep the trace on fd 3 while comparing stdout without buffering it to disk.
+  run_trace() {
+    set -o pipefail
+    { trace_program "$@" | cmp -s - "$EXPECTED_STDOUT" 3>&-; } 3>&1
+  }
+fi
 case "$EXT" in
   c)
     LANG="c"
@@ -750,9 +779,12 @@ else
   PIPE_CODES=("${PIPESTATUS[@]}")
 fi
 set -e
-# PIPE_CODES[0] is the analyzed program's own exit status (e.g. `return sum;`),
-# which is not an analysis failure. Only simulator/enrichment failures are.
+# Programs can return computed values. Only require zero for explicit checks.
 EXIT_CODE=0
+if [[ -n "$EXPECTED_STDOUT" && "${PIPE_CODES[0]}" -ne 0 ]]; then
+  echo "Instrumented program failed or stdout differed from expected output" >&2
+  EXIT_CODE=1
+fi
 for pipeline_code in "${PIPE_CODES[@]:1}"; do
   if [[ "$pipeline_code" -ne 0 ]]; then EXIT_CODE="$pipeline_code"; fi
 done

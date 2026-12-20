@@ -102,6 +102,7 @@ python3 tests/integration/check-incremental.py
 This opt-in mode still compiles and executes the program. It reuses the simulator
 output only for a byte-identical ordered trace, simulator binary and argument
 list. Address randomization and scheduling differences can prevent hits.
+The reader checks the stored report checksum and skips non-private or non-regular slots.
 On a hit stderr includes `Incremental replay hit`. A changed function can change
 the cache state of every subsequent function, so changed traces replay in full.
 

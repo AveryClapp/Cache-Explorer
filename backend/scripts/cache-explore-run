@@ -16,6 +16,7 @@ usage() {
   echo "  --json            Output JSON format"
   echo "  --legacy-stdout  Read old runtime traces from program output (trusted binaries only)"
   echo "  --verbose         Show each cache event"
+  echo "  --incremental     Reuse an identical complete trace with matching simulator and options"
   echo "  --sample <N>      Sample 1 in N events"
   echo "  --limit <N>       Max events to process"
   echo "  --prefetch <type> Prefetching: none|next|stream|stride|adaptive"
@@ -37,12 +38,14 @@ BINARY=""
 BINARY_ARGS=()
 LEGACY_STDOUT=0
 
+REPLAY=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) CONFIG="$2"; shift 2 ;;
     --legacy-stdout) LEGACY_STDOUT=1; shift ;;
     --verbose) VERBOSE="--verbose"; shift ;;
     --json) JSON_OUTPUT="--json"; shift ;;
+    --incremental) REPLAY=(python3 "$(dirname "$0")/incremental-replay.py"); shift ;;
     --sample) SAMPLE_RATE="$2"; shift 2 ;;
     --limit) EVENT_LIMIT="$2"; shift 2 ;;
     --prefetch) PREFETCH="$2"; shift 2 ;;
@@ -68,6 +71,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if (( ${#REPLAY[@]} )) && [[ $LEGACY_STDOUT != 0 || -z "$JSON_OUTPUT" || -n "$VERBOSE" || "$SAMPLE_RATE" != 1 ]]; then
+  echo "Incremental replay requires unsampled JSON and a dedicated trace" >&2
+  exit 2
+fi
 if [[ -z "$BINARY" ]]; then
   echo "Error: No binary specified"
   usage
@@ -99,5 +106,5 @@ if (( LEGACY_STDOUT )); then
   CACHE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT" CACHE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE" \
     "$BINARY" "${BINARY_ARGS[@]}" | "$CACHE_SIM" "${SIM_ARGS[@]}"
 else
-  run_trace "$BINARY" "${BINARY_ARGS[@]}" | "$CACHE_SIM" "${SIM_ARGS[@]}"
+  run_trace "$BINARY" "${BINARY_ARGS[@]}" | "${REPLAY[@]}" "$CACHE_SIM" "${SIM_ARGS[@]}"
 fi

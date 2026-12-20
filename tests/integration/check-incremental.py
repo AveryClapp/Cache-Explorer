@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
         args = [sim, "--json", "--expect-trace-end", "--config", config]
         output = subprocess.run([sys.executable, wrapper, *args], input=trace,
                                 env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp),
-                                capture_output=True, check=True)
+                                capture_output=True, check=True, timeout=10)
         assert (b"replay hit" in output.stderr) == hit
         assert json.loads(output.stdout) == json.loads(subprocess.check_output(args, input=trace))
 
@@ -29,6 +29,33 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(item.read_text() == "user data" for item in unrelated)
     run(a+b+end, True)
     cache = Path(tmp) / "hardware-explorer-replay-v1"
+    slot, = cache.glob("*.cache")
+    raw = slot.read_bytes()
+    # A report can still be structurally complete after corruption.
+    record = json.loads(raw[96:])
+    record["levels"]["l1d"]["hits"] += 1
+    slot.write_bytes(raw[:96] + json.dumps(record).encode())
+    run(a+b+end)
+    run(a+b+end, True)
+    # A different complete entry cannot supply a replacement checksum and payload.
+    run(b+a+end, config="apple")
+    foreign = next(p.read_bytes() for p in cache.glob("*.cache") if p.read_bytes()[:64] != raw[:64])
+    slot.write_bytes(raw[:64] + foreign[64:])
+    run(a+b+end)
+    assert slot.read_bytes() == raw
+    for path in cache.glob("*.cache"):
+        if path != slot:
+            path.unlink()
+    slot.unlink()
+    os.mkfifo(slot)
+    run(a+b+end)
+    target = Path(tmp) / "external"
+    target.write_bytes(slot.read_bytes())
+    target.chmod(0o600)
+    slot.unlink()
+    slot.symlink_to(target)
+    run(a+b+end)
+    assert not slot.is_symlink() and target.read_bytes() == raw
     pending = cache / ".pending"
     pending.write_bytes(b"interrupted")
     lock = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
@@ -55,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (root_path / (nibble + ".cache")).mkdir()
         output = subprocess.run([sys.executable, wrapper, sim, "--json", "--expect-trace-end"],
                                 env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=blocked),
-                                input=a+b+end, capture_output=True, check=True)
+                                input=a+b+end, capture_output=True, check=True, timeout=10)
         assert json.loads(output.stdout)["events"] == 2
         assert b"Could not save" in output.stderr
         assert len(list(root_path.iterdir())) == 16
@@ -70,3 +97,42 @@ with tempfile.TemporaryDirectory() as tmp:
         result = subprocess.run([root / "backend/scripts/cache-explore", path, "--incremental", *flags],
                                 capture_output=True)
         assert result.returncode == 2 and b"Incremental replay requires" in result.stderr, result
+
+# A fixed dedicated trace avoids dependence on ASLR or allocator addresses.
+with tempfile.TemporaryDirectory() as tmp:
+    cli = root / "backend/scripts/cache-explore"
+    fixture = Path(tmp) / "emit"
+    fixture.write_bytes(b"#!/bin/sh\ncat >&3 <<'TRACE'\n" + a + b + end + b"TRACE\n")
+    fixture.chmod(0o700)
+    for config, hit in (("intel", False), ("intel", True), ("amd", False)):
+        out = subprocess.run([cli, "run", "--incremental", "--json", "--config", config, fixture],
+                             env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp),
+                             timeout=10, capture_output=True, check=True)
+        assert (b"replay hit" in out.stderr) == hit, out.stderr
+        if hit:
+            assert json.loads(out.stdout) == previous
+        previous = json.loads(out.stdout)
+
+    # The compare launcher compiles once and replays its dedicated capture
+    # for each profile. Substitute a fixture builder to control trace identity.
+    compiler = Path(tmp) / "fixture-builder"
+    compiler.write_text("""#!/bin/sh
+if [ "$1" = "--version" ]; then echo "clang version 21"; exit 0; fi
+while [ "$#" -gt 1 ] && [ "$1" != "-o" ]; do shift; done
+[ "$1" = "-o" ] && cp "$EMITTER" "$2" && chmod 700 "$2"
+""")
+    compiler.chmod(0o700)
+    source = Path(tmp) / "input.c"
+    source.touch()
+    env = dict(os.environ, CACHE_EXPLORER_PASS=str(source), CACHE_EXPLORER_RUNTIME=str(source),
+               CACHE_EXPLORER_SIM=str(sim), CACHE_EXPLORER_CC=str(compiler), EMITTER=str(fixture),
+               CACHE_EXPLORER_REPLAY_DIR=tmp)
+    for profiles, hits in (("intel,amd", 0), ("intel,amd", 2), ("intel,apple", 1)):
+        out = subprocess.run([cli.with_name("cache-explore-compare"), "--incremental", "--json",
+                              "--configs", profiles, source], env=env, capture_output=True, timeout=10)
+        assert out.returncode == 0 and out.stderr.count(b"replay hit") == hits, out.stderr
+        report = json.loads(out.stdout)
+        assert set(report["configs"]) == set(profiles.split(","))
+        if hits == 2:
+            assert report["configs"] == previous
+        previous = report["configs"]

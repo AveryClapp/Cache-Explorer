@@ -21,7 +21,7 @@ def complete(data):
         return (end["endMarker"] is True and end["limitReached"] is False
                 and not end.get("countMismatch") and not result.get("error")
                 and result["events"] == end["eventsEmitted"] == end["eventsObserved"] > 0)
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return False
 
 
@@ -74,10 +74,15 @@ def main(command):
         # Fixed slots bound disk use, including under concurrent replacement.
         slot = root / (key[0] + ".cache")
         try:
-            with slot.open("rb") as saved:
+            with os.fdopen(os.open(slot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as saved:
+                info = os.fstat(saved.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise PermissionError("invalid replay slot")
                 tag = saved.read(64)
+                checksum = saved.read(32)
                 data = saved.read(MAX_REPORT + 1)
-            if (len(data) <= MAX_REPORT and tag == key.encode() and complete(data)
+            if (len(data) <= MAX_REPORT and tag == key.encode()
+                    and hashlib.sha256(key.encode() + data).digest() == checksum and complete(data)
                     and identity(os.stat(command[0])) == original):
                 print("Incremental replay hit", file=sys.stderr)
                 sys.stdout.buffer.write(data)
@@ -106,7 +111,7 @@ def main(command):
                 try:
                     with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                                            0o600, dir_fd=fd), 'wb') as output:
-                        output.write(key.encode() + data)
+                        output.write(key.encode() + hashlib.sha256(key.encode() + data).digest() + data)
                     os.replace(pending, slot.name, src_dir_fd=fd, dst_dir_fd=fd)
                 finally:
                     with suppress(FileNotFoundError):
