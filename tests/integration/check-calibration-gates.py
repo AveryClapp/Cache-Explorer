@@ -124,6 +124,16 @@ class CalibrationGates(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(proc.returncode, 0, [p["errors"] for p in report["packets"]])
         self.assertEqual(report["missingCoverage"], [])
+        branch = files[-1]
+        branch.write_text(branch.read_text().replace("execution.branchPrediction.", "levels.execution.branchPrediction."))
+        subprocess.run([CHECK, branch], check=True, capture_output=True)
+        for scope in ({}, {"levels.execution.branchPrediction.mispredictions": "loads-only"}):
+            invalid = json.loads(branch.read_text())
+            invalid["counterSource"]["metricScope"] = scope
+            branch.write_text(json.dumps(invalid))
+            bad = subprocess.run([CHECK, "--json", branch], capture_output=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(b"Counter population mismatch", bad.stdout)
 
     def test_measured_claim_requires_matching_artifacts_and_counters(self):
         fixtures = ROOT / "benchmarks/calibration/evidence"

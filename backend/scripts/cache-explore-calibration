@@ -265,8 +265,9 @@ async function verifyMeasurement(packet, errors) {
       errors.push('Missing or undeclared hardware counters for ' + key)
     }
     const scope = source.metricScope?.[key]
-    const expectedScope = key.replace(/^levels\./, '').startsWith('l1d.') ? 'demand-loads-and-stores'
-      : key.startsWith('execution.branchPrediction.') ? 'conditional-branches' : null
+    const metric = key.replace(/^levels\./, '')
+    const expectedScope = metric.startsWith('l1d.') ? 'demand-loads-and-stores'
+      : metric.startsWith('execution.branchPrediction.') ? 'conditional-branches' : null
     if (expectedScope && scope !== expectedScope) errors.push('Counter population mismatch for ' + key)
     const observed = hardwareCounters[key]
     const predicted = simulator[key]
@@ -281,7 +282,6 @@ async function verifyMeasurement(packet, errors) {
         (spec.config && getHardwareProfile(spec.config)?.id !== profile?.id)) {
       errors.push('Unverified workload variant: ' + variant)
     }
-    const metric = relationship.metric.replace(/^levels\./, '')
     if (!manifest.expectedRelationships.some(r =>
       r.metric.replace(/^levels\./, '') === metric && r.relationship === relationship.expected)) {
       errors.push('Relationship missing from workload manifest: ' + metric)
