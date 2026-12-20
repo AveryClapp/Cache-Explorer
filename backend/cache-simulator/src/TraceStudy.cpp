@@ -24,11 +24,13 @@ struct Options {
   std::string layout = "PE,PE";
   unsigned local = 180, remote = 300, buffers = 0;
   bool speculative = false;
+  bool interleave = false;
   unsigned elapsed_ns = 0, p_pj = 0, e_pj = 0;
   explicit Options(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string option = argv[i];
       if (option == "--speculative-prefetches") speculative = true;
+      else if (option == "--interleave") interleave = true;
       else if (i + 1 >= argc) throw std::invalid_argument("expected option value");
       else if (option == "--elapsed-ns") elapsed_ns = number(argv[++i], 4000000000u);
       else if (option == "--p-pj") p_pj = number(argv[++i], 1000000);
@@ -48,26 +50,18 @@ struct Options {
   }
 };
 
-struct Buffer {
-  uint64_t base, mask;
-};
-
-struct Core {
-  unsigned socket;
-  char kind;
-  CacheLevel l1;
-  std::unordered_set<uint64_t> outstanding;
+class WriteCombiningBuffer {
+  struct Buffer { uint64_t base, mask; };
   std::vector<Buffer> pending;
-  uint64_t accesses = 0, misses = 0, remote = 0, service = 0;
-  uint64_t issued = 0, useful = 0, unused = 0, displaced = 0;
+  uint32_t owner = 0;
+
+public:
   uint64_t fragments = 0, flushes = 0, full = 0;
 
-  Core(unsigned s, char type)
-      : socket(s), kind(type), l1(CacheConfig{type == 'P' ? 32u : 16u, 8, 64, EvictionPolicy::LRU}) {
-    l1.set_track_3c_misses(false);
-  }
-
-  void combine(uint64_t base, unsigned offset, unsigned size, unsigned limit) {
+  void combine(uint32_t thread, uint64_t base, unsigned offset, unsigned size, unsigned limit) {
+    // Round-robin assignment can put multiple threads on one core.
+    if (thread != owner) flush();
+    owner = thread;
     ++fragments;
     auto it = std::find_if(pending.begin(), pending.end(), [base](const auto &b) { return b.base == base; });
     if (it == pending.end()) {
@@ -98,6 +92,21 @@ struct Core {
       pending.erase(it);
     }
   }
+};
+
+struct Core {
+  unsigned socket;
+  char kind;
+  CacheLevel l1;
+  std::unordered_set<uint64_t> outstanding;
+  uint64_t accesses = 0, misses = 0, remote = 0, service = 0;
+  uint64_t issued = 0, useful = 0, unused = 0, displaced = 0;
+  WriteCombiningBuffer stores;
+
+  Core(unsigned s, char type)
+      : socket(s), kind(type), l1(CacheConfig{type == 'P' ? 32u : 16u, 8, 64, EvictionPolicy::LRU}) {
+    l1.set_track_3c_misses(false);
+  }
 
   void discard(uint64_t address) {
     unused += outstanding.erase(address);
@@ -117,6 +126,20 @@ class Study {
   std::unordered_map<uint64_t, unsigned> page_home;
   uint64_t lines = 0;
 
+  Core &core_for(uint32_t thread) {
+    auto [entry, inserted] = placement.try_emplace(thread, placement.size() % cores.size());
+    if (inserted && placement.size() > 65536) throw std::length_error("too many threads");
+    return cores[entry->second];
+  }
+
+  unsigned page_owner(uint64_t address, unsigned socket) {
+    const auto page = address >> 12;
+    const unsigned initial = opt.interleave ? page % sockets.size() : socket;
+    auto home = page_home.try_emplace(page, initial).first;
+    if (page_home.size() > 262144) throw std::length_error("too many pages");
+    return home->second;
+  }
+
 public:
   explicit Study(const Options &options) : opt(options), sockets(1) {
     for (auto ch : opt.layout) {
@@ -128,9 +151,7 @@ public:
   void observe(const TraceEvent &event) {
     if (event.is_branch || event.is_icache) return;
     if (event.is_cmpxchg) throw std::invalid_argument("compare-exchange outcome is absent from this trace");
-    const size_t next = placement.size() % cores.size();
-    auto &core = cores[placement.emplace(event.thread_id, next).first->second];
-    if (placement.size() > 65536) throw std::length_error("too many threads");
+    auto &core = core_for(event.thread_id);
     if (event.is_prefetch && !opt.speculative) return;
     auto access = [&](uint64_t address, bool write) {
       // The trace size is a hint for prefetch records, not a demand byte range.
@@ -149,16 +170,15 @@ public:
           return;
         }
         // Peer demand makes pending bytes visible before a later store can combine.
-        if (opt.buffers) for (auto &other : cores) if (&other != &core) other.flush_line(base);
+        if (opt.buffers) for (auto &other : cores) if (&other != &core) other.stores.flush_line(base);
         const bool atomic = event.is_atomic || event.is_rmw;
         if (opt.buffers && write && !atomic) {
           const auto offset = unsigned(part.access_address - base);
           const auto bytes = std::min<uint64_t>(64-offset, range.end_address()-part.access_address+1);
-          core.combine(base, offset, static_cast<unsigned>(bytes), opt.buffers);
-        } else if (opt.buffers) core.flush();
+          core.stores.combine(event.thread_id, base, offset, static_cast<unsigned>(bytes), opt.buffers);
+        } else if (opt.buffers) core.stores.flush();
         if (write) for (auto &other : cores) if (&other != &core) other.discard(base);
-        const unsigned home = page_home.emplace(base >> 12, core.socket).first->second;
-        if (page_home.size() > 262144) throw std::length_error("too many pages");
+        const auto home = page_owner(base, core.socket);
         ++core.accesses;
         auto info = core.l1.access(base, write);
         if (info.had_eviction) core.unused += core.outstanding.erase(info.evicted_address);
@@ -182,8 +202,9 @@ public:
   }
 
   void report(bool matched_end, bool unsampled) {
-    if (!lines) throw std::invalid_argument("expected data accesses");
-    std::cout << "{\"experimental\":true,\"model\":\"private L1 to first-touch memory\","
+    if (!lines) throw std::invalid_argument("expected data accesses or explicit fills");
+    std::cout << "{\"experimental\":true,\"model\":\"private L1 to memory\","
+              << "\"pagePolicy\":\"" << (opt.interleave ? "interleaved" : "first-touch") << "\","
               << "\"completeTrailer\":" << (matched_end ? "true" : "false")
               << ",\"samplingCoverage\":\"" << (unsampled ? "unsampled" : "unknown") << "\""
               << ",\"localLatency\":" << opt.local << ",\"remoteLatency\":" << opt.remote
@@ -191,16 +212,23 @@ public:
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
               << ",\"cores\":[";
     for (auto &c : cores) {
-      c.flush();
+      auto &stores = c.stores;
+      stores.flush();
+      const auto merged = stores.fragments - stores.flushes;
       if (&c != cores.data()) std::cout << ',';
       std::cout << "{\"kind\":\"" << c.kind << "\",\"socket\":" << c.socket
                 << ",\"accesses\":" << c.accesses << ",\"misses\":" << c.misses
                 << ",\"remoteFills\":" << c.remote << ",\"summedServiceCycles\":" << c.service
                 << ",\"speculativeFills\":" << c.issued << ",\"useful\":" << c.useful
                 << ",\"unused\":" << c.unused << ",\"pending\":" << c.outstanding.size()
-                << ",\"displacedDemandLines\":" << c.displaced << ",\"storeFragments\":" << c.fragments
-                << ",\"flushes\":" << c.flushes << ",\"fullLines\":" << c.full
-                << ",\"mergedFragments\":" << c.fragments-c.flushes << '}';
+                << ",\"displacedDemandLines\":" << c.displaced << ",\"storeFragments\":" << stores.fragments
+                << ",\"flushes\":" << stores.flushes << ",\"fullLines\":" << stores.full
+                << ",\"mergedFragments\":" << merged;
+      if (stores.fragments) {
+        std::cout << ",\"coalescingFraction\":" << double(merged) / stores.fragments
+                  << ",\"estimatedTransferBytesSaved\":" << merged * 64;
+      }
+      std::cout << '}';
     }
     std::cout << "],\"coreTypes\":[";
     for (char kind : {'P', 'E'}) {

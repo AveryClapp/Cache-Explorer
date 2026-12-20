@@ -62,4 +62,34 @@ assert costed["sockets"][0]["demandGBps"] == 1
 assert [c["accessEnergyPj"] for c in costed["coreTypes"]] == [18, 6]
 assert costed["coreTypes"][0]["accessPowerMw"] == 18/128
 assert "accessPowerMw" not in normal["coreTypes"][0]
+assert a["coalescingFraction"] == 0.5 and a["estimatedTransferBytesSaved"] == 64
+assert "coalescingFraction" not in b and "estimatedTransferBytesSaved" not in b
+assert cross["cores"][0]["estimatedTransferBytesSaved"] == 0
+
+# A full line needs a single transfer only when both stores can be combined.
+first = "S 0x1000 32 a.c:1 T1\n"
+last = "S 0x1020 32 a.c:1 T1\n"
+
+
+def buffered(events):
+    return study(events, "--layout", "P", "--combine-stores", "1")["cores"][0]
+
+
+for intervening in ("A 0x2000 8 a.c:1 T1\n", "X 0x2000 8 a.c:1 T1\n",
+                    "S 0x2000 8 a.c:1 T1\n", "S 0x1000 4 a.c:1 T2\n"):
+    row = buffered(first + intervening + last)
+    assert row["fullLines"] == 0 and row["mergedFragments"] == 0
+overlap = buffered(first * 2 + last)
+assert overlap["fullLines"] == 1 and overlap["flushes"] == 1
+assert overlap["estimatedTransferBytesSaved"] == 128
+
+one_page = "L 0x1000 8 a.c:1 T2\n"
+assert study(one_page, "--layout", "P,E")["sockets"][0]["localBytes"] == 64
+remote = study(one_page, "--layout", "P,E", "--interleave", "--remote", "414")
+assert remote["pagePolicy"] == "interleaved" and result["pagePolicy"] == "first-touch"
+assert remote["sockets"][1]["crossSocketBytes"] == 64
+assert remote["cores"][0]["summedServiceCycles"] == 414
+too_many = "".join(f"L {page*4096:#x} 4 a.c:1 T1\n" for page in range(262145))
+study(too_many, error=True)
+study(too_many, "--interleave", error=True)
 print("Trace study checks passed")
