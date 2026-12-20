@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -18,7 +19,9 @@ def complete(data):
     try:
         result = json.loads(data)
         end = result["traceCompleteness"]
-        return (end["endMarker"] is True and end["limitReached"] is False
+        capture = result.get("capture", {})
+        return (capture.get("sampleRate", 1) == 1 and not capture.get("truncated")
+                and end["endMarker"] is True and end["limitReached"] is False
                 and not end.get("countMismatch") and not result.get("error")
                 and result["events"] == end["eventsEmitted"] == end["eventsObserved"] > 0)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -40,6 +43,7 @@ def private_directory():
 
 def main(command):
     try:
+        command[0] = shutil.which(command[0]) or command[0]
         root = private_directory()
     except OSError:
         print("Incremental cache unavailable. Running normally.", file=sys.stderr)
@@ -93,8 +97,7 @@ def main(command):
         with subprocess.Popen(command, stdin=trace, stdout=subprocess.PIPE) as proc:
             data = proc.stdout.read(MAX_REPORT + 1)
             sys.stdout.buffer.write(data)
-            for block in iter(lambda: proc.stdout.read(1 << 20), b""):
-                sys.stdout.buffer.write(block)
+            shutil.copyfileobj(proc.stdout, sys.stdout.buffer)
             status = proc.wait()
     if status == 0 and len(data) <= MAX_REPORT and complete(data):
         try:

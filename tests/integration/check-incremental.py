@@ -71,6 +71,9 @@ with tempfile.TemporaryDirectory() as tmp:
     run(a+b+end, config="amd")
     for _ in range(2):
         run(a+b)
+        for rate, cut in ((4, "false"), (1, "true")):
+            header = f"# hardware-explorer-trace 2\n# capture clang-cl i686-pc-windows-msvc 32 {rate} 2000000 {cut}\n"
+            run(header.encode()+a+b+end)
         run(a+b+end.replace(b"2 2", b"2 3"))
     for item in (Path(tmp) / "hardware-explorer-replay-v1").iterdir():
         assert item.stat().st_mode & 0o077 == 0
@@ -106,7 +109,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture.chmod(0o700)
     for config, hit in (("intel", False), ("intel", True), ("amd", False)):
         out = subprocess.run([cli, "run", "--incremental", "--json", "--config", config, fixture],
-                             env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp),
+                             env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp, HARDWARE_EXPLORER_SIM=sim.name,
+                                      PATH=str(sim.parent) + os.pathsep + os.environ["PATH"]),
                              timeout=10, capture_output=True, check=True)
         assert (b"replay hit" in out.stderr) == hit, out.stderr
         if hit:
@@ -117,16 +121,25 @@ with tempfile.TemporaryDirectory() as tmp:
     # for each profile. Substitute a fixture builder to control trace identity.
     compiler = Path(tmp) / "fixture-builder"
     compiler.write_text("""#!/bin/sh
-if [ "$1" = "--version" ]; then echo "clang version 21"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "clang version 21.0.0"; exit 0; fi
 while [ "$#" -gt 1 ] && [ "$1" != "-o" ]; do shift; done
 [ "$1" = "-o" ] && cp "$EMITTER" "$2" && chmod 700 "$2"
 """)
     compiler.chmod(0o700)
+    for name in ("clang", "clang++"):
+        (Path(tmp) / name).symlink_to(compiler)
     source = Path(tmp) / "input.c"
     source.touch()
     env = dict(os.environ, CACHE_EXPLORER_PASS=str(source), CACHE_EXPLORER_RUNTIME=str(source),
                CACHE_EXPLORER_SIM=str(sim), CACHE_EXPLORER_CC=str(compiler), EMITTER=str(fixture),
                CACHE_EXPLORER_REPLAY_DIR=tmp)
+    Path(str(source) + ".llvm-major").write_text("21\n")
+    cli_env = dict(env, HARDWARE_EXPLORER_LOCAL_PASS_ONLY="1", HARDWARE_EXPLORER_SIM=sim.name,
+                   CACHE_EXPLORER_REPLAY_DIR=str(Path(tmp) / "source"), PATH=str(sim.parent) + os.pathsep + env["PATH"])
+    for hit in (False, True):
+        out = subprocess.run([cli, source, "--compiler", tmp, "--json", "--incremental", "--config", "apple"],
+                             env=cli_env, capture_output=True, timeout=10)
+        assert out.returncode == 0 and (b"replay hit" in out.stderr) == hit, (out.stderr, out.stdout[:300])
     # Slots use a four-bit prefix, so two profiles can evict one another.
     # Replay one immediately before adding the second to test both outcomes.
     for profiles, hits in (("intel", 0), ("intel", 1), ("intel,apple", 1)):

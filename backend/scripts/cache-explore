@@ -26,15 +26,20 @@ select_latest_existing() {
   fi
 }
 
-PASS="${CACHE_EXPLORER_PASS:-$(select_latest_existing \
-  "$PROJECT_ROOT/build/backend/llvm-pass/CacheProfiler.so" \
-  "$BACKEND_DIR/llvm-pass/build/CacheProfiler.so")}"
+LOCAL_PASSES=("$PROJECT_ROOT/build/backend/llvm-pass/CacheProfiler.so"
+              "$BACKEND_DIR/llvm-pass/build/CacheProfiler.so")
+if [[ -n "$CACHE_EXPLORER_PASS" ]]; then LOCAL_PASSES=("$CACHE_EXPLORER_PASS"); fi
+PASS="${LOCAL_PASSES[0]}"
+if [[ ${#LOCAL_PASSES[@]} -gt 1 ]]; then PASS=$(select_latest_existing "${LOCAL_PASSES[@]}"); fi
 RUNTIME="${CACHE_EXPLORER_RUNTIME:-$(select_latest_existing \
   "$PROJECT_ROOT/build/backend/runtime/libcache-explorer-rt.a" \
   "$BACKEND_DIR/runtime/build/libcache-explorer-rt.a")}"
 CACHE_SIM="${CACHE_EXPLORER_SIM:-$(select_latest_existing \
   "$PROJECT_ROOT/build/backend/cache-simulator/cache-sim" \
   "$BACKEND_DIR/cache-simulator/build/cache-sim")}"
+if [[ "$CACHE_SIM" != */* ]]; then
+  CACHE_SIM="$(type -P -- "$CACHE_SIM" || printf '%s' "$CACHE_SIM")"
+fi
 RUNTIME_INC="$BACKEND_DIR/runtime"
 CMAKE_MODULE="$BACKEND_DIR/integration/cmake"
 
@@ -56,13 +61,18 @@ resolve_pass() {
   # Older builds lack sidecars. Collectors require a matching LLVM major
   # and must stop before any cache lookup or download fallback.
   local local_only="${CACHE_EXPLORER_LOCAL_PASS_ONLY:-0}"
-  if [[ -f "$PASS" ]] && {
-    [[ -f "$PASS.llvm-major" && "$(<"$PASS.llvm-major")" == "$llvm_version" ]] ||
-    [[ ! -f "$PASS.llvm-major" && "$local_only" != 1 ]]
-  }; then
-    RESOLVED_PASS="$PASS"
-    return 0
-  fi
+  local candidate matched="" legacy=""
+  for candidate in "${LOCAL_PASSES[@]}"; do
+    [[ -f "$candidate" ]] || continue
+    if [[ -f "$candidate.llvm-major" ]]; then
+      [[ "$(<"$candidate.llvm-major")" == "$llvm_version" ]] || continue
+      if [[ -z "$matched" || "$candidate" -nt "$matched" ]]; then matched="$candidate"; fi
+    elif [[ "$local_only" != 1 && ( -z "$legacy" || "$candidate" -nt "$legacy" ) ]]; then
+      legacy="$candidate"
+    fi
+  done
+  RESOLVED_PASS="${matched:-$legacy}"
+  if [[ -n "$RESOLVED_PASS" ]]; then return 0; fi
   if [[ "$local_only" == 1 ]]; then
     echo "A local CacheProfiler build with LLVM $llvm_version metadata is required" >&2
     return 1
@@ -439,8 +449,11 @@ esac
 umask 077
 RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cache-explore.XXXXXX")
 BINARY="$RUN_DIR/program"
-cleanup_run() {
+cleanup_intermediates() {
   rm -f "$RUN_DIR"/cache-explore-* "$RUN_DIR/diagnostics"
+}
+cleanup_run() {
+  cleanup_intermediates
   if [[ -n "$KEEP_BINARY" && -x "$BINARY" ]]; then
     echo "Instrumented binary: $BINARY" >&2
   else
@@ -491,12 +504,16 @@ if [[ -z "$JSON_OUTPUT" ]]; then
   echo "Config: $CONFIG" >&2
   echo "" >&2
 fi
+# Release IR, objects and diagnostics before running the program. The
+# server can forcibly terminate a long run without triggering the exit trap.
+cleanup_intermediates
+
 # Always emit stage markers to stderr (server parses these for progress)
 echo "[1/3] Compiling with instrumentation..." >&2
 
-EXTRA_FLAGS=""
+EXTRA_FLAGS=()
 if [[ "$OPT_LEVEL" == "-O0" ]]; then
-  EXTRA_FLAGS="-Xclang -disable-O0-optnone"
+  EXTRA_FLAGS=(-Xclang -disable-O0-optnone)
 fi
 
 # Get the input directory
@@ -531,18 +548,35 @@ if [[ ${#SOURCE_FILES[@]} -eq 0 ]]; then
 fi
 
 # Build environment variables for selective instrumentation (used by both Rust and C/C++)
-PASS_ENV=""
+PASS_ENV=()
 if [[ ${#INSTRUMENT_ONLY[@]} -gt 0 ]]; then
   # Join array with commas
   PATTERNS=$(IFS=,; echo "${INSTRUMENT_ONLY[*]}")
-  PASS_ENV="CACHE_EXPLORER_INSTRUMENT_ONLY=$PATTERNS $PASS_ENV"
+  PASS_ENV+=("CACHE_EXPLORER_INSTRUMENT_ONLY=$PATTERNS")
 fi
 if [[ ${#EXCLUDE_PATTERNS[@]} -gt 0 ]]; then
   PATTERNS=$(IFS=,; echo "${EXCLUDE_PATTERNS[*]}")
-  PASS_ENV="CACHE_EXPLORER_EXCLUDE=$PATTERNS $PASS_ENV"
+  PASS_ENV+=("CACHE_EXPLORER_EXCLUDE=$PATTERNS")
 fi
 
 # Compile based on language
+# All toolchain stages use the same diagnostics contract. The EXIT trap
+# removes intermediates in the private run directory, including on failure.
+compile_stage() {
+  local error="$1" message="$2"
+  shift 2
+  if ! "$@" 2>"$RUN_DIR/diagnostics"; then
+    if [[ -n "$JSON_OUTPUT" ]]; then
+      python3 -c 'import json, sys; print(json.dumps({"error": sys.argv[1], "details": sys.stdin.read()}))' \
+        "$error" <"$RUN_DIR/diagnostics"
+    else
+      echo "$message:" >&2
+      cat "$RUN_DIR/diagnostics" >&2
+    fi
+    exit 1
+  fi
+}
+
 if [[ "$LANG" == "rust" ]]; then
   # The pass reads rustc's IR with system opt. Only when using rustup's
   # default, prefer an already installed native toolchain with matching LLVM.
@@ -570,18 +604,9 @@ if [[ "$LANG" == "rust" ]]; then
     0|1|2|3|s|z) ;;
     *) echo "Unsupported Rust optimization level: $OPT_LEVEL" >&2; exit 2 ;;
   esac
-  # Check if code uses no_std (simple heuristic)
-  if grep -q '#!\[no_std\]' "$INPUT_FILE"; then
-    RUST_MODE="no_std"
-  else
-    RUST_MODE="std"
-  fi
-
-  # Find LLVM tools directory
   LLVM_BIN="${CACHE_EXPLORER_CC%/*}"
   OPT_CMD="$LLVM_BIN/opt"
   LLC_CMD="$LLVM_BIN/llc"
-  CLANG_CMD="$CACHE_EXPLORER_CC"
 
   # Verify LLVM tools exist
   if ! command -v "$OPT_CMD" &>/dev/null && [[ ! -x "$OPT_CMD" ]]; then
@@ -593,175 +618,47 @@ if [[ "$LANG" == "rust" ]]; then
     exit 1
   fi
 
-  if [[ "$RUST_MODE" == "std" ]]; then
-    # === STD RUST: IR pipeline (same as no_std and Zig) ===
-    # rustc --emit=llvm-ir emits just the user crate's IR with external std refs.
-    # We apply our pass with system opt (not rustc's bundled LLVM — avoids ABI mismatch).
-    # @main is renamed to @__ce_user_main to avoid symbol conflict with the stub.
-    # rustc compiles the stub + links our .o, handling all sysroot/std paths automatically.
-    RUST_IR="$RUN_DIR/cache-explore-rust-$$.ll"
-    RUST_INSTRUMENTED="$RUN_DIR/cache-explore-rust-instrumented-$$.ll"
-    RUST_RENAMED="$RUN_DIR/cache-explore-rust-renamed-$$.ll"
-    RUST_OBJ="$RUN_DIR/cache-explore-rust-$$.o"
-    RUST_STUB="$RUN_DIR/cache-explore-rust-stub-$$.rs"
-
-    # Step 1: Compile Rust to LLVM IR
-    if ! rustc --edition 2021 -C opt-level="$RUST_OPT_LEVEL" -C panic=abort -g --emit=llvm-ir \
-      -o "$RUST_IR" "$INPUT_FILE" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"Rust compilation failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "Rust compilation to IR failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR"
-      exit 1
-    fi
-
-    # Step 2: Run LLVM pass on the IR (with environment variables)
-    if ! env $PASS_ENV "$OPT_CMD" -load-pass-plugin="$PASS" -passes="cache-explorer-module" \
-      -S "$RUST_IR" -o "$RUST_INSTRUMENTED" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"LLVM pass failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "LLVM instrumentation pass failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED"
-      exit 1
-    fi
-
-    # Step 3: Rename @main -> @__ce_user_main to avoid symbol conflict with the stub
-    sed 's/@main(/@__ce_user_main(/g' "$RUST_INSTRUMENTED" > "$RUST_RENAMED"
-
-    # Step 4: Compile instrumented IR to object file
-    if ! "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_RENAMED" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"LLVM compilation failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "LLVM IR to object compilation failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ"
-      exit 1
-    fi
-
-    # Step 5: Write stub that calls into our instrumented entry point
-    # rustc compiles this and handles all std/sysroot linking automatically.
-    # Works for both fn main() and fn main(i32, ptr) signatures since we
-    # always call with (0, null) and extra C args are safely ignored.
+  RUST_IR="$RUN_DIR/cache-explore-rust.ll"
+  RUST_INSTRUMENTED="$RUN_DIR/cache-explore-instrumented.ll"
+  RUST_OBJ="$RUN_DIR/cache-explore-rust.o"
+  RUST_STUB=""
+  RUST_FLAGS=()
+  if grep -q '#!\[no_std\]' "$INPUT_FILE"; then
+    RUST_FLAGS=(-C debug-assertions=no -C overflow-checks=no)
+    LINK=("$CACHE_EXPLORER_CC" "$RUST_OBJ" "$RUNTIME" -lpthread -ldl -lm)
+  else
+    # Let rustc link the sysroot. Rename the instrumented entry point so
+    # the stub owns main and can call the user program.
+    RUST_STUB="$RUN_DIR/cache-explore-stub.rs"
     cat > "$RUST_STUB" << 'STUB_EOF'
 extern "C" { fn __ce_user_main(argc: i32, argv: *const *const u8) -> i32; }
 fn main() { unsafe { std::process::exit(__ce_user_main(0, std::ptr::null())); } }
 STUB_EOF
-
-    # Step 6: Compile stub and link with our instrumented object + runtime
-    if ! rustc --edition 2021 -C panic=abort "$RUST_STUB" \
-      -C link-arg="$RUST_OBJ" \
-      -C link-arg="$RUNTIME" \
-      -o "$BINARY" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"Linking failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "Linking failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ" "$RUST_STUB"
-      exit 1
-    fi
-
-    # Cleanup intermediate files
-    rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_RENAMED" "$RUST_OBJ" "$RUST_STUB" "$RUN_DIR/diagnostics"
-
-  else
-    # === NO_STD RUST: Direct compilation pipeline ===
-    RUST_IR="$RUN_DIR/cache-explore-rust-$$.ll"
-    RUST_INSTRUMENTED="$RUN_DIR/cache-explore-rust-instrumented-$$.ll"
-    RUST_OBJ="$RUN_DIR/cache-explore-rust-$$.o"
-
-    # Step 1: Compile Rust to LLVM IR
-    if ! rustc --edition 2021 -C opt-level="$RUST_OPT_LEVEL" -C panic=abort \
-      -C debug-assertions=no -C overflow-checks=no -g --emit=llvm-ir \
-      -o "$RUST_IR" "$INPUT_FILE" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"Rust compilation failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "Rust compilation to IR failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR"
-      exit 1
-    fi
-
-    # Step 2: Run LLVM pass on the IR (with environment variables)
-    if ! env $PASS_ENV "$OPT_CMD" -load-pass-plugin="$PASS" -passes="cache-explorer-module" \
-      -S "$RUST_IR" -o "$RUST_INSTRUMENTED" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"LLVM pass failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "LLVM instrumentation pass failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED"
-      exit 1
-    fi
-
-    # Step 3: Compile instrumented IR to object file
-    if ! "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_INSTRUMENTED" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"LLVM compilation failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "LLVM IR to object compilation failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ"
-      exit 1
-    fi
-
-    # Step 4: Link with runtime library
-    if ! "$CLANG_CMD" "$RUST_OBJ" "$RUNTIME" -lpthread -ldl -lm \
-      -o "$BINARY" 2>"$RUN_DIR/diagnostics"; then
-      if [[ -n "$JSON_OUTPUT" ]]; then
-        ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-        echo "{\"error\": \"Linking failed\", \"details\": \"$ESCAPED\"}"
-      else
-        echo "Linking failed:" >&2
-        cat "$RUN_DIR/diagnostics" >&2
-      fi
-      rm -f "$RUN_DIR/diagnostics" "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ"
-      exit 1
-    fi
-
-    # Cleanup intermediate files
-    rm -f "$RUST_IR" "$RUST_INSTRUMENTED" "$RUST_OBJ" "$RUN_DIR/diagnostics"
-  fi  # End of std/no_std conditional
-
-elif ! env $PASS_ENV "$COMPILER" $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
-  -I"$RUNTIME_INC" \
-  "${INCLUDES[@]}" \
-  "${DEFINES[@]}" \
-  "${SOURCE_FILES[@]}" \
-  "$RUNTIME" \
-  -o "$BINARY" 2>"$RUN_DIR/diagnostics"; then
-  if [[ -n "$JSON_OUTPUT" ]]; then
-    # Properly escape JSON: preserve newlines as \n, escape quotes
-    ESCAPED=$(cat "$RUN_DIR/diagnostics" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read())[1:-1])")
-    echo "{\"error\": \"Compilation failed\", \"details\": \"$ESCAPED\"}"
-  else
-    echo "Compilation failed:" >&2
-    cat "$RUN_DIR/diagnostics" >&2
+    LINK=(rustc --edition 2021 -C panic=abort "$RUST_STUB" -C link-arg="$RUST_OBJ" -C link-arg="$RUNTIME")
   fi
-  rm -f "$RUN_DIR/diagnostics"
-  exit 1
+
+  compile_stage "Rust compilation failed" "Rust compilation to IR failed" \
+    rustc --edition 2021 -C opt-level="$RUST_OPT_LEVEL" -C panic=abort "${RUST_FLAGS[@]}" \
+    -g --emit=llvm-ir -o "$RUST_IR" "$INPUT_FILE"
+  compile_stage "LLVM pass failed" "LLVM instrumentation pass failed" \
+    env "${PASS_ENV[@]}" "$OPT_CMD" -load-pass-plugin="$PASS" -passes="cache-explorer-module" \
+    -S "$RUST_IR" -o "$RUST_INSTRUMENTED"
+  if [[ -n "$RUST_STUB" ]]; then
+    sed 's/@main(/@__ce_user_main(/g' "$RUST_INSTRUMENTED" > "$RUST_IR"
+    RUST_INSTRUMENTED="$RUST_IR"
+  fi
+  compile_stage "LLVM compilation failed" "LLVM IR to object compilation failed" \
+    "$LLC_CMD" -filetype=obj -o "$RUST_OBJ" "$RUST_INSTRUMENTED"
+  compile_stage "Linking failed" "Linking failed" "${LINK[@]}" -o "$BINARY"
+else
+  compile_stage "Compilation failed" "Compilation failed" \
+    env "${PASS_ENV[@]}" "$COMPILER" "$OPT_LEVEL" "${EXTRA_FLAGS[@]}" -g -fpass-plugin="$PASS" \
+    -I"$RUNTIME_INC" "${INCLUDES[@]}" "${DEFINES[@]}" "${SOURCE_FILES[@]}" "$RUNTIME" -o "$BINARY"
 fi
-rm -f "$RUN_DIR/diagnostics"
+
+# Release IR, objects and diagnostics before running the program. The
+# server can forcibly terminate a long run without triggering the exit trap.
+cleanup_intermediates
 
 # Always emit stage markers to stderr (server parses these for progress)
 echo "[2/2] Simulating cache behavior..." >&2
