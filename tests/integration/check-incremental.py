@@ -127,12 +127,14 @@ while [ "$#" -gt 1 ] && [ "$1" != "-o" ]; do shift; done
     env = dict(os.environ, CACHE_EXPLORER_PASS=str(source), CACHE_EXPLORER_RUNTIME=str(source),
                CACHE_EXPLORER_SIM=str(sim), CACHE_EXPLORER_CC=str(compiler), EMITTER=str(fixture),
                CACHE_EXPLORER_REPLAY_DIR=tmp)
-    for profiles, hits in (("intel,amd", 0), ("intel,amd", 2), ("intel,apple", 1)):
+    # Slots use a four-bit prefix, so two profiles can evict one another.
+    # Replay one immediately before adding the second to test both outcomes.
+    for profiles, hits in (("intel", 0), ("intel", 1), ("intel,apple", 1)):
         out = subprocess.run([cli.with_name("cache-explore-compare"), "--incremental", "--json",
                               "--configs", profiles, source], env=env, capture_output=True, timeout=10)
         assert out.returncode == 0 and out.stderr.count(b"replay hit") == hits, out.stderr
         report = json.loads(out.stdout)
         assert set(report["configs"]) == set(profiles.split(","))
-        if hits == 2:
+        if hits and profiles == "intel":
             assert report["configs"] == previous
         previous = report["configs"]
