@@ -150,27 +150,12 @@ function shellQuote(value) {
 }
 
 function commandForVariant(workload, variant) {
-  const args = ['cache-explore', variant.example || workload.example]
-  const optLevel = variant.optLevel || workload.optLevel
-  if (optLevel) args.push(optLevel)
-
-  for (const define of variant.defines || []) {
-    args.push('-D', define)
-  }
-
-  const prefetch = variant.prefetch || workload.prefetch
-  if (prefetch) args.push('--prefetch', prefetch)
-
-  args.push('--config', variant.config || workload.config)
-  const limit = variant.limit ?? workload.limit
-  if (limit) args.push('--limit', String(limit))
-  args.push('--sample', '1', '--json')
-
-  return args.map(shellQuote).join(' ')
+  return ['cache-explore', ...argsForVariant(workload, variant, '')].map(shellQuote).join(' ')
 }
 
-function argsForVariant(workload, variant) {
-  const args = [join(projectRoot(), variant.example || workload.example)]
+function argsForVariant(workload, variant, root = projectRoot()) {
+  const file = variant.example || workload.example
+  const args = [root ? join(root, file) : file]
   const optLevel = variant.optLevel || workload.optLevel
   if (optLevel) args.push(optLevel)
 
@@ -200,11 +185,13 @@ function printCommands(workloads) {
   }
 }
 
-function metricValue(result, metric) {
-  return metric.split('.').reduce((value, key) => {
-    if (value === undefined || value === null) return undefined
-    return value[key]
-  }, result)
+// Only unused advanced-instrumentation groups are omitted. A present
+// group must supply the counter, and an explicit null is never a zero.
+function metricValue(result, metric, fallback) {
+  const keys = metric.split('.')
+  const stats = result?.advancedStats
+  if (keys[0] === 'advancedStats' && stats !== null && stats?.[keys[1]] === undefined) return fallback
+  return keys.reduce((value, key) => value?.[key], result)
 }
 
 function parseRelationship(relationship) {
@@ -297,12 +284,12 @@ function evaluateRelationships(workload, variants) {
     const { leftVariant, operator, rightVariant } = parseRelationship(item.relationship)
     const left = variants[leftVariant]
     const right = variants[rightVariant]
-    const missingValue = typeof item.missingValue === 'number' ? item.missingValue : undefined
-    const leftRaw = left?.ok ? metricValue(left.result, item.metric) : undefined
-    const rightRaw = right?.ok ? metricValue(right.result, item.metric) : undefined
-    const leftValue = leftRaw ?? missingValue
-    const rightValue = rightRaw ?? missingValue
-    const numeric = left?.ok === true && right?.ok === true && typeof leftValue === 'number' && typeof rightValue === 'number'
+    const missingValue = item.missingValue
+    const leftValue = left?.ok ? metricValue(left.result, item.metric, missingValue) : undefined
+    const rightValue = right?.ok ? metricValue(right.result, item.metric, missingValue) : undefined
+    const partial = item.metric === 'coherence.falseSharingEvents' &&
+      (left?.result?.coherence?.falseSharingLimited || right?.result?.coherence?.falseSharingLimited)
+    const numeric = !partial && Number.isFinite(leftValue) && Number.isFinite(rightValue)
     const passed = numeric ? compareValues(leftValue, operator, rightValue) : false
 
     return {
@@ -315,7 +302,7 @@ function evaluateRelationships(workload, variants) {
       rightValue,
       passed,
       missingValue,
-      error: numeric ? undefined : 'relationship values must be numeric',
+      error: partial ? 'false-sharing history is incomplete' : numeric ? undefined : 'relationship values must be numeric',
     }
   })
 }

@@ -54,13 +54,18 @@ if [[ -z "$OUTPUT_FILE" ]]; then
   exit 1
 fi
 
+if [[ "$OUTPUT_FILE" -ef "${JSON_FILE:-$INPUT_FILE}" ]]; then
+  echo "Choose a different output file to preserve the original input." >&2
+  exit 1
+fi
+
 # Get JSON results
 if [[ -n "$JSON_FILE" ]]; then
   if [[ ! -f "$JSON_FILE" ]]; then
     echo "Error: JSON file not found: $JSON_FILE"
     exit 1
   fi
-  JSON_DATA=$(cat "$JSON_FILE")
+  exec 3<"$JSON_FILE"
   if [[ -z "$TITLE" ]]; then
     TITLE="Cache Analysis Report"
   fi
@@ -74,22 +79,35 @@ else
     TITLE="Cache Analysis: $(basename "$INPUT_FILE")"
   fi
 
-  # Build analysis command
-  ANALYZE_CMD="$SCRIPT_DIR/cache-explore $INPUT_FILE --config $CONFIG --json"
-  if [[ -n "$SAMPLE_RATE" ]]; then
-    ANALYZE_CMD="$ANALYZE_CMD --sample $SAMPLE_RATE"
-  fi
-  if [[ -n "$EVENT_LIMIT" ]]; then
-    ANALYZE_CMD="$ANALYZE_CMD --limit $EVENT_LIMIT"
-  fi
+  args=("$INPUT_FILE" --config "$CONFIG" --json)
+  if [[ -n "$SAMPLE_RATE" ]]; then args+=(--sample "$SAMPLE_RATE"); fi
+  if [[ -n "$EVENT_LIMIT" ]]; then args+=(--limit "$EVENT_LIMIT"); fi
 
   echo "Analyzing $INPUT_FILE..." >&2
-  JSON_DATA=$($ANALYZE_CMD 2>/dev/null)
+  JSON_DATA=$("$SCRIPT_DIR/cache-explore" "${args[@]}" 2>/dev/null)
+  exec 3<<<"$JSON_DATA"
 fi
 
-# Generate HTML report
-cat > "$OUTPUT_FILE" << 'HTMLHEAD'
-<!DOCTYPE html>
+# Read the report as data and render it completely before replacing output.
+python3 - "$TITLE" "$OUTPUT_FILE" <<'PYTHON'
+from datetime import datetime
+from html import escape
+import io
+import json
+import os
+import sys
+
+with os.fdopen(3, encoding='utf-8') as source:
+    data = json.load(source)
+title = escape(sys.argv[1])
+html = io.StringIO()
+def emit(fragment):
+    print(fragment, file=html)
+
+def text(value):
+    return escape(str(value))
+
+emit('''<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -146,45 +164,47 @@ cat > "$OUTPUT_FILE" << 'HTMLHEAD'
   </style>
 </head>
 <body>
-HTMLHEAD
+'''.replace('REPORT_TITLE', title))
 
-# Replace title placeholder
-sed -i.bak "s/REPORT_TITLE/$TITLE/" "$OUTPUT_FILE"
-rm -f "$OUTPUT_FILE.bak"
-
-# Parse JSON and generate body
-python3 << PYTHON >> "$OUTPUT_FILE"
-import json
-import sys
-from datetime import datetime
-
-data = json.loads('''$JSON_DATA''')
-
-config = data.get('config', 'unknown')
+config = text(data.get('config', 'unknown'))
 events = data.get('events', 0)
-threads = data.get('threads', 1)
-cores = data.get('cores', 1)
-multicore = data.get('multicore', False)
+threads = text(data.get('threads', 1))
+cores = text(data.get('cores', 1))
 
 levels = data.get('levels', {})
-l1 = levels.get('l1d', levels.get('l1', {}))
-l2 = levels.get('l2', {})
-l3 = levels.get('l3', {})
-
+caches = [('L1', levels.get('l1d', levels.get('l1', {}))),
+          ('L2', levels.get('l2', {})), ('L3', levels.get('l3', {}))]
 hot_lines = data.get('hotLines', [])
 suggestions = data.get('suggestions', [])
 coherence = data.get('coherence', {})
 false_sharing = data.get('falseSharing', [])
 
-# Calculate rates
-l1_rate = l1.get('hitRate', 0) * 100 if l1.get('hitRate', 0) <= 1 else l1.get('hitRate', 0)
-l2_rate = l2.get('hitRate', 0) * 100 if l2.get('hitRate', 0) <= 1 else l2.get('hitRate', 0)
-l3_rate = l3.get('hitRate', 0) * 100 if l3.get('hitRate', 0) <= 1 else l3.get('hitRate', 0)
+def rate(level):
+    hits, misses = level.get('hits', 0), level.get('misses', 0)
+    if 'hits' in level and 'misses' in level and hits + misses:
+        return 100 * hits / (hits + misses)
+    value = level.get('hitRate', 0)
+    return value * 100 if value <= 1 else value
 
-print(f'''
-<h1>$TITLE</h1>
+emit(f'''
+<h1>{title}</h1>
 <p>Generated on {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} | Config: <strong>{config}</strong></p>
 
+''')
+trace = data.get('traceCompleteness') or {}
+capture = data.get('capture') or {}
+fidelity = (data.get('provenance') or {}).get('fidelity') or {}
+coverage = fidelity.get('trace')
+if coverage == 'incomplete' or trace.get('countMismatch') or trace.get('endMarker') is False:
+    emit('<p><strong>Incomplete trace.</strong> This report covers only received events.</p>')
+elif not events:
+    emit('<p><strong>Empty trace.</strong> No events were analyzed.</p>')
+elif coverage == 'limited' or trace.get('limitReached') or capture.get('truncated'):
+    emit('<p><strong>Partial trace.</strong> This report covers a prefix of the run.</p>')
+if coverage == 'sampled' or any((info.get('sampleRate') or 1) > 1 for info in (capture, fidelity)):
+    emit('<p><strong>Sampled trace.</strong> Some events were skipped.</p>')
+
+emit(f'''
 <h2>Summary</h2>
 <div class="summary">
   <div class="card">
@@ -192,47 +212,31 @@ print(f'''
     <div class="card-value">{events:,}</div>
     <div class="card-subtitle">{threads} thread(s), {cores} core(s)</div>
   </div>
-  <div class="card">
-    <div class="card-title">L1 Cache</div>
-    <div class="card-value hit-rate">{l1_rate:.1f}%</div>
-    <div class="card-subtitle">{l1.get('hits', 0):,} hits / {l1.get('misses', 0):,} misses</div>
-  </div>
-  <div class="card">
-    <div class="card-title">L2 Cache</div>
-    <div class="card-value">{l2_rate:.1f}%</div>
-    <div class="card-subtitle">{l2.get('hits', 0):,} hits / {l2.get('misses', 0):,} misses</div>
-  </div>
-  <div class="card">
-    <div class="card-title">L3 Cache</div>
-    <div class="card-value">{l3_rate:.1f}%</div>
-    <div class="card-subtitle">{l3.get('hits', 0):,} hits / {l3.get('misses', 0):,} misses</div>
-  </div>
-</div>
-
-<h2>Cache Hit Rates</h2>
-<div class="card">
-  <strong>L1 Data Cache</strong>
-  <div class="cache-bar">
-    <div class="hit" style="width: {l1_rate}%"></div>
-    <div class="miss" style="width: {100 - l1_rate}%"></div>
-  </div>
-  <strong>L2 Cache</strong>
-  <div class="cache-bar">
-    <div class="hit" style="width: {l2_rate}%"></div>
-    <div class="miss" style="width: {100 - l2_rate}%"></div>
-  </div>
-  <strong>L3 Cache</strong>
-  <div class="cache-bar">
-    <div class="hit" style="width: {l3_rate}%"></div>
-    <div class="miss" style="width: {100 - l3_rate}%"></div>
-  </div>
-</div>
 ''')
+for name, level in caches:
+    emit(f'''
+  <div class="card">
+    <div class="card-title">{name} Cache</div>
+    <div class="card-value">{rate(level):.1f}%</div>
+    <div class="card-subtitle">{level.get("hits", 0):,} hits / {level.get("misses", 0):,} misses</div>
+  </div>''')
+emit('</div><h2>Cache Hit Rates</h2><div class="card">')
+for name, level in caches:
+    percentage = rate(level)
+    emit(f'''
+  <strong>{name} Cache</strong>
+  <div class="cache-bar">
+    <div class="hit" style="width: {percentage}%"></div>
+    <div class="miss" style="width: {100 - percentage}%"></div>
+  </div>''')
+emit('</div>')
 
 if coherence:
     inv = coherence.get('invalidations', 0)
-    fs_count = coherence.get('falseSharingEvents', 0)
-    print(f'''
+    fs_count = text(coherence.get('falseSharingEvents', 'Unavailable'))
+    if coherence.get('falseSharingLimited'):
+        fs_count = f'{fs_count} (partial history, some lines may be missing)'
+    emit(f'''
 <h2>Coherence (Multi-Core)</h2>
 <div class="coherence-section">
   <strong>Cache Invalidations:</strong> {inv:,}<br>
@@ -241,43 +245,43 @@ if coherence:
 ''')
 
 if hot_lines:
-    print('<h2>Hottest Lines (Most Cache Misses)</h2>')
-    print('<table><thead><tr><th>Location</th><th>Hits</th><th>Misses</th><th>Miss Rate</th></tr></thead><tbody>')
+    emit('<h2>Hottest Lines (Most Cache Misses)</h2>')
+    emit('<table><thead><tr><th>Location</th><th>Hits</th><th>Misses</th><th>Miss Rate</th></tr></thead><tbody>')
     for i, line in enumerate(hot_lines[:10]):
         cls = 'hot-line' if line.get('misses', 0) > 10 else ''
         miss_rate = line.get('missRate', 0)
         if miss_rate <= 1:
             miss_rate *= 100
-        print(f'<tr class="{cls}"><td>{line.get("file", "?")}:{line.get("line", 0)}</td><td>{line.get("hits", 0):,}</td><td>{line.get("misses", 0):,}</td><td>{miss_rate:.1f}%</td></tr>')
-    print('</tbody></table>')
+        emit(f'<tr class="{cls}"><td>{text(line.get("file", "?"))}:{text(line.get("line", 0))}</td><td>{line.get("hits", 0):,}</td><td>{line.get("misses", 0):,}</td><td>{miss_rate:.1f}%</td></tr>')
+    emit('</tbody></table>')
 
 if false_sharing:
-    print('<h2>False Sharing Detected</h2>')
+    emit('<h2>False Sharing Detected</h2>')
     for fs in false_sharing[:5]:
         addr = fs.get('cacheLineAddr', '?')
         count = fs.get('accessCount', 0)
-        print(f'''
+        emit(f'''
 <div class="false-sharing">
-  <strong>Cache Line:</strong> {addr}<br>
+  <strong>Cache Line:</strong> {text(addr)}<br>
   <strong>Total Accesses:</strong> {count:,}<br>
   <em>Multiple threads accessing different bytes in the same cache line causes invalidations.</em>
 </div>
 ''')
 
 if suggestions:
-    print('<h2>Optimization Suggestions</h2>')
+    emit('<h2>Optimization Suggestions</h2>')
     for s in suggestions:
-        sev = s.get('severity', 'medium')
+        sev = text(s.get('severity', 'medium'))
         cls = 'high' if sev == 'high' else ''
-        print(f'''
+        emit(f'''
 <div class="suggestion {cls}">
-  <div class="suggestion-type">{s.get('type', 'tip')} ({sev})</div>
-  <strong>{s.get('location', '')}</strong>: {s.get('message', '')}
-  {f"<br><em>Fix: {s.get('fix', '')}</em>" if s.get('fix') else ''}
+  <div class="suggestion-type">{text(s.get('type', 'tip'))} ({sev})</div>
+  <strong>{text(s.get('location', ''))}</strong>: {text(s.get('message', ''))}
+  {f"<br><em>Fix: {text(s.get('fix', ''))}</em>" if s.get('fix') else ''}
 </div>
 ''')
 
-print('''
+emit('''
 <div class="footer">
   Generated by <strong>Hardware Explorer Preview</strong> |
   <a href="https://github.com/cache-explorer">github.com/cache-explorer</a>
@@ -285,6 +289,8 @@ print('''
 </body>
 </html>
 ''')
+with open(sys.argv[2], 'w', encoding='utf-8') as output:
+    output.write(html.getvalue())
 PYTHON
 
 echo "Report generated: $OUTPUT_FILE" >&2

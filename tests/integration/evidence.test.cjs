@@ -1,4 +1,4 @@
-const { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } = require('node:fs')
+const { mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmdirSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
@@ -21,6 +21,73 @@ test('only complete traces and explicitly bounded prefixes can satisfy workload 
     expectedRelationships: [{ metric: 'events', relationship: 'a > b', missingValue: 0 }],
   }, { a: { ok: true, result: { events: 2 } }, b: { ok: false } })
   assert.equal(checks[0].passed, false)
+})
+
+test('sparse defaults apply only when the instrumentation group is absent', () => {
+  const workload = { expectedRelationships: [
+    { metric: 'advancedStats.atomic.loads', relationship: 'atomic > scalar', missingValue: 0 },
+  ] }
+  const atomic = { ok: true, result: { advancedStats: { atomic: { loads: 1 } } } }
+  const passes = advancedStats => evaluateRelationships(workload, {
+    atomic, scalar: { ok: true, result: { advancedStats } },
+  })[0].passed
+  assert.equal(passes({}), true)
+  assert.equal(passes({ atomic: { loads: 0 } }), true)
+  for (const value of [null, { atomic: {} }, { atomic: null }, { atomic: { loads: null } }]) {
+    assert.equal(passes(value), false)
+  }
+})
+
+test('false sharing requires explicit complete counts on both sides', () => {
+  const workload = { expectedRelationships: [
+    { metric: 'coherence.falseSharingEvents', relationship: 'packed > padded', missingValue: 0 },
+  ] }
+  const packed = { ok: true, result: { coherence: { falseSharingEvents: 1 } } }
+  const passes = coherence => evaluateRelationships(workload, {
+    packed, padded: { ok: true, result: { coherence } },
+  })[0].passed
+  assert.equal(passes({ falseSharingEvents: 0 }), true)
+  for (const value of [undefined, {}, { falseSharingEvents: null }, { falseSharingEvents: 0, falseSharingLimited: true }]) {
+    assert.equal(passes(value), false)
+  }
+})
+
+test('HTML reports preserve literal text and disclose incomplete measurements', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'he report '))
+  const input = join(dir, 'result file.json')
+  const output = join(dir, 'report.html')
+  const generate = (destination = output) => spawnSync('backend/scripts/cache-explore', [
+    'report', '--json', input, '--title', "A/B & C's <test>", '-o', destination,
+  ], { encoding: 'utf8' })
+  try {
+    writeFileSync(input, JSON.stringify({
+      events: 10000, levels: { l1d: { hits: 9496, misses: 504, hitRate: 0.95 } },
+      traceCompleteness: { endMarker: false }, coherence: { falseSharingLimited: true },
+      suggestions: [{ message: 'i < n && j > 0', location: 'a & b.c:2' }],
+    }))
+    const result = generate()
+    assert.equal(result.status, 0, result.stderr)
+    const html = readFileSync(output, 'utf8')
+    for (const text of ['A/B &amp; C&#x27;s &lt;test&gt;', 'partial history', 'Incomplete trace',
+      'i &lt; n &amp;&amp; j &gt; 0', 'a &amp; b.c:2', 'width: 94.96%']) assert.ok(html.includes(text), text)
+    const original = readFileSync(input)
+    for (const target of [input, input + '/']) {
+      assert.notEqual(generate(target).status, 0)
+      assert.deepEqual(readFileSync(input), original)
+    }
+    writeFileSync(input, '{')
+    assert.notEqual(generate().status, 0)
+    assert.equal(readFileSync(output, 'utf8'), html)
+    for (const [trace, label] of [['limited', 'Partial'], ['incomplete', 'Incomplete'], ['sampled', 'Sampled']]) {
+      writeFileSync(input, JSON.stringify({ events: 3, provenance: { fidelity: { trace } } }))
+      assert.equal(generate().status, 0)
+      assert.ok(readFileSync(output, 'utf8').includes(label + ' trace'))
+    }
+  } finally {
+    unlinkSync(input)
+    unlinkSync(output)
+    rmdirSync(dir)
+  }
 })
 
 test('misspelled CPU names fail before compile or execution, including in a comparison', () => {
