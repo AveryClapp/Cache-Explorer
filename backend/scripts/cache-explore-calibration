@@ -12,6 +12,7 @@ Validate calibration evidence packets without running benchmarks.
 Options:
   --validate   Validate packets (default)
   --list       List bundled evidence packets
+  --require-coverage  Require measured cache and branch evidence for Intel, AMD and Apple
   --json       Emit JSON summary
   --help       Show this help
 
@@ -198,6 +199,13 @@ async function verifyMeasurement(packet, errors) {
   const { getHardwareProfile } = await import('../server/hardwareProfiles.js')
   requireString(errors, packet, 'machine.powerMode')
   requireString(errors, packet, 'benchmarkControls')
+  const source = packet.counterSource
+  if (typeof source.version !== 'string' || !source.version.trim() || /^record-|placeholder/i.test(source.version))
+    errors.push('Expected counter tool version')
+  for (const key of ['llvmPassSha256', 'runtimeSha256', 'simulatorSha256']) {
+    if (typeof toolchain[key] !== 'string' || !/^[0-9a-f]{64}$/i.test(toolchain[key]))
+      errors.push('Missing or invalid toolchain digest for ' + key)
+  }
   const profile = getHardwareProfile(packet.profileId)
   if (profile) packet.profileId = profile.id
   const generations = {
@@ -251,6 +259,15 @@ async function verifyMeasurement(packet, errors) {
       errors.push('Both compared variants must declare the same metric and relationship')
     }
     const key = relationship.metric
+    const inputs = source.metricCounters?.[key]
+    if (!Array.isArray(inputs) || !inputs.length || new Set(inputs).size !== inputs.length ||
+        !inputs.every(counter => source.counters.includes(counter))) {
+      errors.push('Missing or undeclared hardware counters for ' + key)
+    }
+    const scope = source.metricScope?.[key]
+    const expectedScope = key.replace(/^levels\./, '').startsWith('l1d.') ? 'demand-loads-and-stores'
+      : key.startsWith('execution.branchPrediction.') ? 'conditional-branches' : null
+    if (expectedScope && scope !== expectedScope) errors.push('Counter population mismatch for ' + key)
     const observed = hardwareCounters[key]
     const predicted = simulator[key]
     const rate = /(?:hitRate|missRate)$/i.test(key)
@@ -352,6 +369,11 @@ async function main() {
     return
   }
 
+  const requireCoverage = args.includes('--require-coverage')
+  const unknown = args.find(arg => arg.startsWith('-') &&
+    !['--json', '--list', '--validate', '--require-coverage'].includes(arg))
+  if (unknown) throw new Error('Unknown option: ' + unknown)
+  if (requireCoverage && list) throw new Error('--require-coverage cannot be combined with --list')
   const files = args.filter(arg => !arg.startsWith('--'))
   const selectedFiles = files.length > 0 ? files.map(file => resolve(file)) : await bundledEvidenceFiles()
 
@@ -403,15 +425,29 @@ async function main() {
   }
 
   const coverage = coverageSummary(results)
+  const missingCoverage = []
+  for (const profileId of ['intel', 'amd', 'apple']) {
+    for (const [name, workload] of [['cacheHierarchy', 'image-blur-stencil'], ['branchPrediction', 'branch-pattern']]) {
+      if (!coverage.some(row => row.profileId === profileId && row.name === name && row.claim === 'calibrated')) {
+        missingCoverage.push({ profileId, name, suggestedWorkload: workload + '-' + profileId })
+      }
+    }
+  }
+  if (requireCoverage && missingCoverage.length) failed = true
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, errorsByProfile: errorSummary(results) }, null, 2))
+    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, missingCoverage, errorsByProfile: errorSummary(results) }, null, 2))
   } else {
     for (const result of results) {
       const status = result.ok ? 'ok  ' : 'fail'
       console.log(`${status} ${result.file}${result.fixture ? " (fixture only)" : ""}`)
       for (const error of result.errors) {
         console.log(`     ${error}`)
+      }
+    }
+    if (requireCoverage) {
+      for (const gap of missingCoverage) {
+        console.log(`Missing ${gap.profileId} ${gap.name} evidence. Suggested workload: ${gap.suggestedWorkload}`)
       }
     }
     if (coverage.length > 0) {
