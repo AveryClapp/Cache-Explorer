@@ -2018,7 +2018,14 @@ async function verifyInlineSplit(url) {
   await assertVisible(report.getByText(/name is in use/), 'reserved split label')
   page.once('dialog', d => d.accept('Last saved'))
   await report.getByText('Save B', { exact: true }).click()
+  await numbered.check()
   await report.getByText('Clear saved runs').click()
+  for (const action of ['Copy report link', 'Copy Markdown']) {
+    await report.getByText(action).click()
+    const raw = await page.evaluate(() => window.__copiedText)
+    const text = action === 'Copy Markdown' ? raw : decodeURIComponent(raw)
+    assert(!text.includes('Run 1') && (text.includes('| A |') || text.includes('"label":"A"')), 'clear restores split labels')
+  }
   // A single failed write puts this dialog in memory-only mode. A later
   // successful write must not resurrect stale history over another tab.
   await page.evaluate(() => {

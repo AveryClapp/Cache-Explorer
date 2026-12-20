@@ -247,7 +247,8 @@ export function registerAnnotations(context: vscode.ExtensionContext) {
       provideCodeLenses(document) {
         return (hints.get(document) ?? []).map(row =>
           new vscode.CodeLens(document.lineAt(row.index).range, {
-            title: row.title, command: 'editor.action.showHover',
+            title: row.title, command: row.suggestions.length ? explain : 'editor.action.showHover',
+            arguments: row.suggestions.length ? [document, row] : [],
           }));
       },
     }),

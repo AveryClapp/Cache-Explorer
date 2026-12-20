@@ -39,7 +39,20 @@ test('line hints belong to this input, omit partial traces, and cover middle rat
   assert.deepEqual(lineHints(result, 'c', 3), [
     { index: 0, severity: 1, title: '85.0% L1 hit rate · 3 misses', suggestions: [] },
   ]);
-  assert.deepEqual(lineHints({ ...result, traceCompleteness: { limitReached: true } }, 'c', 3), []);
+  const alias = { ...row, file: '/workspace/input.c', hits: 13, misses: 7, missRate: 0.35 };
+  for (const hotLines of [[alias, row], [row, alias]]) {
+    assert.equal(lineHints({ ...result, hotLines }, 'c', 3)[0].title, '75.0% L1 hit rate · 10 misses');
+  }
+  result.suggestions = [
+    { location: 'main.c:2', message: 'Check alignment' }, { location: 'main.c:2', fix: 'Pad the row' },
+    { location: '/other/main.c:2', message: 'Unrelated' }, { location: 'main.c:4', message: 'Beyond EOF' },
+  ];
+  assert.deepEqual(lineHints(result, 'c', 3)[1], {
+    index: 1, severity: null, title: 'Cache suggestions', suggestions: ['Check alignment', 'Pad the row'],
+  });
+  for (const traceCompleteness of [{ limitReached: true }, { endMarker: false }, { countMismatch: true }]) {
+    assert.deepEqual(lineHints({ ...result, traceCompleteness }, 'c', 3), []);
+  }
 });
 
 function loadCommands(api, Socket) {

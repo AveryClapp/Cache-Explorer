@@ -140,7 +140,7 @@ export function RunReport({ current, selected, close, sources, baseline }: {
   const [numbered, setNumbered] = useState(false)
   const sheet = useRef<HTMLDivElement>(null)
   async function copy(markdown: boolean) {
-    const shared = numbered ? runs.map((r, i) => ({ ...r, label: 'Run ' + (i + 1) })) : runs
+    const shared = saved.length && numbered ? runs.map((r, i) => ({ ...r, label: 'Run ' + (i + 1) })) : runs
     const rows = table(shared)
     if (markdown) rows.splice(1, 0, rows[0].map(() => '---'))
     const text = markdown ? 'Simulator estimates · changes from first column\n\n' + rows.map(row =>

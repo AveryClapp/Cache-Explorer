@@ -124,11 +124,11 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
           {layers.map((name, i) => <option key={name} value={i}>{name} residency</option>)}
         </select>
       </label>}
-      {windows.length > 1 && <button className="btn btn-small" aria-pressed={zoomed} onClick={() => setZoom(!zoomed)}>
+      {windows.length > 1 && <button className="btn btn-small" onClick={() => setZoom(!zoomed)}>
         {zoomed ? 'Show all intervals' : 'Zoom to selection'}
       </button>}
     </div>
-    <p>Intervals {first+1}–{first+span} in demand order. First {addresses.length} distinct lines.
+    <p><span aria-live="polite">Intervals {first+1}–{first+span} in demand order.</span> First {addresses.length} distinct lines.
       {level ? ` Filled cells were present in ${level} at interval end. A dash means unknown.`
         : ' Brighter cells mark more touches.'}</p>
     <svg ref={svg} viewBox={`0 0 360 ${height}`} width="100%" aria-label={`${label} per access and ${mapLabel} by line address`}>
