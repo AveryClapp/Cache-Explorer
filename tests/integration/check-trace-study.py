@@ -92,4 +92,27 @@ assert remote["cores"][0]["summedServiceCycles"] == 414
 too_many = "".join(f"L {page*4096:#x} 4 a.c:1 T1\n" for page in range(262145))
 study(too_many, error=True)
 study(too_many, "--interleave", error=True)
+assert b["savedDemandMisses"] == 1
+swapped = study(trace, "--layout", "P,E", "--pin", "2:1", "--pin", "3:0", "--interleave")
+assert swapped["pagePolicy"] == "interleaved"
+assert swapped["threads"] == [{"id": 2, "core": 1}, {"id": 3, "core": 0}]
+assert swapped["sockets"][1]["crossSocketBytes"] == 64
+for pin in ("2:2", "2:-1", "99:1", "2", "2:1:0"):
+    study(trace, "--layout", "PE", "--pin", pin, error=True)
+study(trace, "--pin", "2:0", "--pin", "2:1", error=True)
+demand = "L 0x0 4 a.c:1 T1\n"
+pollution = study(demand + evict + demand, "--layout", "P", "--speculative-prefetches")
+assert pollution["cores"][0]["addedDemandMisses"] == 1
+sweep = "".join(f"L {i*2048:#x} 8 a.c:1 T2\n" for i in range(9)) + demand.replace("T1","T2")
+for size, misses in ((16, 10), (32, 9)):
+    run = study(sweep, "--layout", "PE", "--pin", "2:1", "--e-l1-kib", str(size))
+    assert run["cores"][1]["l1KiB"] == size and run["cores"][1]["misses"] == misses
+study(trace, "--p-l1-kib", "7", error=True)
+candidate = "P1 0x0 64 a.c:1 T1\n"
+study(candidate + demand, "--wrong-path-prefetches", error=True)
+study("B 0x80 2 a.c:1 T1\n" + candidate + demand, "--wrong-path-prefetches", error=True)
+for taken in (0, 1):
+    branch = f"B 0x80 {taken} a.c:1 T1\n"
+    row = study(branch + candidate + demand, "--wrong-path-prefetches")["cores"][0]
+    assert row["savedDemandMisses"] == taken and row["misses"] == 1 - taken
 print("Trace study checks passed")

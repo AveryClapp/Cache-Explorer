@@ -10,6 +10,12 @@ python3 tests/integration/check-trace-study.py
 backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180 --remote 300 < events.trace
 ```
 
+Compare two placements by repeating the command with `--pin 2:1 --pin 3:0`.
+The first number is a trace thread ID. The second is the zero-based core
+index across all sockets. Other threads retain their original assignment.
+Duplicate thread bindings, missing threads and unknown cores are rejected.
+Override private L1 capacities with `--p-l1-kib` and `--e-l1-kib`.
+Each accepts powers of two between 1 and 256 KiB.
 Use `--interleave` to assign each 4 KiB page to its page number modulo
 the socket count. Compare the same mapping with first-touch placement.
 
@@ -40,7 +46,16 @@ the socket count. Compare the same mapping with first-touch placement.
   traces cannot reveal wrong-path addresses. A newly installed line is useful
   on its first demand hit, unused on eviction or invalidation, and pending if
   still resident. Displaced demand lines are potential pollution, not proven
-  additional misses. These fills do not establish page ownership.
+  additional misses. The demand-only shadow cache counts hits turned into
+  misses (`addedDemandMisses`) and misses turned into hits
+  (`savedDemandMisses`) for the same trace and invalidations. These fills do not establish page ownership.
+
+- Alternatively, `--wrong-path-prefetches` accepts prepared candidate
+  prefetch records directly after a branch in the same thread, before its
+  next data demand. It installs them only after a misprediction by a shared
+  1,024-entry bimodal predictor, initially weakly not taken. Supply candidate
+  addresses explicitly. The replay cannot reconstruct them, simulate a reorder
+  window or infer branch recovery latency.
 
 The model rejects known truncation and stops at two million events or line
 accesses, 262,144 pages or 65,536 thread IDs. A matching end marker (`completeTrailer`) only verifies
