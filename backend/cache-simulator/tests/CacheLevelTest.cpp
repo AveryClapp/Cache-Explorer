@@ -1,5 +1,8 @@
 #include "../include/CacheLevel.hpp"
+#include <algorithm>
 #include <cassert>
+#include <random>
+#include <vector>
 #include <iostream>
 
 // Test config: 1KB, 4-way, 64-byte lines = 4 sets
@@ -512,7 +515,44 @@ void test_wide_plru_and_visualization() {
   assert(cache.is_present(0));
 }
 
+// Independent model: a queue of whole line numbers per set, oldest first.
+// Use raw mt19937 values so every standard library replays the same sequence.
+void test_lru_reference() {
+  struct Line { uint64_t number; bool dirty; };
+  for (int width : {32, 64, 128}) {
+    for (int ways : {1, 2, 4, 8}) {
+      std::mt19937 rng(42);
+      CacheLevel cache({.kb_size = 2, .associativity = ways, .line_size = width,
+                        .policy = EvictionPolicy::LRU});
+      std::vector<std::vector<Line>> sets(2048 / width / ways);
+      for (int i = 0; i < 4096; ++i) {
+        const uint64_t addr = 4096 + rng() % 4096;
+        const bool write = (rng() & 1) != 0;
+        const auto line = addr / width;
+        auto &set = sets[line % sets.size()];
+        const auto found = std::find_if(set.begin(), set.end(),
+                                       [line](Line l) { return l.number == line; });
+        const bool hit = found != set.end();
+        const bool dirty = write || (hit && found->dirty);
+        const auto info = cache.access(addr, write);
+        assert((info.result == AccessResult::Hit) == hit);
+        if (hit) set.erase(found);
+        const bool evict = set.size() == static_cast<size_t>(ways);
+        assert(info.had_eviction == evict);
+        if (evict) {
+          assert(info.evicted_address == set.front().number * width);
+          assert(info.was_dirty == set.front().dirty);
+          set.erase(set.begin());
+        }
+        set.push_back({line, dirty});
+        assert(cache.is_dirty(addr) == dirty);
+      }
+    }
+  }
+}
+
 int main() {
+  test_lru_reference();
   test_wide_plru_and_visualization();
   test_cold_bitmap_boundaries();
   std::cout << "Running CacheLevel tests...\n\n";
@@ -551,6 +591,6 @@ int main() {
   test_install_already_present();
   test_install_evicts_dirty();
 
-  std::cout << "\n=== All 23 tests passed! ===\n";
+  std::cout << "\n=== All CacheLevel tests passed! ===\n";
   return 0;
 }

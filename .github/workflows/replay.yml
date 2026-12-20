@@ -52,7 +52,7 @@ jobs:
           if [[ -d baseline/backend/cache-simulator ]]; then
             cmake -S baseline/backend/cache-simulator -B previous -DCMAKE_BUILD_TYPE=Release
             cmake --build previous --parallel 3 --target cache-sim
-            args+=(--base previous/cache-sim)
+            args+=(--base previous/cache-sim --max-rss-ratio 1.20)
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             args+=(--long)
           fi

@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 import platform
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -79,19 +80,42 @@ def main():
     parser.add_argument("--base", type=Path)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-rss-ratio", type=float,
+                        help="fail if peak RSS for 1M events exceeds this multiple of the paired base")
     parser.add_argument("--long", action="store_true")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("runs must be positive")
+    if args.max_rss_ratio is not None and (
+            not args.base or not math.isfinite(args.max_rss_ratio) or args.max_rss_ratio <= 0):
+        parser.error("--max-rss-ratio requires --base and a finite positive ratio")
     binaries = {"candidate": args.candidate.resolve()}
     if args.base:
         binaries["base"] = args.base.resolve()
     report = {"seed": args.seed, "binary_bytes": {k: b.stat().st_size for k, b in binaries.items()}, "cases": []}
+    host = platform.machine()
+    target = host
+    if sys.platform == "darwin":
+        # A translated Python process reports x86_64 even on Apple Silicon.
+        process_arch = host
+        if subprocess.check_output(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], text=True).strip() == "1":
+            host = "arm64"
+        for key, binary in binaries.items():
+            slices = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
+            arch = process_arch if process_arch in slices else slices[0]
+            if key == "base" and arch != target:
+                parser.error("base and candidate must target the same architecture")
+            target = arch
+    translated = target != host
     report.update(timestamp=datetime.now(timezone.utc).isoformat(), commit=os.getenv("GITHUB_SHA", "local"),
-                  platform=platform.system() + "-" + platform.machine())
+                  host_arch=host, target_arch=target, translated=translated,
+                  platform=platform.system() + "-" + target + ("-on-" + host if translated else ""))
     if os.getenv("REPLAY_BUILD_SECONDS"):
         report["build_seconds"] = float(os.environ["REPLAY_BUILD_SECONDS"])
-    failed = False
+    failures = []
+    if args.base:
+        sizes = report["binary_bytes"]
+        report["binary_size_ratio"] = sizes["candidate"] / sizes["base"]
     cases = [(name, 10000) for name in ("sequential", "mixed", "unaligned", "sharing", "stride")]
     cases.append(("mixed", 1000000))
     if args.long:
@@ -123,7 +147,8 @@ def main():
             for key, samples in trials.items():
                 if key == "base" and invalid:
                     case["base_error"] = invalid
-                    failed |= count == 1000000 and repeats >= 3
+                    if count == 1000000 and (repeats >= 3 or args.max_rss_ratio is not None):
+                        failures.append("invalid 1M replay baseline")
                     continue
                 duration = median(s[0] for s in samples)
                 case[key] = {"seconds": duration, "events_per_second": round(count / duration),
@@ -132,11 +157,19 @@ def main():
                 ratio = case["candidate"]["seconds"] / case["base"]["seconds"]
                 case["time_ratio"] = ratio
                 # Process startup dominates the 10K probes. Only gate sustained replay.
-                failed |= count == 1000000 and repeats >= 3 and ratio > 1.20
+                if count == 1000000 and repeats >= 3 and ratio > 1.20:
+                    failures.append("1M replay more than 20% slower")
+                base_rss = case["base"]["peak_rss_bytes"]
+                candidate_rss = case["candidate"]["peak_rss_bytes"]
+                rss_ratio = candidate_rss / base_rss if base_rss and candidate_rss else None
+                case["peak_rss_ratio"] = rss_ratio
+                if count == 1000000 and args.max_rss_ratio is not None:
+                    if rss_ratio is None or rss_ratio > args.max_rss_ratio:
+                        failures.append("1M peak RSS unavailable or over the configured ratio")
             report["cases"].append(case)
     print(json.dumps(report, indent=2))
-    if failed:
-        sys.exit("The 1M replay baseline was invalid or the candidate exceeded it by more than 20%")
+    if failures:
+        sys.exit(", ".join(failures))
 
 
 if __name__ == "__main__":

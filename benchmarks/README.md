@@ -61,6 +61,16 @@ backend/scripts/cache-explore workloads --history-summary reports/workloads/hist
 tests/integration/test-workload-snapshots.sh
 ```
 
+## Local macOS architecture checks
+
+With upstream Clang, CMake, Ninja and Python on PATH, run
+`tests/integration/check-macos-architectures.sh` in a native Apple Silicon
+shell with Rosetta installed. It builds both the runtime and simulator with
+Apple Clang and upstream Clang for arm64 and x86-64, checks each architecture
+and runs CTest and reference replay. Results stay in the printed temporary
+directory. Translated x86-64 checks validate behavior on macOS. They cannot
+establish native Intel performance or validate a Linux or Windows build.
+
 ## Reference replay in CI
 
 Run `python3 benchmarks/regression.py path/to/cache-sim --base path/to/previous`
@@ -70,6 +80,10 @@ that cross multiple lines. Alternating writers must invalidate
 on every handoff. Vary `--seed` to repeat a specific mixed trace.
 
 The PR check fails above 1.20 times the base median for one million events.
+Paired reports also include candidate/base ratios for binary size and peak RSS.
+Add `--max-rss-ratio 1.20` to reject a missing RSS reading or more than 20%
+peak memory growth on the million-event replay. Compare equivalent builds
+on the same host. Each peak is the maximum across measured trials.
 Shorter trials include startup and are informational. Nightly `--long` measures
 100 independent million-event replays with cold caches, **not** a continuous
 100M-event trace. Artifacts include wall time, peak process RSS, executable
@@ -80,3 +94,10 @@ The 1M performance gate fails if the reference binary fails correctness checks.
 Scheduled runs collect recent successful scheduled artifacts into `history.json`
 and `history.html`. Run `python3 benchmarks/replay_history.py path/to/*/replay.json`
 to produce the same chart locally for matching seeds and platforms.
+
+For a local Clang ASan/UBSan pass, run
+`CC=clang CXX=clang++ bash tests/integration/check-model-sanitizers.sh 42`.
+On macOS, select `CC=/usr/bin/clang CXX=/usr/bin/clang++` for the system sanitizer runtime.
+This runs the native suite, hierarchy and trace-study contracts and seeded
+valid replay families. The script prints the temporary build directory.
+The optional seed selects a reproducible mixed trace.
