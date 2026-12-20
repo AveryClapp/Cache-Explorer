@@ -11,6 +11,7 @@ struct SnoopResult {
   bool found;
   bool was_modified;
   uint64_t data_source_core;
+  unsigned invalidated_copies = 0;
 };
 
 struct CoherenceEvent {

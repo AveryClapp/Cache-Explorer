@@ -44,6 +44,8 @@ public:
   }
 
   size_t size() const { return rows.size(); }
+  auto begin() { return rows.begin(); }
+  auto end() { return rows.end(); }
   auto begin() const { return rows.begin(); }
   auto end() const { return rows.end(); }
   void clear() { rows.clear(); }

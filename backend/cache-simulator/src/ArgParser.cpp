@@ -53,7 +53,8 @@ void ArgParser::print_usage(const char* prog) {
               << "  --check-config    Validate settings without reading or running a trace\n"
               << "  --cores <n>       Number of cores to simulate (default: auto)\n"
               << "  --prefetch <p>    Prefetch policy: none|next|stream|stride|adaptive|intel\n"
-              << "  --victim-lines <n>     Custom NINE L1D victim buffer, 1-16 lines (single-core JSON only)\n"
+              << "  --placement <mode>     Custom inclusive|exclusive|nine (single-core JSON only)\n"
+              << "  --victim-lines <n>     NINE L1D victim buffer, 1-16 lines (single-core JSON only)\n"
               << "  --prefetch-degree <n>  Number of lines to prefetch (default: 2)\n"
               << "  --verbose         Print each cache event\n"
               << "  --json            Output JSON format\n"
@@ -204,6 +205,9 @@ CacheHierarchyConfig ArgParser::build_cache_config(const SimulatorOptions& opts)
         cfg.l1_inst = {l1_kb, opts.l1_assoc, opts.line_size, EvictionPolicy::LRU};  // Same as L1 data
         cfg.l2 = {l2_kb, opts.l2_assoc, opts.line_size, EvictionPolicy::LRU};
         cfg.l3 = {l3_kb, opts.l3_assoc, opts.line_size, EvictionPolicy::LRU};
+        if (opts.l1_size % 1024 || opts.l2_size % 1024 || opts.l3_size % 1024 ||
+            !cfg.l1_data.is_valid() || !cfg.l2.is_valid() || (opts.l3_size && !cfg.l3.is_valid()))
+            throw std::invalid_argument("Custom cache sizes must be whole KiB with valid power-of-two set counts");
         cfg.inclusion_policy = InclusionPolicy::NINE;
         return cfg;
     }
@@ -275,6 +279,12 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
         } else if (arg == "--prefetch" && i + 1 < argc) {
             opts.prefetch_policy = parse_prefetch_policy(argv[++i]);
             opts.prefetch_policy_set = true;
+        } else if (arg == "--placement" && i + 1 < argc) {
+            const std::string_view mode = argv[++i];
+            if (mode == "inclusive") opts.placement = InclusionPolicy::Inclusive;
+            else if (mode == "exclusive") opts.placement = InclusionPolicy::Exclusive;
+            else if (mode == "nine") opts.placement = InclusionPolicy::NINE;
+            else throw std::invalid_argument("Expected inclusive, exclusive or nine");
         } else if (arg == "--victim-lines" && i + 1 < argc) {
             opts.victim_lines = parse_int_value(argv[++i], "--victim-lines", 1, 16);
         } else if (arg == "--prefetch-degree" && i + 1 < argc) {
@@ -307,10 +317,18 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
 
     // Apply preset prefetch settings if not overridden
     apply_preset_prefetch(opts);
-    if (opts.victim_lines) {
-        if (opts.config_name != "custom" || !opts.json_output || opts.stream_mode ||
+    if (opts.victim_lines || opts.placement) {
+        const bool arm_buffer = ((opts.victim_lines && !opts.placement) ||
+                                 opts.placement == InclusionPolicy::NINE) &&
+            (opts.config_name == "graviton" || opts.config_name == "graviton3" ||
+             opts.config_name == "rpi4" || opts.config_name == "raspberry");
+        if ((!arm_buffer && opts.config_name != "custom") || !opts.json_output || opts.stream_mode || opts.flamegraph_output ||
             opts.prefetch_policy != PrefetchPolicy::NONE || opts.cache_segments || !opts.lab.empty() || opts.num_cores > 1)
-            throw std::invalid_argument("Victim cache requires single-core --config custom --json --prefetch none without segments or lab overrides");
+            throw std::invalid_argument("Use a custom configuration or supported ARM victim preset with single-core --json --prefetch none and no segments or lab overrides");
+        if (arm_buffer) opts.cache_config.inclusion_policy = InclusionPolicy::NINE;
+        if (opts.placement) opts.cache_config.inclusion_policy = *opts.placement;
+        if (opts.victim_lines && opts.cache_config.inclusion_policy != InclusionPolicy::NINE)
+            throw std::invalid_argument("Victim cache requires nine placement");
         opts.cache_config.victim_lines = opts.victim_lines;
     }
 

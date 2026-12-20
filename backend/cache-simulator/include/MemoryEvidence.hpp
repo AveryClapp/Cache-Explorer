@@ -1,6 +1,7 @@
 #pragma once
 #include "CacheSystem.hpp"
 #include "TraceEvent.hpp"
+#include "PipelineModel.hpp"
 #include <algorithm>
 #include <array>
 #include "SourceRows.hpp"
@@ -27,6 +28,7 @@ struct LineEvidence {
     uint64_t previous_address = 0;
     // Adjacent equal lines, sequential, reverse, repeated stride, other.
     std::array<uint64_t, 5> transitions{};
+    std::array<uint64_t, 32> interval_misses{};
     int64_t last_stride = 0;
     AccessEvidence sample;
 };
@@ -47,7 +49,24 @@ public:
     struct Window {
         uint64_t count = 0, misses = 0, fills = 0;
         std::array<uint64_t, 16> touches{};
+        // One bit per level (L1D, L2, L3). Zero means absent from all three.
+        std::array<uint8_t, 16> resident{};
+        size_t probed = 0;
+        uint64_t end_cycles = 0;
+        void snapshot(const CacheSystem &cache, const std::vector<uint64_t> &lines, uint64_t cycles) {
+            probed = lines.size();
+            end_cycles = cycles;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                const auto address = lines[i];
+                resident[i] = (cache.get_l1d().probe(address) ? 1 : 0)
+                    | (cache.get_l2().probe(address) ? 2 : 0)
+                    | (cache.get_l3() && cache.get_l3()->probe(address) ? 4 : 0);
+            }
+        }
         void merge(const Window &other) {
+            probed = other.probed;
+            resident = other.resident;
+            end_cycles = other.end_cycles;
             count += other.count; misses += other.misses; fills += other.fills;
             for (size_t i = 0; i < touches.size(); ++i) touches[i] += other.touches[i];
         }
@@ -55,21 +74,32 @@ public:
     std::array<Window, 32> windows{};
     std::vector<uint64_t> addresses;
     uint64_t width = 16;
-    uint64_t accesses = 0, dram_fills = 0, omitted_accesses = 0;
+    uint64_t accesses = 0, dram_fills = 0, store_fills = 0, omitted_accesses = 0;
     explicit MemoryEvidence(const CacheHierarchyConfig& config) : config_(config) {}
     const CacheHierarchyConfig& config() const { return config_; }
-    void reset() { windows = {}; width = 16; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = omitted_accesses = 0; }
+    void reset() { windows = {}; width = 16; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = store_fills = omitted_accesses = 0; }
+    void snapshot_if_full(const CacheSystem &cache, const PipelineModel &pipeline) {
+        if (accesses && (accesses & (width - 1)) == 0)
+            windows[accesses / width - 1].snapshot(cache, addresses, pipeline.finish().total_cycles());
+    }
     void record(const TraceEvent& event, uint64_t address, const SystemAccessResult& result,
-                const CacheStats& before, const CacheStats& after, bool prefetched) {
+                const CacheStats& before, const CacheStats& after, bool prefetched, bool is_write) {
         if (accesses == windows.size() * width) {
             for (size_t i = 0; i < windows.size() / 2; ++i) {
                 windows[i] = windows[2*i];
                 windows[i].merge(windows[2*i + 1]);
             }
             std::fill(windows.begin() + windows.size()/2, windows.end(), Window{});
+            for (auto &[key, line] : lines_) {
+                auto &counts = line.interval_misses;
+                for (size_t i = 0; i < counts.size()/2; ++i)
+                    counts[i] = counts[2*i] + counts[2*i + 1];
+                std::fill(counts.begin() + counts.size()/2, counts.end(), 0);
+            }
             width *= 2;
         }
-        auto &window = windows[accesses / width];
+        const auto interval = accesses / width;
+        auto &window = windows[interval];
         ++window.count;
         window.misses += !result.l1_hit;
         window.fills += result.memory_access;
@@ -83,7 +113,7 @@ public:
         }
         if (seen.row < window.touches.size()) ++window.touches[seen.row];
         ++accesses;
-        if (result.memory_access) ++dram_fills;
+        if (result.memory_access) { ++dram_fills; store_fills += is_write; }
         const auto set = config_.l1_data.get_index(address);
         // Only the first observation or latest miss is shown. Hits still
         // advance the global reuse and competition history for future misses.
@@ -139,7 +169,10 @@ public:
             ++line.accesses;
             if (!result.dtlb_hit) ++line.tlb_misses;
             if (result.memory_access) ++line.dram_fills;
-            if (!result.l1_hit) ++line.misses;
+            if (!result.l1_hit) {
+                ++line.misses;
+                ++line.interval_misses[interval];
+            }
         } else ++omitted_accesses;
 
         seen.last = accesses;

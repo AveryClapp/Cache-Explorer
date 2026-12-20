@@ -38,7 +38,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
     result = cache.read(line_addr);
   }
   if (!is_icache) memory_evidence.record(event, line_addr, result, before,
-      cache.get_l1d().get_stats(), cache.get_prefetch_stats().prefetches_useful > useful_before);
+      cache.get_l1d().get_stats(), cache.get_prefetch_stats().prefetches_useful > useful_before, is_write);
 
   SourceStats *source = event.file.empty() ? nullptr : source_stats.get(event);
   if (source != nullptr) {
@@ -64,6 +64,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
   } else {
     uint64_t stall =
         pipeline.on_data_access(result.l1_hit, result.l2_hit || result.victim_hit, result.l3_hit);
+    memory_evidence.snapshot_if_full(cache, pipeline);
     if (source != nullptr) {
       source->memory_stall_cycles += stall;
     }

@@ -360,10 +360,16 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out << std::defaultfloat << std::setprecision(10);
     out << ",\"memorySystem\":{\"available\":true,\"model\":\"estimated\",\"demandAccesses\":" << evidence.accesses
         << ",\"dramDemandFills\":" << evidence.dram_fills << ",\"dramDemandFillBytes\":" << bytes
+        << ",\"loadFills\":" << evidence.dram_fills - evidence.store_fills
+        << ",\"storeFills\":" << evidence.store_fills
         << ",\"assumedMlp\":" << cfg.assumed_mlp << ",\"assumedBandwidthBytesPerCycle\":" << cfg.bandwidth_bytes_per_cycle
         << ",\"bandwidthServiceCycles\":" << service << ",\"pressureAvailable\":" << (available ? "true" : "false")
         << ",\"bandwidthPressure\":";
     if (available) out << pressure; else out << "null";
+    out << ",\"pressureWithoutDramStalls\":";
+    if (available && pipeline.total_cycles() > pipeline.dram_stall_cycles)
+        out << service / (pipeline.total_cycles() - pipeline.dram_stall_cycles);
+    else out << "null";
     out << ",\"saturationWarning\":" << (available && pressure >= 1 ? "true" : "false")
         << ",\"classification\":\"" << (!available ? "insufficient-instruction-trace" : pressure >= .8 ? "bandwidth-pressure" :
             pipeline.memory_stall_cycles() > pipeline.total_cycles() / 2 ? "latency-pressure" : "mixed") << "\""
@@ -378,12 +384,19 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     for (size_t i = 0; i < evidence.addresses.size(); ++i)
         out << (i ? "," : "") << '"' << hex_address(evidence.addresses[i]) << '"';
     out << "],\"windows\":[";
-    for (const auto &w : evidence.windows) {
-        if (!w.count) break;
-        if (&w != evidence.windows.data()) out << ',';
+    for (const auto &recorded : evidence.windows) {
+        if (!recorded.count) break;
+        auto w = recorded;
+        if (w.count < evidence.width)
+            w.snapshot(processor.get_cache_system(), evidence.addresses, pipeline.total_cycles());
+        if (&recorded != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
         for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
-        out << "]}";
+        out << "],\"resident\":[";
+        for (size_t i = 0; i < w.probed; ++i) out << (i ? "," : "") << unsigned(w.resident[i]);
+        out << ']';
+        if (available) out << ",\"endCycles\":" << w.end_cycles;
+        out << '}';
     }
     out << "]"
         << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
@@ -400,7 +413,10 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
             << ",\"misses\":" << row.misses << ",\"dramFills\":" << row.dram_fills << ",\"tlbMisses\":" << row.tlb_misses
             << ",\"transitions\":[" << row.transitions[0] << ',' << row.transitions[1] << ',' << row.transitions[2]
             << ',' << row.transitions[3] << ',' << row.transitions[4] << ']'
-            << ",\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
+            << ",\"intervalMisses\":[";
+        for (size_t i = 0; i < evidence.windows.size() && evidence.windows[i].count; ++i)
+            out << (i ? "," : "") << row.interval_misses[i];
+        out << "],\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
             << ",\"unclassified\":" << row.unclassified << ",\"sample\":{\"address\":\"" << hex_address(sample.address)
             << "\",\"set\":" << sample.set << ",\"tag\":\"" << hex_address(sample.tag) << "\",\"hitLevel\":" << sample.hit_level
             << ",\"missClass\":\"" << sample.miss_class << "\",\"prefetched\":" << (sample.prefetched ? "true" : "false")
@@ -458,8 +474,11 @@ void JsonOutput::write_topology(std::ostream& out, const MultiCoreCacheSystem* c
         if (!first) out << ',';
         first = false;
         out << "{\"address\":\"" << hex_address(r.address) << "\",\"invalidatingWrites\":" << r.writes
+            << ",\"invalidatedCopies\":" << r.copies
             << ",\"accesses\":" << r.accesses << ",\"byCore\":[";
         for (size_t i = 0; i < r.by_core.size(); ++i) out << (i ? "," : "") << r.by_core[i];
+        out << "],\"invalidatedCopiesByWriter\":[";
+        for (size_t i = 0; i < r.invalidating_by_core.size(); ++i) out << (i ? "," : "") << r.invalidating_by_core[i];
         out << "]}";
     }
     out << "]}";
@@ -610,6 +629,7 @@ void JsonOutput::write_binary_attribution(
             << ",\"l1dMissRate\":" << std::fixed << std::setprecision(4)
             << hotspot.l1d_miss_rate()
             << ",\"l2Hits\":" << hotspot.l2_hits;
+        if (hotspot.peer_fills) out << ",\"peerFills\":" << hotspot.peer_fills;
         if (hotspot.victim_hits) out << ",\"victimHits\":" << hotspot.victim_hits;
         out << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses

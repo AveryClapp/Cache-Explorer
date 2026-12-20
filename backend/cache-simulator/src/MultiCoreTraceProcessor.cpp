@@ -33,11 +33,11 @@ void MultiCoreTraceProcessor::process_line_access(const TraceEvent &event,
     }
 
     code_hotspots.record(event, is_write, result.l1_hit, result.l2_hit,
-                         result.l3_hit);
+                         result.l3_hit, false, result.peer_fill);
 
     if (event_callback) {
         event_callback({result.l1_hit, result.l2_hit, result.l3_hit,
-                        line_addr, event.size, event.file, event.line, is_write, access_addr});
+                        line_addr, event.size, event.file, event.line, is_write, access_addr, result.peer_fill});
     }
 }
 

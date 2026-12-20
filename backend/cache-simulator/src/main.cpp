@@ -467,7 +467,7 @@ static int run_simulator(int argc, char *argv[]) {
                                  {}, result.access_address, result.file, result.line});
       }
       recent_events.back().hit_levels.push_back(
-          result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : 4);
+          result.l1_hit ? 1 : result.l2_hit ? 2 : result.l3_hit ? 3 : result.peer_fill ? 6 : 4);
     });
 
     auto flush_progress = [&] {
@@ -593,7 +593,7 @@ static int run_simulator(int argc, char *argv[]) {
     return 2;
   }
   bool multicore = threads.size() > 1;
-  if (multicore && opts.victim_lines) throw std::invalid_argument("Victim cache requires a single-thread trace");
+  if (multicore && (opts.victim_lines || opts.placement)) throw std::invalid_argument("Placement and victim experiments require a single-thread trace");
   if (multicore && !opts.lab.empty()) {
     std::cerr << "Hardware Lab sensitivity does not support multithreaded traces yet; no overrides were silently ignored.\n";
     return 2;
@@ -612,7 +612,7 @@ static int run_simulator(int argc, char *argv[]) {
 
     if (verbose && !json_output) {
       processor.set_event_callback([](const EventResult &r) {
-        std::cout << (r.l1_hit ? "L1_HIT" : r.l2_hit ? "L2_HIT" : r.l3_hit ? "L3_HIT" : "MISS")
+        std::cout << (r.l1_hit ? "L1_HIT" : r.l2_hit ? "L2_HIT" : r.l3_hit ? "L3_HIT" : r.peer_fill ? "PEER_FILL" : "MISS")
                   << " 0x" << std::hex << r.address << std::dec;
         if (!r.file.empty())
           std::cout << " " << r.file << ":" << r.line;
@@ -774,7 +774,7 @@ static int run_simulator(int argc, char *argv[]) {
 
     if (verbose && !json_output) {
       processor.set_event_callback([](const EventResult &r) {
-        std::cout << (r.l1_hit ? "L1_HIT" : r.l2_hit ? "L2_HIT" : r.l3_hit ? "L3_HIT" : "MISS")
+        std::cout << (r.l1_hit ? "L1_HIT" : r.l2_hit ? "L2_HIT" : r.l3_hit ? "L3_HIT" : r.peer_fill ? "PEER_FILL" : "MISS")
                   << " 0x" << std::hex << r.address << std::dec;
         if (!r.file.empty())
           std::cout << " " << r.file << ":" << r.line;

@@ -56,6 +56,7 @@ struct MultiCoreAccessResult {
   bool l2_hit;
   bool l3_hit;
   bool memory_access;
+  bool peer_fill = false;
 };
 
 class MultiCoreCacheSystem {
@@ -88,7 +89,8 @@ private:
   struct LineHistory {
     std::vector<LineAccess> samples;
     std::unique_ptr<std::unordered_map<uint32_t, FalseSharingEvent>> overflow;
-    uint64_t total_accesses = 0, invalidating_writes = 0;
+    std::vector<std::pair<int, uint64_t>> invalidations;
+    uint64_t total_accesses = 0, invalidating_writes = 0, invalidated_copies = 0;
     void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
     bool multiple_threads = false;
     bool multiple_offsets = false;
@@ -151,8 +153,8 @@ public:
 
   [[nodiscard]] int get_num_cores() const { return num_cores; }
   struct Contention {
-    uint64_t address, writes, accesses;
-    std::vector<uint64_t> by_core;
+    uint64_t address, writes, accesses, copies;
+    std::vector<uint64_t> by_core, invalidating_by_core;
   };
   std::vector<Contention> contention() const;
   const CoherenceController& get_coherence_controller() const { return coherence; }

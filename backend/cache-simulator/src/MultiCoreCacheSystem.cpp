@@ -129,7 +129,8 @@ MultiCoreCacheSystem::LineHistory *MultiCoreCacheSystem::track_access_for_false_
     // reports and recycle the oldest unconfirmed line after a large scan.
     if (line_accesses.size() >= max_tracked_lines) {
       false_sharing_limited = true;
-      while (!history_order.empty() && false_sharing_lines.count(history_order.front()))
+      while (!history_order.empty() && (false_sharing_lines.count(history_order.front()) ||
+             line_accesses.at(history_order.front()).invalidating_writes))
         history_order.pop_front();
       if (history_order.empty()) return nullptr;
       line_accesses.erase(history_order.front());
@@ -153,16 +154,21 @@ std::vector<MultiCoreCacheSystem::Contention> MultiCoreCacheSystem::contention()
   std::vector<Contention> rows;
   for (const auto &[address, h] : line_accesses) {
     if (!h.invalidating_writes) continue;
-    rows.push_back({address, h.invalidating_writes, h.total_accesses, {}});
+    rows.push_back({address, h.invalidating_writes, h.total_accesses, h.invalidated_copies, {}, {}});
   }
   const auto limit = std::min<size_t>(12, rows.size());
   std::partial_sort(rows.begin(), rows.begin() + limit, rows.end(), [](const auto &a, const auto &b) {
+    // Compare fractions exactly (both counts bounded by the trace limit).
+    const auto left = a.copies * b.accesses, right = b.copies * a.accesses;
+    if (left != right) return left > right;
     return a.writes == b.writes ? a.address < b.address : a.writes > b.writes;
   });
   rows.resize(limit);
   for (auto &row : rows) {
     row.by_core.resize(num_cores);
     const auto &h = line_accesses.at(row.address);
+    row.invalidating_by_core.resize(num_cores);
+    for (const auto &[core, n] : h.invalidations) row.invalidating_by_core[core] = n;
     auto count = [&](uint32_t thread, uint64_t n) {
       auto it = thread_to_core.find(thread);
       row.by_core[it == thread_to_core.end() ? thread % num_cores : it->second] += n;
@@ -196,9 +202,17 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
   const auto addr = get_line_address(address);
   auto &l1 = *l1_caches[core];
   // Writes invalidate peer copies even on a local hit. Reads snoop only on misses.
-  if (write && coherence.request_exclusive(core, addr).found) {
+  auto snoop = write ? coherence.request_exclusive(core, addr) : SnoopResult{};
+  if (snoop.found) {
     ++coherence_invalidations;
-    if (history) ++history->invalidating_writes;
+    if (history) {
+      ++history->invalidating_writes;
+      history->invalidated_copies += snoop.invalidated_copies;
+      auto &counts = history->invalidations;
+      auto found = std::find_if(counts.begin(), counts.end(), [core](auto &v) { return v.first == core; });
+      if (found == counts.end()) counts.emplace_back(core, snoop.invalidated_copies);
+      else found->second += snoop.invalidated_copies;
+    }
   }
   if (l1.access(addr, write).result == AccessResult::Hit) {
     if (write) l1.set_coherence_state(addr, CoherenceState::Modified);
@@ -210,11 +224,19 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
   issue_prefetches(core, addr);
   auto state = CoherenceState::Modified;
   if (!write) {
-    const auto snoop = coherence.request_read(core, addr);
+    snoop = coherence.request_read(core, addr);
     if (snoop.was_modified) ++modified_forwards;
     state = snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
   }
 
+  // A dirty owner can outlive both shared copies in a non-inclusive hierarchy.
+  // Refill without charging a DRAM transfer or a fictitious shared-cache hit.
+  if (snoop.was_modified && !l2.is_present(addr) && (!has_l3() || !l3_->is_present(addr))) {
+    if (has_l3()) l3_->install(addr, true);
+    l2.install(addr, true);
+    l1.install_with_state(addr, state);
+    return {false, false, false, false, true};
+  }
   const bool l2_hit = l2.access(addr, false).result == AccessResult::Hit;
   const bool l3_hit = !l2_hit && has_l3() && l3_->access(addr, false).result == AccessResult::Hit;
   if (!l2_hit) l2.install(addr, false);
