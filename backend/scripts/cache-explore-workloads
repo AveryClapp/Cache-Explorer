@@ -418,6 +418,7 @@ function historyRecord(summary, results) {
           ok: variant.ok,
           durationMs: variant.durationMs,
           events: variant.summary?.events,
+          traceCompleteness: variant.summary?.traceCompleteness,
           estimatedCycles: variant.summary?.estimatedCycles,
           primaryBottleneck: variant.summary?.primaryBottleneck,
           hitRates: variant.summary?.hitRates,
@@ -455,6 +456,12 @@ async function loadHistoryRecords(paths) {
   const records = []
   for (const file of [...new Set(files)]) {
     const record = JSON.parse(await readFile(file, 'utf8'))
+    if (record?.schemaVersion !== 1 || !Array.isArray(record.workloads) ||
+        ![record.summary?.passed, record.summary?.failed].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        !Number.isFinite(Date.parse(record.generatedAt)) ||
+        !record.workloads.every(row => typeof row?.id === 'string' && Array.isArray(row.checks))) {
+      throw new Error(`Expected a raw workload history record in ${file}`)
+    }
     records.push({ file, record })
   }
 
@@ -671,7 +678,7 @@ function printHistoryHtmlReport(summary, records) {
     <div class="cards">
       <div class="card"><span class="label">Status</span><span class="value ${status}">${status}</span></div>
       <div class="card"><span class="label">History Files</span><span class="value">${summary.files.length}</span></div>
-      <div class="card"><span class="label">Latest Checks</span><span class="value">${latest?.summary?.passed || 0} / ${latest?.summary?.failed || 0}</span></div>
+      <div class="card"><span class="label">Latest Checks</span><span class="value">${escapeHtml(latest?.summary?.passed || 0)} / ${escapeHtml(latest?.summary?.failed || 0)}</span></div>
       <div class="card"><span class="label">Latest Duration</span><span class="value">${formatMs(latest?.summary?.durationMs)}</span></div>
     </div>
     <section>

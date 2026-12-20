@@ -75,13 +75,11 @@ jobs:
 
           jq -r '.files[]?.file // empty' /tmp/workload-history-index.json \
             | while IFS= read -r file; do
-                case "$file" in
-                  workload-history*.json)
-                    curl -fsSL "${pages_base}/${file}" \
-                      -o "reports/workloads/history-cache/${file}" \
-                      || echo "Could not restore ${file}"
-                    ;;
-                esac
+                if [[ "$file" =~ ^workload-history-[0-9]+\.json$ ]]; then
+                  curl -fsSL "${pages_base}/${file}" -o /tmp/workload-history-download.json \
+                    && mv /tmp/workload-history-download.json "reports/workloads/history-cache/${file}" \
+                    || echo "Could not restore ${file}"
+                fi
               done
           ls -1 reports/workloads/history-cache || true
 
@@ -93,7 +91,7 @@ jobs:
 
       - name: Prune retained workload history
         run: |
-          find reports/workloads/history-cache -type f -name 'workload-history*.json' \
+          find reports/workloads/history-cache -type f -name 'workload-history-[0-9]*.json' \
             -printf '%T@ %p\n' \
             | sort -nr \
             | awk 'NR > 30 { print $2 }' \
@@ -103,17 +101,17 @@ jobs:
       - name: Render dashboard
         run: |
           mkdir -p site
-          backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history*.json \
+          backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history-[0-9]*.json \
             | tee site/workload-history-summary.txt
-          backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history*.json --json \
+          backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history-[0-9]*.json --json \
             > site/workload-history-summary.json
-          backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history*.json --html \
+          backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history-[0-9]*.json --html \
             > site/index.html
-          cp reports/workloads/history-cache/workload-history*.json site/
+          cp reports/workloads/history-cache/workload-history-[0-9]*.json site/
           node <<'NODE'
           const { readdirSync, readFileSync, writeFileSync } = require('fs')
           const files = readdirSync('site')
-            .filter(file => /^workload-history.*\.json$/.test(file))
+            .filter(file => /^workload-history-[0-9]+\.json$/.test(file))
             .sort()
           const history = files.map(file => {
             const record = JSON.parse(readFileSync(`site/${file}`, 'utf8'))
