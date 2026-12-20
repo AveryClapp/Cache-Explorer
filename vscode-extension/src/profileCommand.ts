@@ -225,7 +225,23 @@ export function registerAnnotations(context: vscode.ExtensionContext) {
     vscode.window.visibleTextEditors.filter(e => e.document === document).forEach(paint);
     changed.fire();
   }
+  const explain = 'cacheExplorer.explainLine';
   context.subscriptions.push(...markers, changed,
+    vscode.commands.registerCommand(explain, (doc: vscode.TextDocument, row: ReturnType<typeof lineHints>[number]) => {
+      if (vscode.window.activeTextEditor?.document !== doc || !hints.get(doc)?.includes(row)) return;
+      vscode.window.showInformationMessage(row.title, {
+        modal: true, detail: row.suggestions.join('\n\n'),
+      });
+    }),
+    vscode.languages.registerCodeActionsProvider(['c', 'cpp', 'rust'], {
+      provideCodeActions(document, range) {
+        const row = hints.get(document)?.find(h => h.index === range.start.line && h.suggestions.length);
+        if (!row) return [];
+        const action = new vscode.CodeAction('Review cache suggestions for this line', vscode.CodeActionKind.QuickFix);
+        action.command = { title: action.title, command: explain, arguments: [document, row] };
+        return [action];
+      },
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.languages.registerCodeLensProvider(['c', 'cpp', 'rust'], {
       onDidChangeCodeLenses: changed.event,
       provideCodeLenses(document) {

@@ -32,8 +32,9 @@ interface HotLine {
 interface Suggestion {
   severity: 'high' | 'medium' | 'low';
   type: string;
-  file: string;
-  line: number;
+  location?: string;
+  file?: string;
+  line?: number;
   message: string;
   fix?: string;
 }
@@ -60,29 +61,43 @@ export function percent(rate: number) {
   return Number.isFinite(rate) ? `${(rate * 100).toFixed(1)}%` : '—';
 }
 
-export function reportView(result: CacheResult) {
+function normalizeSuggestion(s: Suggestion) {
+  const match = typeof s.location === 'string' && /^(.+):([1-9]\d*)$/.exec(s.location);
+  const file = match ? match[1] : s.file;
+  const line = match ? Number(match[2]) : s.line;
+  return typeof file === 'string' && file && Number.isSafeInteger(line) && line! > 0
+    ? { ...s, file, line } : { ...s, file: undefined, line: undefined };
+}
+
+export function isInputFile(file: unknown, language: string) {
+  const ext = language === 'rust' ? 'rs' : language;
+  const path = typeof file === 'string' ? file.replace(/\\/g, '/') : '';
+  const name = path.split('/').pop();
+  return (name === `main.${ext}` || name === `input.${ext}`) &&
+    (path === name || path === '/workspace/input.' + ext || /\/cache-explorer-[^/]+\/[^/]+$/.test(path));
+}
+
+export function reportView(result: CacheResult, language?: string) {
   const { levels, events, suggestions, traceCompleteness: trace } = result;
   const warning = trace?.countMismatch || trace?.endMarker === false
     ? 'Incomplete trace. Only received events are shown.'
     : trace?.limitReached ? 'Event limit reached. Results cover part of the run.' : '';
   return {
-    events, warning, suggestions,
+    events, warning, suggestions: (suggestions ?? []).map(normalizeSuggestion).map(s =>
+      language && !isInputFile(s.file, language) ? { ...s, file: undefined, line: undefined } : s),
     l1Rate: percent(levels.l1d.hitRate),
     l2Rate: percent(levels.l2.hitRate),
     l1Misses: levels.l1d.misses,
-    hotLines: result.hotLines?.filter(line => line.line > 0 && line.misses > 0)
+    hotLines: result.hotLines?.filter(line => line.line > 0 && line.misses > 0 && (!language || isInputFile(line.file, language)))
       .slice(0, 10).map(line => ({ ...line, rate: percent(line.missRate) })),
   };
 }
 
 export function lineHints(result: CacheResult, language: string, lineCount: number) {
   if (reportView(result).warning) return [];
-  const ext = language === 'rust' ? 'rs' : language;
+  const suggestions = (result.suggestions ?? []).map(normalizeSuggestion);
   return (result.hotLines ?? []).filter(row => {
-    const path = typeof row.file === 'string' ? row.file.replace(/\\/g, '/') : '';
-    const name = path?.split('/').pop();
-    return (name === `main.${ext}` || name === `input.${ext}`) &&
-      (path === name || path === '/workspace/input.' + ext || /\/cache-explorer-[^/]+\/[^/]+$/.test(path)) &&
+    return isInputFile(row.file, language) &&
       Number.isInteger(row.line) && row.line > 0 && row.line <= lineCount &&
       Number.isFinite(row.missRate) && row.missRate >= 0 && row.missRate <= 1 &&
       Number.isSafeInteger(row.hits) && row.hits >= 0 && row.hits + row.misses > 0 &&
@@ -91,7 +106,8 @@ export function lineHints(result: CacheResult, language: string, lineCount: numb
     index: row.line - 1,
     severity: row.missRate > 0.20 ? 2 : row.missRate < 0.05 ? 0 : 1,
     title: `${percent(1 - row.missRate)} L1 hit rate · ${row.misses} misses`,
-    suggestions: (result.suggestions ?? []).filter(s => s.file === row.file && s.line === row.line)
-      .map(s => [s.message, s.fix].filter(Boolean).join(' ')),
+    suggestions: suggestions.filter(s => s.file === row.file && s.line === row.line)
+      .map(s => [s.message, s.fix].filter(v => typeof v === 'string').join(' ').trim())
+      .filter(Boolean),
   }));
 }

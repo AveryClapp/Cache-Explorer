@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
-import { CacheResult, reportView } from './profileData';
+import { CacheResult, isInputFile, reportView } from './profileData';
 
 export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'cacheExplorer.resultsView';
@@ -41,16 +41,17 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   public updateResults(result: CacheResult, document: vscode.TextDocument) {
     this._document = document;
     this._version = document.version;
-    this._results = reportView(result);
+    this._results = reportView(result, document.languageId);
     this._view?.webview.postMessage({ type: 'updateResults', results: this._results });
   }
 
-  private async _goToLine(_file: string, line: number) {
+  private async _goToLine(file: string, line: number) {
     const document = this._document;
     if (!document || document.isClosed || document.version !== this._version) {
       vscode.window.showInformationMessage('Profile the current file again to navigate to a source line.');
       return;
     }
+    if (!isInputFile(file, document.languageId)) return;
     if (!Number.isSafeInteger(line) || line < 1 || line > document.lineCount) return;
     const editor = await vscode.window.showTextDocument(document);
     const position = new vscode.Position(line - 1, 0);
@@ -247,13 +248,15 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
         const suggestionSection = section('Suggestions');
         for (const suggestion of results.suggestions.slice(0, 5)) {
           const severity = ['high', 'medium', 'low'].includes(suggestion.severity) ? suggestion.severity : 'low';
-          const item = element('button', \`suggestion \${severity}\`);
+          const linked = suggestion.file && suggestion.line;
+          const item = element(linked ? 'button' : 'div', \`suggestion \${severity}\`);
           item.type = 'button';
           const heading = element('strong', '', String(suggestion.type || 'Suggestion'));
-          item.append(heading, document.createTextNode(\` at line \${safeLine(suggestion.line)}\`));
+          item.append(heading);
+          if (linked) item.append(document.createTextNode(\` at line \${safeLine(suggestion.line)}\`));
           item.append(element('div', '', String(suggestion.message || '')));
           if (suggestion.fix) item.append(element('em', '', \`Fix: \${String(suggestion.fix)}\`));
-          item.addEventListener('click', () => goToLine(suggestion.file, suggestion.line));
+          if (linked) item.addEventListener('click', () => goToLine(suggestion.file, suggestion.line));
           suggestionSection.append(item);
         }
         content.append(suggestionSection);
