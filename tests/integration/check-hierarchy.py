@@ -23,6 +23,8 @@ nine = "non-inclusive-non-exclusive"
 for mode in ("inclusive", "exclusive", "nine"):
     report = replay("--placement", mode)
     assert report["profile"]["details"]["cache"]["effectiveInclusion"] == (nine if mode == "nine" else mode)
+for cpu in ("amd", "zen3"):
+    assert replay(config=cpu)["profile"]["details"]["cache"]["effectiveInclusion"] == "exclusive"
 for cpu in ("rpi4", "graviton3"):
     baseline = replay("--placement", "nine", config=cpu)
     assert baseline["profile"]["details"]["cache"]["effectiveInclusion"] == nine

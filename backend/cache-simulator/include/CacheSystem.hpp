@@ -25,6 +25,25 @@ struct SystemAccessResult {
   bool victim_hit = false;
 };
 
+// Fully associative L1D spill buffer. Promote the requested line before
+// inserting its replacement so a swap never spills another dirty line.
+class VictimCache {
+  struct Line { uint64_t address; bool dirty; };
+  std::vector<Line> lines;
+  size_t capacity;
+  uint64_t hits_ = 0, misses_ = 0;
+
+public:
+  explicit VictimCache(size_t n) : capacity(n) {}
+  bool enabled() const { return capacity > 0; }
+  uint64_t hits() const { return hits_; }
+  uint64_t misses() const { return misses_; }
+  void reset_stats() { hits_ = misses_ = 0; }
+  // No value on a miss. A present value carries the promoted line's dirty bit.
+  std::optional<bool> exchange(uint64_t base, const AccessInfo &displaced,
+                               std::vector<uint64_t> &writebacks);
+};
+
 class CacheSystem {
 private:
   InclusionPolicy inclusion_policy;
@@ -43,10 +62,7 @@ private:
 
   bool handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level);
   void demote(AccessInfo displaced, std::vector<uint64_t> &writebacks);
-  struct Victim { uint64_t address; bool dirty; };
-  std::vector<Victim> victims;
-  size_t victim_capacity;
-  uint64_t victim_hits = 0, victim_misses = 0;
+  VictimCache victims;
   SystemAccessResult access_hierarchy(uint64_t address, bool is_write,
                                        CacheLevel &l1, TLB &tlb, uint64_t pc = 0);
   void issue_prefetches(const std::vector<uint64_t> &addrs, std::vector<uint64_t> &writebacks);
@@ -63,10 +79,10 @@ public:
         itlb(cfg.itlb),
         prefetcher(PrefetchPolicy::NONE, 2, cfg.l1_data.line_size),
         prefetch_enabled(false), tlb_enabled(true),
-        latency_config(cfg.latency), timing_stats(), victim_capacity(cfg.victim_lines) {}
+        latency_config(cfg.latency), timing_stats(), victims(cfg.victim_lines) {}
 
-  uint64_t get_victim_hits() const { return victim_hits; }
-  uint64_t get_victim_misses() const { return victim_misses; }
+  uint64_t get_victim_hits() const { return victims.hits(); }
+  uint64_t get_victim_misses() const { return victims.misses(); }
 
   SystemAccessResult read(uint64_t address, uint64_t pc = 0);
   SystemAccessResult write(uint64_t address, uint64_t pc = 0);
