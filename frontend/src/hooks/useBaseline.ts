@@ -3,6 +3,7 @@ import type { CacheResult } from '../types'
 
 interface Baseline {
   timestamp: number
+  optLevel?: string
   sourceHash: string
   config: string
   result: CacheResult
@@ -43,9 +44,10 @@ export function useBaseline(currentFiles: { name: string }[]) {
     }
   }, [])
 
-  const setBaselineResult = useCallback((result: CacheResult, config: string, files: { name: string }[]) => {
+  const setBaselineResult = useCallback((result: CacheResult, config: string, files: { name: string }[], optLevel: string) => {
     setBaseline({
       timestamp: Date.now(),
+      optLevel,
       sourceHash: hashFiles(files),
       config,
       result,

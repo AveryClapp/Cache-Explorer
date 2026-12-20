@@ -1,26 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { metrics, read, useReportRuns } from '../hooks/useReportRuns'
 import { sourceBasename } from '../utils/sourcePath'
 import type { Snapshot, ReportSources } from '../utils/snapshot'
 import { csvRow, downloadText } from '../utils/export'
-
-const key = 'hardware-explorer-summaries-v1'
-const metrics = ['Estimated cycles', 'L1 hit rate (%)', 'L1 data misses', 'Misses to memory', 'IPC', 'Mispredictions']
-
-function read(value: string | null): Snapshot[] {
-  if (!value || value.length > 12000) return []
-  try {
-    const data = JSON.parse(value)
-    if (!Array.isArray(data) || data.length > 8) return []
-    if (!data.every(r => r && [r.label, r.setup, r.quality].every(s => typeof s === 'string' && s.length <= 128)
-      && Array.isArray(r.values) && r.values.length === metrics.length
-      && r.values.every((n: unknown) => n === null || Number.isFinite(n)))) return []
-    return data.map(({ label, setup, quality, values }) => ({ label, setup, quality, values }))
-  } catch { return [] }
-}
-
-function load(fallback: Snapshot[] = []) {
-  try { return read(localStorage.getItem(key)).slice(0, 6) } catch { return fallback }
-}
 
 // Preserve visible punctuation without introducing links, mentions or table cells.
 function markdownCell(value: string) {
@@ -45,8 +27,27 @@ function table(runs: Snapshot[]) {
   ]
 }
 
+function peakCycles(runs: Snapshot[]) {
+  return Math.max(...runs.map(r => r.quality === 'Modeled' ? r.values[0] ?? 0 : 0))
+}
+
+function CycleTrend({ runs }: { runs: Snapshot[] }) {
+  const peak = peakCycles(runs)
+  if (!peak) return null
+  return <details className="report-trend">
+    <summary>Estimated cycles in save order, then active runs</summary>
+    {runs.map((r, i) => {
+      const cycles = r.quality === 'Modeled' ? r.values[0] : null
+      return <label key={i}>{r.label}
+        {cycles == null ? <span /> : <meter min={0} max={peak} value={cycles} />}
+        <span>{cycles?.toLocaleString() ?? '—'}</span>
+      </label>
+    })}
+  </details>
+}
+
 function Sheet({ runs }: { runs: Snapshot[] }) {
-  const peak = Math.max(...runs.map(r => r.quality === 'Modeled' ? r.values[0] ?? 0 : 0))
+  const peak = peakCycles(runs)
   return <article>
     <h2>Run comparison</h2>
     <p>Simulator estimates. Changes in parentheses are relative to {runs[0].label}. Rate changes use percentage points.</p>
@@ -85,7 +86,9 @@ function changedSpan(before: string, after: string) {
   return [...block(a, '−'), ...block(b, '+')].join('\n')
 }
 
-function SourceAppendix({ sources }: { sources: ReportSources }) {
+function SourceAppendix({ sources, reverse }: { sources: ReportSources; reverse: boolean }) {
+  const names = reverse ? ['B', 'A'] : ['A', 'B']
+  if (reverse) sources = [sources[1], sources[0]]
   const changes = sources[0].files.map((a, i) => {
     const b = sources[1].files[i]
     if (a.code === b.code) return null
@@ -98,57 +101,25 @@ function SourceAppendix({ sources }: { sources: ReportSources }) {
     {sources.map(({ lines }, i) => {
       const top = [...(lines ?? [])].filter(l => l.misses > 0).sort((a, b) => b.misses - a.misses).slice(0, 5)
       return <section key={i}>
-        <h4>Run {i ? 'B' : 'A'}</h4>
+        <h4>Run {names[i]}</h4>
         {top.length ? <ol>{top.map(({ file, line, misses }, j) =>
           <li key={j}>{sourceBasename(file)}:{line} · {misses.toLocaleString()} misses</li>)}</ol> : <p>No hot lines reported.</p>}
       </section>
     })}
-    {changes.some(Boolean) ? <><p>Changed spans from A (−) to B (+). Unchanged lines within a span are included.</p>{changes}</> : <p>Identical source.</p>}
+    {changes.some(Boolean) ? <><p>Changed spans from {names[0]} (−) to {names[1]} (+). Unchanged lines within a span are included.</p>{changes}</> : <p>Identical source.</p>}
   </section>
 }
 
-export function RunReport({ current, selected, close, sources }: {
+export function RunReport({ current, selected, close, sources, baseline }: {
+  baseline?: Snapshot
   sources?: ReportSources
   current: Snapshot[]; selected: number; close: () => void
 }) {
-  const [saved, setSaved] = useState(() => load())
-  const ephemeral = useRef(false)
-  useEffect(() => {
-    function sync(event: StorageEvent) {
-      if (event.key !== null && event.key !== key) return
-      ephemeral.current = false
-      setSaved(load())
-      setMessage('Saved runs updated in another tab.')
-    }
-    window.addEventListener('storage', sync)
-    return () => window.removeEventListener('storage', sync)
-  }, [])
+  const { saved, choices, visible, runs, trend, setReference, pin, toggle, remove, message, setMessage } = useReportRuns(current, baseline)
+  const base = runs[0].label
   const [includeSource, setIncludeSource] = useState(false)
-  const [message, setMessage] = useState('')
   const sheet = useRef<HTMLDivElement>(null)
-  const runs = [...saved, ...current]
-  function save(next: Snapshot[]) {
-    setSaved(next)
-    try {
-      localStorage.setItem(key, JSON.stringify(next))
-      ephemeral.current = false
-      setMessage(next.length ? 'Saved on this device.' : 'Saved runs cleared.')
-    } catch { ephemeral.current = true; setMessage('Storage unavailable. Changes last only while this report is open.') }
-  }
-  function pin() {
-    const label = window.prompt('Name this run', 'Run ' + (saved.length + 1))?.trim()
-    if (!label) return
-    const latest = ephemeral.current ? saved : load(saved)
-    if (latest.length >= 6) { setSaved(latest); return }
-    save([...latest, { ...current[selected], label: label.slice(0, 40) }])
-  }
   async function copy(markdown: boolean) {
-    const latest = ephemeral.current ? saved : load(saved)
-    if (JSON.stringify(latest) !== JSON.stringify(saved)) {
-      setSaved(latest)
-      setMessage('Saved runs changed. Check the columns and copy again.')
-      return
-    }
     const rows = table(runs)
     if (markdown) rows.splice(1, 0, rows[0].map(() => '---'))
     const text = markdown ? 'Simulator estimates · changes from first column\n\n' + rows.map(row =>
@@ -168,22 +139,36 @@ th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhe
 @media print{@page{size:landscape}body{font-size:9pt}}</style><body>Hardware Explorer · ${new Date().toISOString()}${content}</body></html>`, 'text/html')
   }
   return <dialog className="run-report" aria-label="Run comparison" ref={el => { if (el && !el.open) el.showModal() }} onClose={close}>
+    <div className="report-controls report-toolbar">
+      {runs.length > 1 && <label>Reference <select value={base} onChange={e => setReference(e.target.value)}>
+        {visible.map(r => <option key={r.label} value={r.label}>{r.label}</option>)}
+      </select></label>}
+      <button className="btn report-done" onClick={close}>Done</button>
+      {saved.some(r => r.label === base) && <button className="btn" onClick={() => remove(base)}>Remove reference</button>}
+    </div>
+    {choices.length > 0 && <div className="saved-choices" role="group" aria-label="Saved runs">
+      Include in comparison and exports
+      {choices.map(r => <label key={r.label}>
+        <input type="checkbox" checked={visible.includes(r)} onChange={() => toggle(r.label)} />
+        {r.label}
+      </label>)}
+    </div>}
     <div ref={sheet}>
       <Sheet runs={runs} />
-      {sources && includeSource && <SourceAppendix sources={sources} />}
+      {sources && includeSource && <SourceAppendix sources={sources} reverse={base === 'B'} />}
     </div>
+    {runs.length > current.length && <CycleTrend runs={trend} />}
     {sources && <label className="report-opt-in">
       <input type="checkbox" checked={includeSource} onChange={e => setIncludeSource(e.target.checked)} />
       Include source changes and hot lines in local HTML only
     </label>}
     <div className="report-controls">
-      <button className="btn" disabled={saved.length >= 6} onClick={pin}>Save {current[selected].label}</button>
-      {saved.length > 0 && <button className="btn" onClick={() => save([])}>Clear saved runs</button>}
+      <button className="btn" disabled={saved.length >= 6} onClick={() => pin(current[selected])}>Save {current[selected].label}</button>
+      {saved.length > 0 && <button className="btn" onClick={() => remove()}>Clear saved runs</button>}
       <button className="btn" onClick={html}>HTML for print / PDF</button>
       <button className="btn" onClick={() => downloadText('comparison.csv', table(runs).map(csvRow).join('\n'), 'text/csv')}>CSV</button>
       <button className="btn" onClick={() => copy(true)}>Copy Markdown</button>
       <button className="btn" onClick={() => copy(false)}>Copy report link</button>
-      <button className="btn" onClick={close}>Done</button>
     </div>
     <p role="status">{message || 'Up to six saved summaries. Links contain summary labels, settings and metrics only. They do not expire.'}</p>
   </dialog>

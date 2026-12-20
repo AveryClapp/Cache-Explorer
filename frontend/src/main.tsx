@@ -1,8 +1,8 @@
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
-import { SharedReport } from './components/RunReport'
 import App from './App.tsx'
 
+const SharedReport = lazy(() => import('./components/RunReport').then(m => ({ default: m.SharedReport })))
 const root = createRoot(document.getElementById('root')!)
 let workspaceStarted = false
 function renderLocation() {
@@ -13,7 +13,9 @@ function renderLocation() {
   root.render(
     <StrictMode>
       {workspaceStarted && <div hidden={report !== null} inert={report !== null}><App /></div>}
-      {report !== null && <SharedReport encoded={report} returnToWorkspace={workspaceStarted} />}
+      {report !== null && <Suspense fallback={<p>Opening report…</p>}>
+        <SharedReport encoded={report} returnToWorkspace={workspaceStarted} />
+      </Suspense>}
     </StrictMode>,
   )
 }

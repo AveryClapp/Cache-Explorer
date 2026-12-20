@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import net from 'node:net'
 import { dirname, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -1078,6 +1078,14 @@ async function verifyResultTrustPanel(url) {
   await runMenu.getByRole('menuitem', { name: 'Compare to baseline' }).click()
   const chip = page.getByRole('button', { name: /Comparing to baseline/ })
   await assertVisible(chip, 'comparing-to-baseline chip')
+  await page.locator('.export-menu summary').click()
+  await page.getByRole('menuitem', { name: /Compare & share/ }).click()
+  const comparison = page.getByRole('dialog', { name: 'Run comparison' })
+  assert(!await comparison.getByRole('columnheader', { name: 'Baseline' }).count(), 'exclude persisted baseline by default')
+  await comparison.getByRole('checkbox', { name: 'Baseline' }).check()
+  await assertVisible(comparison.getByRole('columnheader', { name: 'Baseline' }), 'diff baseline in comparison')
+  await assertVisible(comparison.getByRole('columnheader', { name: 'Current' }), 'current run in comparison')
+  await comparison.getByText('Done').click()
   const modified = page.locator('.monaco-diff-editor .modified .monaco-editor').first()
   await modified.click({ timeout: 5000 })
   await page.keyboard.press('ControlOrMeta+End')
@@ -1898,9 +1906,48 @@ async function verifyInlineSplit(url) {
   await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
   const report = page.getByRole('dialog', { name: 'Run comparison' })
   await assertVisible(report.getByText('Estimated cycles'), 'comparison report')
+  const ref = report.getByRole('combobox', { name: 'Reference' })
+  const checkDelta = async change => {
+    const expected = '(' + change + ')'
+    assert((await report.locator('tr').filter({ hasText: 'Estimated cycles' }).innerText()).includes(expected), 'display delta ' + change)
+    await report.getByText('Copy Markdown').click()
+    assert((await page.evaluate(() => window.__copiedText)).includes(expected), 'Markdown delta ' + change)
+  }
+  await checkDelta('-30000')
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await assertVisible(page.locator('.mobile-tab-switcher'), 'mobile A/B comparison')
+    assert(await report.locator('.report-scroll').evaluate(el => el.scrollWidth <= el.clientWidth), 'both runs fit at ' + width)
+  }
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await ref.selectOption('B')
+  await checkDelta('+30000')
   page.once('dialog', d => d.accept('First trial'))
   await report.getByText('Save B', { exact: true }).click()
-  await assertVisible(report.getByText('First trial', { exact: true }), 'saved report')
+  const choice = report.getByRole('checkbox', { name: 'First trial' })
+  await assertVisible(choice, 'saved report')
+  assert(!await choice.isChecked() && await ref.inputValue() === 'B', 'save preserves the reference and excludes saved runs')
+  await report.getByText('Copy report link').click()
+  assert(!decodeURIComponent(await page.evaluate(() => window.__copiedText)).includes('First trial'), 'no unrelated history in links')
+  await choice.check()
+  await checkDelta('+30000')
+  await report.getByText(/Estimated cycles in save order/).click()
+  assert(await report.locator('.report-trend meter').count() === 3, 'chart shows selected saved run and both active runs')
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert(await choice.isChecked() && await ref.inputValue() === 'B', 'resize preserves report state')
+  assert(await report.evaluate(el => el.scrollWidth <= el.clientWidth), 'only the table scrolls sideways')
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await ref.selectOption('First trial')
+  const download = page.waitForEvent('download', { timeout: 5000 })
+  await report.getByRole('button', { name: 'CSV', exact: true }).click()
+  const csv = readFileSync(await (await download).path(), 'utf8')
+  assert(csv.startsWith('Metric,First trial,A,B\n') && csv.includes('(+30000)'), 'CSV follows the reference')
+  await report.getByText('Done').click()
+  await pair.locator('.export-menu summary').click()
+  await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
+  assert(!await choice.isChecked(), 'persisted summary needs new consent')
+  await choice.check()
+  await ref.selectOption('First trial')
   await report.getByText('Copy report link').click()
   const link = await page.evaluate(() => window.__copiedText)
   assert(link.includes('#report=') && !decodeURIComponent(link).includes('main.c'), 'share summary without program text')
@@ -1922,10 +1969,10 @@ async function verifyInlineSplit(url) {
   try {
     await other.goto(url + '#report=invalid')
     await other.evaluate(() => localStorage.removeItem('hardware-explorer-summaries-v1'))
-    await report.getByText('First trial', { exact: true }).waitFor({ state: 'hidden' })
+    await choice.waitFor({ state: 'hidden' })
     page.once('dialog', d => d.accept('trial_1/2 | @test'))
     await report.getByText('Save B', { exact: true }).click()
-    await assertVisible(report.getByText('trial_1/2 | @test', { exact: true }), 'replacement label')
+    await report.getByRole('checkbox', { name: 'trial_1/2 | @test' }).check()
     await report.getByText('Copy Markdown').click()
     const markdown = await page.evaluate(() => window.__copiedText)
     assert(markdown.includes('trial&#95;1/2 &#124; &#64;test'), 'preserve punctuation without table breaks or mentions')
@@ -1933,7 +1980,39 @@ async function verifyInlineSplit(url) {
     assert(!await page.locator('[aria-label="Command palette"]').count(), 'report keeps shortcut focus')
     assert(!await report.getByText('First trial', { exact: true }).count(), 'cleared runs stay cleared')
   } finally { await other.close() }
+  page.once('dialog', d => d.accept('Run 1'))
+  await report.getByText('Save B', { exact: true }).click()
+  const retained = report.getByRole('checkbox', { name: 'Run 1', exact: true })
+  await retained.check()
+  await ref.selectOption('trial_1/2 | @test')
+  await page.setViewportSize({ width: 320, height: 720 })
+  assert(await report.evaluate(el => el.scrollWidth <= el.clientWidth), 'saved reference actions fit')
+  await report.getByText('Remove reference').click()
+  assert(await retained.isChecked(), 'removing reference keeps other saved selections')
+  await page.setViewportSize({ width: 1280, height: 720 })
+  assert(!await report.getByRole('checkbox', { name: 'trial_1/2 | @test' }).count(), 'reference removed')
+  page.once('dialog', d => d.accept('A'))
+  await report.getByText('Save B', { exact: true }).click()
+  await assertVisible(report.getByText(/name is in use/), 'reserved split label')
+  page.once('dialog', d => d.accept('Last saved'))
+  await report.getByText('Save B', { exact: true }).click()
   await report.getByText('Clear saved runs').click()
+  // A single failed write puts this dialog in memory-only mode. A later
+  // successful write must not resurrect stale history over another tab.
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key !== 'hardware-explorer-summaries-v1') return original.call(this, key, value)
+      Storage.prototype.setItem = original
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    }
+  })
+  for (const name of ['Unsaved', 'Still unsaved']) {
+    page.once('dialog', d => d.accept(name))
+    await report.getByText('Save B', { exact: true }).click()
+    await assertVisible(report.getByRole('checkbox', { name, exact: true }), 'temporary selection')
+  }
+  assert(await page.evaluate(() => localStorage.getItem('hardware-explorer-summaries-v1')) === '[]', 'temporary changes stay private')
   await report.getByText('Done').click()
   await pair.getByLabel('CPU B').selectOption('amd')
   assert(!await rows.isVisible(), 'changing a CPU must invalidate results')
