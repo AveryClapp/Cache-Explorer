@@ -1,5 +1,6 @@
 import { comparisonFidelity, experimentReport } from './comparison.js';
 import { runInSandbox, sandboxImageId } from '../sandbox.js';
+import { getHardwareProfile } from '../hardwareProfiles.js';
 import { CONFIG } from '../config.js';
 import { normalizeEventLimit, sandboxSource, normalizeRequestTimeout, validateWorkPlan } from './requestValidation.js';
 
@@ -31,6 +32,17 @@ function prepare(body, variant) {
   if (defines.length > 64 || defines.some(d => typeof d !== 'string' || d.length > 256 || !/^[A-Za-z_]\w*(?:=[\w.,+-]+)?$/.test(d))) invalid('Invalid sandbox define');
   return { code, language, optLevel, defines, prefetch, sampleRate, eventLimit,
     fastMode: body.fast === true, segmentCaching: body.cacheSegments === true };
+}
+
+// An intentionally capped run is useful as a partial result. A mismatched
+// trailer cannot establish even which part of the trace was simulated.
+function consistentTrace(data, { eventLimit: limit }) {
+  const end = data?.traceCompleteness;
+  return end?.endMarker === true && !end.countMismatch &&
+    Number.isSafeInteger(data.events) && data.events >= 0 &&
+    Number.isSafeInteger(end.eventsObserved) && end.eventsObserved >= data.events &&
+    end.eventsEmitted === data.events && data.events === Math.min(limit, end.eventsObserved) &&
+    end.limitReached === (end.eventsObserved > data.events);
 }
 
 // One HTTP execution slot, one container at a time, one shared deadline and output
@@ -68,21 +80,32 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
       let data;
       try {
         const { stdout, stderr } = await execute({ ...input, config, signal, timeout, deadline, maxOutputBytes: remaining });
+        if (signal?.aborted) throw { cancelled: true };
+        if (performance.now() >= deadline) throw { timeout: true };
         remaining -= Buffer.byteLength(stdout) + Buffer.byteLength(stderr);
         if (remaining < 0) throw { resourceLimit: true };
         data = JSON.parse(stdout);
       } catch (err) {
         // Failed processes can consume their entire output allowance. Stop the plan.
         if (err.statusCode === 503) throw err;
-        stopped = err.cancelled ? 'cancelled' : err.timeout ? 'timeout' : err.resourceLimit ? 'resource_limit' : 'sandbox_error';
+        if (signal?.aborted || err.cancelled) throw Object.assign(new Error('Cancelled'), { statusCode: 499 });
+        stopped = err.timeout ? 'timeout' : err.resourceLimit ? 'resource_limit' : 'sandbox_error';
         failures.push({ variant: variant.id, config, type: stopped });
         continue;
       }
-      if (!data?.levels || data.error || data.traceCompleteness?.endMarker !== true || data.traceCompleteness.countMismatch) {
+      if (!data?.levels || data.error || !consistentTrace(data, input)) {
         failures.push({ variant: variant.id, config, type: data?.error ? 'compile_error' : 'incomplete_trace' });
         continue;
       }
+      const expectedProfile = getHardwareProfile(config);
+      if (!expectedProfile || data.profile?.id !== expectedProfile.id) {
+        failures.push({ variant: variant.id, config, type: 'profile_mismatch' });
+        continue;
+      }
       decorate(data, { ...input, config, sandbox: true });
+      if (data.traceCompleteness.limitReached && data.provenance?.fidelity) {
+        data.provenance.fidelity.trace = 'limited';
+      }
       group.configs[config] = data;
       const { levels, profile, events } = data;
       const estimate = data.summary ?? {};

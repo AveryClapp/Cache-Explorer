@@ -128,7 +128,7 @@ async function inspectImage(run) {
  * @param {Function} options.onProgress - Progress callback
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-export async function runInSandbox(options, run = docker) {
+export async function runInSandbox(options, run = docker, start = spawn) {
   const {
     code,
     language = 'c',
@@ -248,7 +248,7 @@ export async function runInSandbox(options, run = docker) {
 
     const result = await new Promise((resolve, reject) => {
       const remaining = budget();
-      const proc = spawn('docker', ['start', '--attach', containerId]);
+      const proc = start('docker', ['start', '--attach', containerId]);
 
       const stdoutChunks = [];
       const stderrChunks = [];
@@ -296,16 +296,24 @@ export async function runInSandbox(options, run = docker) {
         appendOutput(stdoutChunks, data);
       });
 
+      // Only forward stage names from the entrypoint. Diagnostics can contain
+      // source text, and one progress record can span multiple stream chunks.
+      let pendingStage = '';
+      let nextStage = 'running';
       proc.stderr.on('data', (data) => {
         appendOutput(stderrChunks, data);
-        // Parse progress from stderr
-        const chunk = data.toString();
-        if (chunk.includes('Compiling') && onProgress) {
-          onProgress({ stage: 'compiling', message: chunk.trim() });
-        } else if (chunk.includes('Running') && onProgress) {
-          onProgress({ stage: 'running' });
-        } else if (chunk.includes('Processing') && onProgress) {
-          onProgress({ stage: 'processing' });
+        if (!onProgress || outputExceeded) return;
+        const lines = (pendingStage + data.toString()).split('\n');
+        pendingStage = lines.pop();
+        if (pendingStage.length > 256) pendingStage = 'ignored';
+        for (const line of lines) {
+          if (line.length > 256 || !line.startsWith('{')) continue;
+          let record;
+          try { record = JSON.parse(line); } catch { continue; }
+          if (nextStage && record.type === 'progress' && record.stage === nextStage) {
+            nextStage = nextStage === 'running' ? 'processing' : null;
+            onProgress({ stage: record.stage });
+          }
         }
       });
 
