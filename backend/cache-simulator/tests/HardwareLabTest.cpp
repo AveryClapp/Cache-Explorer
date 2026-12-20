@@ -90,6 +90,11 @@ static void translation_and_memory() {
     JsonOutput::write_memory_observations(json, baseline);
     assert(json.str().find("\"pressureAvailable\":false") != std::string::npos);
     assert(json.str().find("\"bandwidthPressure\":null") != std::string::npos);
+    TraceEvent isolated;
+    isolated.file = "main.c"; isolated.line = 7; isolated.address = 0x200040; isolated.size = 4;
+    baseline.process(isolated);
+    const auto fresh = baseline.get_memory_evidence().hottest().front().sample;
+    assert(!fresh.competing_address && fresh.competing_file.empty() && !fresh.competing_line);
     baseline.reset();
     assert(baseline.get_memory_evidence().hottest().empty());
     assert(baseline.get_memory_evidence().accesses == 0);

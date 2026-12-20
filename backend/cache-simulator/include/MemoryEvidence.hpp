@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <array>
 #include "SourceRows.hpp"
-#include <tuple>
+#include "Ranking.hpp"
 #include <unordered_map>
 #include <optional>
 
@@ -115,13 +115,19 @@ public:
         ++accesses;
         if (result.memory_access) { ++dram_fills; store_fills += is_write; }
         const auto set = config_.l1_data.get_index(address);
+        // Reuse the same lookup for the competing line and its replacement.
+        auto competitor = sets_.find(set);
         // Only the first observation or latest miss is shown. Hits still
         // advance the global reuse and competition history for future misses.
         if (auto *row = lines_.get(event, 512)) {
             auto& line = *row;
             if (!result.l1_hit || !line.accesses) {
                 auto& sample = line.sample;
-                sample = {};
+                sample.reuse_gap.reset();
+                sample.stride_bytes.reset();
+                sample.competing_address.reset();
+                sample.competing_file.clear();
+                sample.competing_line = 0;
                 sample.address = address;
                 sample.set = set;
                 sample.tag = config_.l1_data.get_tag(address);
@@ -142,23 +148,19 @@ public:
                     sample.miss_class = "unclassified";
                 }
                 if (seen.last) sample.reuse_gap = accesses - seen.last - 1;
-                if (auto it = sets_.find(set); it != sets_.end() && it->second.address != address) {
-                    sample.competing_address = it->second.address;
-                    sample.competing_file = it->second.file;
-                    sample.competing_line = it->second.line;
-                }
-                if (line.accesses) {
-                    const auto prev = line.previous_address;
-                    const auto distance = address > prev ? address - prev : prev - address;
-                    if (distance <= INT64_MAX) sample.stride_bytes = address >= prev ? int64_t(distance) : -int64_t(distance);
+                if (competitor != sets_.end() && competitor->second.address != address) {
+                    const auto &prev = competitor->second;
+                    sample.competing_address = prev.address;
+                    sample.competing_file = prev.file;
+                    sample.competing_line = prev.line;
                 }
             }
             if (line.accesses) {
-                // Normalized line bases lie within the supported trace address range.
                 const auto previous = line.previous_address;
                 const auto distance = address > previous ? address - previous : previous - address;
                 const int64_t stride = distance > INT64_MAX ? 0 :
                     (address >= previous ? int64_t(distance) : -int64_t(distance));
+                if (!result.l1_hit && distance <= INT64_MAX) line.sample.stride_bytes = stride;
                 const int64_t size = config_.l1_data.line_size;
                 const auto kind = distance > INT64_MAX ? 4 : stride == 0 ? 0 :
                     stride == size ? 1 : stride == -size ? 2 : stride == line.last_stride ? 3 : 4;
@@ -181,21 +183,16 @@ public:
             seen_.clear();
             seen_.emplace(address, current);
         }
-        if (sets_.size() < 65536 || sets_.count(set)) {
-            auto& previous = sets_[set];
-            previous.address = address;
-            previous.file = event.file;
-            previous.line = event.line;
+        if (competitor == sets_.end()) {
+            if (sets_.size() >= 65536) return;
+            competitor = sets_.try_emplace(set).first;
         }
+        auto &last = competitor->second;
+        last.address = address;
+        if (last.file != event.file) last.file = event.file;
+        last.line = event.line;
     }
     std::vector<LineEvidence> hottest(size_t limit = 24) const {
-        std::vector<LineEvidence> rows;
-        for (const auto& [_, row] : lines_) rows.push_back(row);
-        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-            if (a.misses != b.misses) return a.misses > b.misses;
-            return std::tie(a.file, a.line) < std::tie(b.file, b.line);
-        });
-        if (rows.size() > limit) rows.resize(limit);
-        return rows;
+        return ranking::copy(ranking::top(lines_, limit, ranking::by_misses));
     }
 };

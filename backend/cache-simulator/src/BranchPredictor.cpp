@@ -1,4 +1,5 @@
 #include "include/BranchPredictor.hpp"
+#include "include/Ranking.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -63,19 +64,8 @@ bool BranchPredictor::process(uint64_t branch_id, bool taken,
 
 std::vector<BranchSiteStats>
 BranchPredictor::hot_mispredicts(size_t limit) const {
-  std::vector<BranchSiteStats> sites;
-  sites.reserve(site_stats_.size());
-  for (const auto &[id, s] : site_stats_)
-    sites.push_back(s);
-
-  std::sort(sites.begin(), sites.end(),
-            [](const BranchSiteStats &a, const BranchSiteStats &b) {
-              return a.mispredictions > b.mispredictions;
-            });
-
-  if (sites.size() > limit)
-    sites.resize(limit);
-  return sites;
+  return ranking::copy(ranking::top(site_stats_, limit,
+      ranking::by_source([](const auto &row) { return std::tie(row.mispredictions, row.total); })));
 }
 
 void BranchPredictor::reset() {

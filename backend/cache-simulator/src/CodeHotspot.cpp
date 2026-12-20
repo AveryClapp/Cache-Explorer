@@ -1,4 +1,5 @@
 #include "include/CodeHotspot.hpp"
+#include "include/Ranking.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -46,10 +47,7 @@ void CodeHotspotTracker::record(const TraceEvent &event, bool is_write,
 }
 
 std::vector<CodeHotspot> CodeHotspotTracker::hottest(size_t limit) const {
-  std::vector<CodeHotspot> sorted;
-  sorted.reserve(hotspots_.size());
-  for (const auto &[_, hotspot] : hotspots_) sorted.push_back(hotspot);
-  std::sort(sorted.begin(), sorted.end(), [](const auto &left, const auto &right) {
+  return ranking::copy(ranking::top(hotspots_, limit, [](const auto &left, const auto &right) {
     if (left.l1d_misses != right.l1d_misses)
       return left.l1d_misses > right.l1d_misses;
     if (left.accesses != right.accesses)
@@ -57,9 +55,7 @@ std::vector<CodeHotspot> CodeHotspotTracker::hottest(size_t limit) const {
     if (left.location.image_table_id != right.location.image_table_id)
       return left.location.image_table_id < right.location.image_table_id;
     return left.location.rva < right.location.rva;
-  });
-  if (sorted.size() > limit) sorted.resize(limit);
-  return sorted;
+  }));
 }
 
 void CodeHotspotTracker::reset() { hotspots_.clear(); }

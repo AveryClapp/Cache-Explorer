@@ -125,6 +125,9 @@ void test_reported_lines_carry_memory_misses() {
   // Line 30: re-reads a resident line, so it never misses.
   access(0x10000, 30);
 
+  assert(processor.get_reported_lines(0).empty());
+  assert(processor.get_hot_lines(0).empty());
+  assert(processor.get_source_annotations(0).empty());
   const auto top = processor.get_reported_lines(1);
   assert(!top.empty());
   assert(top.front().line == 10);
@@ -143,6 +146,15 @@ void test_reported_lines_carry_memory_misses() {
     }
   }
   assert(saw_line_20);
+  assert(std::count_if(all.begin(), all.end(), [](const auto &row) { return row.line == 10; }) == 1);
+  processor.reset();
+  for (int i = 800; i > 0; --i) access(0x100000 + i * 64, i);
+  const auto tied = processor.get_hot_lines(5);
+  assert(tied.size() == 5);
+  for (size_t i = 0; i < tied.size(); ++i) assert(tied[i].line == i + 1);
+  assert(processor.get_source_annotations(3).size() == 3);
+  processor.reset();
+  assert(tied.front().file == "metric.c");
   // Ordered by L1 misses.
   for (size_t i = 1; i < all.size(); i++) assert(all[i - 1].misses >= all[i].misses);
   std::cout << "[PASS] test_reported_lines_carry_memory_misses\n";

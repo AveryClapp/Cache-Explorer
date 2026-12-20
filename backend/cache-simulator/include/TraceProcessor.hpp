@@ -17,8 +17,7 @@
 #include "SourceRows.hpp"
 #include "TraceEvent.hpp"
 
-struct SourceStats {
-  std::string file;
+struct SourceCounters {
   uint32_t line;
   uint64_t hits = 0;
   uint64_t misses = 0;
@@ -34,6 +33,10 @@ struct SourceStats {
   [[nodiscard]] uint64_t total_stall_cycles() const {
     return memory_stall_cycles + frontend_stall_cycles + branch_stall_cycles;
   }
+};
+
+struct SourceStats : SourceCounters {
+  std::string file;
 };
 
 struct SourceAnnotation {
@@ -67,7 +70,11 @@ private:
   PipelineModel pipeline;
   CodeHotspotTracker code_hotspots;
   MemoryEvidence memory_evidence;
-  SourceRows<SourceStats> source_stats;
+  struct SourceRow : SourceCounters {
+    std::string_view file;
+  };
+  SourceRows<SourceRow> source_stats;
+  static std::vector<SourceStats> materialize(const std::vector<const SourceRow *> &rows);
   std::function<void(const EventResult &)> event_callback;
 
   AccessTracker accesses;

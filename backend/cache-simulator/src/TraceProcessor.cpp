@@ -1,7 +1,7 @@
 #include "include/TraceProcessor.hpp"
+#include "include/Ranking.hpp"
 #include <algorithm>
 #include <sstream>
-#include <unordered_set>
 
 namespace {
 
@@ -40,7 +40,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
   if (!is_icache) memory_evidence.record(event, line_addr, result, before,
       cache.get_l1d().get_stats(), cache.get_prefetch_stats().prefetches_useful > useful_before, is_write);
 
-  SourceStats *source = event.file.empty() ? nullptr : source_stats.get(event);
+  SourceRow *source = event.file.empty() ? nullptr : source_stats.get(event);
   if (source != nullptr) {
     if (result.l1_hit)
       source->hits++;
@@ -120,7 +120,7 @@ void TraceProcessor::process(const TraceEvent &event) {
                                                  event.branch_taken,
                                                  event.file, event.line, event.branch_backward);
     uint64_t stall = pipeline.on_branch(mispredicted);
-    if (SourceStats *source =
+    if (SourceRow *source =
             event.file.empty() ? nullptr : source_stats.get(event)) {
       source->branches++;
       if (mispredicted) {
@@ -149,51 +149,31 @@ void TraceProcessor::process(const TraceEvent &event) {
 
 HierarchyStats TraceProcessor::get_stats() const { return cache.get_stats(); }
 
+std::vector<SourceStats> TraceProcessor::materialize(const std::vector<const SourceRow *> &rows) {
+  std::vector<SourceStats> result;
+  result.reserve(rows.size());
+  for (auto *row : rows) result.push_back({*row, std::string(row->file)});
+  return result;
+}
+
 std::vector<SourceStats> TraceProcessor::get_hot_lines(size_t limit) const {
-  // Sort references in the same order used for ties in legacy reports.
-  std::vector<const SourceStats *> ranked;
-  ranked.reserve(source_stats.size());
-  for (const auto &[key, stats] : source_stats) ranked.push_back(&stats);
-  std::sort(ranked.begin(), ranked.end(),
-            [](auto a, auto b) { return a->misses > b->misses; });
-  std::vector<SourceStats> hot;
-  hot.reserve(std::min(limit, ranked.size()));
-  for (size_t i = 0; i < limit && i < ranked.size(); ++i) hot.push_back(*ranked[i]);
-  return hot;
+  return materialize(ranking::top(source_stats, limit, ranking::by_misses));
 }
 
 std::vector<SourceStats>
 TraceProcessor::get_reported_lines(size_t per_metric) const {
-  std::vector<const SourceStats *> all;
-  all.reserve(source_stats.size());
-  for (const auto &[key, stats] : source_stats) all.push_back(&stats);
-
-  std::unordered_set<const SourceStats *> picked;
-  auto take_top = [&](auto metric) {
-    std::vector<const SourceStats *> ranked;
-    for (const auto *stats : all)
-      if (metric(*stats) > 0) ranked.push_back(stats);
-    const size_t n = std::min(per_metric, ranked.size());
-    std::partial_sort(ranked.begin(), ranked.begin() + n, ranked.end(),
-                      [&](const auto *a, const auto *b) {
-                        return metric(*a) > metric(*b);
-                      });
-    for (size_t i = 0; i < n; i++) picked.insert(ranked[i]);
+  std::vector<const SourceRow *> picked;
+  auto collect = [&](auto metric) {
+    const auto rows = ranking::positive(source_stats, per_metric, metric);
+    picked.insert(picked.end(), rows.begin(), rows.end());
   };
-  take_top([](const SourceStats &s) { return s.misses; });
-  take_top([](const SourceStats &s) { return s.memory_misses; });
-  take_top([](const SourceStats &s) { return s.total_stall_cycles(); });
-  take_top([](const SourceStats &s) { return s.branch_mispredictions; });
-
-  std::vector<SourceStats> lines;
-  lines.reserve(picked.size());
-  for (const auto *stats : picked) lines.push_back(*stats);
-  std::sort(lines.begin(), lines.end(), [](const auto &a, const auto &b) {
-    if (a.misses != b.misses) return a.misses > b.misses;
-    if (a.file != b.file) return a.file < b.file;
-    return a.line < b.line;
-  });
-  return lines;
+  collect([](const auto &s) { return s.misses; });
+  collect([](const auto &s) { return s.memory_misses; });
+  collect([](const auto &s) { return s.total_stall_cycles(); });
+  collect([](const auto &s) { return s.branch_mispredictions; });
+  std::sort(picked.begin(), picked.end(), [](auto a, auto b) { return ranking::by_misses(*a, *b); });
+  picked.erase(std::unique(picked.begin(), picked.end()), picked.end());
+  return materialize(picked);
 }
 
 std::vector<CodeHotspot>
@@ -228,79 +208,33 @@ PipelineStats TraceProcessor::get_pipeline_stats() const {
 
 std::vector<SourceAnnotation>
 TraceProcessor::get_source_annotations(size_t limit) const {
-  PipelineStats pipe = pipeline.finish();
-  uint64_t total_cycles = pipe.total_cycles();
+  const auto total = pipeline.finish().total_cycles();
   std::vector<SourceAnnotation> annotations;
-  annotations.reserve(source_stats.size());
-
-  auto share = [total_cycles](uint64_t cycles) {
-    return total_cycles ? static_cast<double>(cycles) / total_cycles : 0.0;
+  // The overall winners must also rank within the limit for their own
+  // subsystem. Format only those candidates instead of every source row.
+  auto collect = [&](auto field, const char *subsystem, const char *label, const char *reason) {
+    const auto metric = [field](const SourceRow &s) { return s.*field; };
+    const bool branch = field == &SourceCounters::branch_stall_cycles;
+    for (const auto *row : ranking::positive(source_stats, limit, metric)) {
+      const auto cycles = row->*field;
+      const double share = total ? static_cast<double>(cycles) / total : 0;
+      annotations.push_back({
+          subsystem, severity_for_share(share), std::string(row->file), row->line, label,
+          reason + format_percent(share) + " of estimated cycles at this line.",
+          cycles, branch ? 0 : row->misses, branch ? row->branch_mispredictions : 0,
+          share, row->total_stall_cycles(),
+      });
+    }
   };
-
-  for (const auto &[key, stats] : source_stats) {
-    (void)key;
-    if (stats.memory_stall_cycles > 0) {
-      double s = share(stats.memory_stall_cycles);
-      annotations.push_back({
-          .subsystem = "memory",
-          .severity = severity_for_share(s),
-          .file = stats.file,
-          .line = stats.line,
-          .label = "Memory stall source",
-          .detail = "Memory stalls account for " + format_percent(s) +
-                    " of estimated cycles at this line.",
-          .cycles = stats.memory_stall_cycles,
-          .misses = stats.misses,
-          .branch_mispredictions = 0,
-          .share = s,
-          .total_source_stall_cycles = stats.total_stall_cycles(),
-      });
-    }
-    if (stats.frontend_stall_cycles > 0) {
-      double s = share(stats.frontend_stall_cycles);
-      annotations.push_back({
-          .subsystem = "frontend",
-          .severity = severity_for_share(s),
-          .file = stats.file,
-          .line = stats.line,
-          .label = "Frontend stall source",
-          .detail = "Instruction-cache/front-end stalls account for " +
-                    format_percent(s) + " of estimated cycles at this line.",
-          .cycles = stats.frontend_stall_cycles,
-          .misses = stats.misses,
-          .branch_mispredictions = 0,
-          .share = s,
-          .total_source_stall_cycles = stats.total_stall_cycles(),
-      });
-    }
-    if (stats.branch_stall_cycles > 0) {
-      double s = share(stats.branch_stall_cycles);
-      annotations.push_back({
-          .subsystem = "branch",
-          .severity = severity_for_share(s),
-          .file = stats.file,
-          .line = stats.line,
-          .label = "Branch misprediction source",
-          .detail = "Branch mispredictions account for " + format_percent(s) +
-                    " of estimated cycles at this line.",
-          .cycles = stats.branch_stall_cycles,
-          .misses = 0,
-          .branch_mispredictions = stats.branch_mispredictions,
-          .share = s,
-          .total_source_stall_cycles = stats.total_stall_cycles(),
-      });
-    }
-  }
-
-  std::sort(annotations.begin(), annotations.end(),
-            [](const auto &a, const auto &b) {
-              if (a.cycles != b.cycles)
-                return a.cycles > b.cycles;
-              return a.share > b.share;
-            });
-
-  if (annotations.size() > limit)
-    annotations.resize(limit);
+  collect(&SourceCounters::memory_stall_cycles, "memory", "Memory stall source",
+          "Memory stalls account for ");
+  collect(&SourceCounters::frontend_stall_cycles, "frontend", "Frontend stall source",
+          "Instruction-cache/front-end stalls account for ");
+  collect(&SourceCounters::branch_stall_cycles, "branch", "Branch misprediction source",
+          "Branch mispredictions account for ");
+  std::stable_sort(annotations.begin(), annotations.end(),
+                   ranking::by_source([](const auto &a) { return a.cycles; }));
+  if (annotations.size() > limit) annotations.resize(limit);
   return annotations;
 }
 
@@ -347,7 +281,7 @@ BottleneckSummary TraceProcessor::get_bottleneck_summary() const {
   summary.confidence = tied || !pipe.instructions ? "low" :
                        summary.bottleneck_share >= 0.40 ? "high" : "medium";
 
-  const SourceStats *top = nullptr;
+  const SourceRow *top = nullptr;
   uint64_t top_cycles = 0;
   for (const auto &[key, stats] : source_stats) {
     (void)key;
@@ -361,7 +295,8 @@ BottleneckSummary TraceProcessor::get_bottleneck_summary() const {
     } else {
       cycles = stats.total_stall_cycles();
     }
-    if (cycles > top_cycles) {
+    if (cycles > top_cycles || (cycles == top_cycles && top &&
+        std::tie(stats.file, stats.line) < std::tie(top->file, top->line))) {
       top = &stats;
       top_cycles = cycles;
     }
