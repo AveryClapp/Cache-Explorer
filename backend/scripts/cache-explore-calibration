@@ -176,7 +176,7 @@ function matchesCommand(command, manifest, variants, ids, lookup) {
     else {
       const key = configs.includes(arg) ? 'config' : arg
       if (flags.has(key)) return false
-      if (configs.includes(arg) || arg === '--limit' || arg === '--sample') flags.set(key, args[++i])
+      if (configs.includes(arg) || ['--limit', '--sample', '--prefetch'].includes(arg)) flags.set(key, args[++i])
       else if (arg === manifest.example || arg === manifest.optLevel) flags.set(key, true)
       else return false
     }
@@ -184,12 +184,16 @@ function matchesCommand(command, manifest, variants, ids, lookup) {
   if (!flags.has(manifest.example) || !flags.has(manifest.optLevel) ||
       flags.get('--limit') !== String(manifest.limit) || (flags.has('--sample') && flags.get('--sample') !== '1') ||
       !flags.get('config') || lookup(flags.get('config'))?.id !== lookup(manifest.config)?.id) return false
-  const specs = [...ids].map(id => {
-    const defs = variants.get(id)?.defines ?? []
+  // An experiment applies one policy to every variant. Different policies
+  // require separate commands even when the variant names look correct.
+  const selected = [...ids].map(id => variants.get(id))
+  if (selected.some(v => !v || (v.prefetch || manifest.prefetch) !== flags.get('--prefetch')) ||
+      (flags.has('--prefetch') && !flags.get('--prefetch'))) return false
+  if (!experiment) return selected.length === 1 && JSON.stringify(defines) === JSON.stringify(selected[0].defines ?? [])
+  const specs = selected.map(({ id, defines: defs = [] }) => {
     return id + (defs.length ? ':' + defs.join(',') : '')
   })
-  if (experiment) return declared.length === specs.length && specs.every(spec => declared.includes(spec))
-  return ids.size === 1 && JSON.stringify(defines) === JSON.stringify(variants.get([...ids][0])?.defines ?? [])
+  return declared.length === specs.length && specs.every(spec => declared.includes(spec))
 }
 
 // Schema examples exercise parsing only. A measured claim must also identify

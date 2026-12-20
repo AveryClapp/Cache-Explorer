@@ -60,6 +60,30 @@ class CalibrationGates(unittest.TestCase):
                 self.assertIn("A local CacheProfiler build", proc.stderr)
                 self.assertFalse((folder / "cache-explore-download-pass.attempted").exists())
 
+    def test_matching_pass_precedes_newer_incompatible_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "backend/scripts"
+            scripts.mkdir(parents=True)
+            for script in ("cache-explore", "llvm-toolchain.sh", "trace-runtime.sh"):
+                shutil.copy(CHECK.parent / script, scripts)
+            compiler = root / "clang"
+            compiler.write_text("#!/bin/sh\necho 'clang version 21.0.0'\n")
+            compare = scripts / "cache-explore-compare"
+            compare.write_text('#!/bin/sh\necho "$CACHE_EXPLORER_PASS"\n')
+            for path in (compiler, compare):
+                path.chmod(0o700)
+            for version, layout in ((21, "build/backend/llvm-pass"), (20, "backend/llvm-pass/build")):
+                path = root / layout / "CacheProfiler.so"
+                path.parent.mkdir(parents=True)
+                path.touch()
+                os.utime(path, (100-version, 100-version))
+                Path(str(path) + ".llvm-major").write_text(str(version))
+            env = dict(os.environ, HARDWARE_EXPLORER_PASS="", HARDWARE_EXPLORER_LOCAL_PASS_ONLY="1")
+            result = subprocess.check_output([scripts / "cache-explore", "compare", "--compiler", root],
+                                             text=True, env=env)
+            self.assertEqual(Path(result.strip()).resolve(), (root / "build/backend/llvm-pass/CacheProfiler.so").resolve())
+
     def test_examples_are_not_measurements(self):
         fixtures = sorted((ROOT / "benchmarks/calibration/evidence").glob("*.example.json"))
         self.assertTrue(fixtures)
@@ -86,6 +110,33 @@ class CalibrationGates(unittest.TestCase):
                 bad = {**packet, "measurements": [{**packet["measurements"][0], **update}, packet["measurements"][1]]}
                 path.write_text(json.dumps(bad))
                 self.assertNotEqual(subprocess.run([CHECK, path], stdout=subprocess.PIPE).returncode, 0)
+
+    def verify_prefetch_commands(self, template, directory):
+        packet = json.loads(json.dumps(template))
+        raw = (ROOT / "benchmarks/workloads/prefetch-stream-intel.json").read_bytes()
+        spec = json.loads(raw)
+        source = spec["example"]
+        args = f"{source} -O2 --limit {spec['limit']}"
+        workload = packet["workload"]
+        workload.update(id=spec["id"], eventLimit=spec["limit"], manifestSha256=sha256(raw).hexdigest(),
+                        sourceSha256=sha256((ROOT / source).read_bytes()).hexdigest(),
+                        command=f"cache-explore experiment {args} --configs intel --variant none --variant stream")
+        metric = "levels.l2.misses"
+        packet["counterSource"].update(counters=["l2-misses"], metricCounters={metric: ["l2-misses"]})
+        for i, row in enumerate(packet["measurements"]):
+            row.update(variant=("none", "stream")[i], simulator={metric: 2-i}, hardwareCounters={metric: 2-i})
+            row["relationship"].update(metric=metric, expected="stream < none", observed="stream < none")
+        path = directory / "prefetch.json"
+        path.write_text(json.dumps(packet))
+        rejected = subprocess.run([CHECK, "--json", path], capture_output=True)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertEqual(json.loads(rejected.stdout)["coverage"], [])
+        for row in packet["measurements"]:
+            row["command"] = f"cache-explore {args} --config intel --prefetch {row['variant']}"
+        workload["command"] = packet["measurements"][0]["command"]
+        path.write_text(json.dumps(packet))
+        accepted = subprocess.run([CHECK, "--json", path], capture_output=True)
+        self.assertEqual(accepted.returncode, 0, accepted.stdout)
 
     def verify_synthetic_coverage(self, template, directory):
         # Test data only. Never write these packets into the evidence directory.
@@ -180,6 +231,7 @@ class CalibrationGates(unittest.TestCase):
 
             self.assertEqual(check(), 0)
             self.verify_synthetic_coverage(packet, Path(directory))
+            self.verify_prefetch_commands(packet, Path(directory))
             alias = Path(directory) / "alias.json"
             alias.write_text(json.dumps({**packet, "profileId": "intel12",
                                          "packetId": "synthetic-alias"}).replace("levels.l1d.", "l1d."))
