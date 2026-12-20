@@ -288,19 +288,35 @@ same-workload directional comparisons. See [VALIDATION.md](VALIDATION.md) and
 
 Under **Memory behavior → Access timeline**, each column covers a consecutive
 range of demand data accesses. Windows merge in pairs up to 32 columns.
-The upper bars count L1 misses as a fraction of all demand accesses in each
+Select L1 misses or DRAM fills for the upper bars, shown as a fraction of all demand accesses in each
 interval. The heatmap tracks the first 16 distinct cache lines, including
 stack traffic. Brightness uses the square root of the touch count relative
-to the hottest cell. Select a column to read the counts. The axis represents
-trace order, not wall time. SVG exports contain line addresses.
+to the hottest cell. Select a column to read the counts. Choose a cache level from **Map** to
+see which sampled lines were resident at interval boundaries. The axis represents
+trace order. Select one of the three leading retained source lines to go
+to its code. Each count covers just the selected interval. The addresses
+table shows residency in L1D, L2 and L3 after the last demand of each full
+interval, or at the end of replay for a partial interval. Victim buffers
+are excluded. Unknown means the line had not been sampled yet. A prefetch
+can install a line before its first demand. Cycles are cumulative model estimates when the trace includes
+instructions. Zoom follows the selected interval without changing the sample.
+The table also shows the corresponding set and **final** L1 residency when a
+single-core snapshot is available. A line may have been evicted since the
+selected interval. SVG, PNG and CSV exports include addresses. The CSV records
+inclusive access ranges, misses, fills and per-address touch counts.
 
 Per-source transitions compare successive cache-line bases for that source.
 Forward and reverse move exactly one line. Repeated stride requires two
 matching non-unit strides. Other changes do not establish random access.
+Advice requires a full, unsampled trace without cached segments and at
+least 16 accesses at the location. A pattern must account for more than
+half the successive transitions. Load and store fill counts identify what
+triggered a fill. A store that allocates a line can require a memory read.
+These counts exclude writebacks and cannot measure bus direction.
 
-**Topology & coherence** ranks retained lines by stores that invalidated at
-least one other core. Dividing that count by accesses gives the displayed
-share. The per-core counts describe the retained tracking window. Inspect
+**Topology & coherence** ranks lines by copies invalidated per access.
+The matrix attributes each copy to the writing core. One store can invalidate
+multiple peer copies. The percentage counts that store only once. The per-core counts describe the retained tracking window. Inspect
 offsets before inferring false sharing. Small local runs can also inspect the
 final L1 grid by core under **Cache and timing**. Grids larger than 4,096
 entries, bulk comparisons and sandbox responses omit that snapshot.

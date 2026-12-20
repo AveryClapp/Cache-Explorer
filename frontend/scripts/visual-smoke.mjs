@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import net from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -231,10 +231,18 @@ function mockResult() {
       l2: mockCacheLevel(5200, 800),
       l3: mockCacheLevel(700, 100),
     },
-    subsystems: { cacheEvidence: {
-      available: true, addresses: ['0x1000'], lineSize: 64, windows: [
-        { accesses: 32, misses: 2, fills: 1, touches: [2] },
-        { accesses: 19, misses: 3, fills: 2, touches: [7] },
+    subsystems: { topology: { available: true, activeCores: 4, contention: [
+      { address: '0x2000', accesses: 4, invalidatingWrites: 1, invalidatedCopies: 3, byCore: [1,1,1,1], invalidatedCopiesByWriter: [0,0,0,3] },
+      { address: '0x1000', accesses: 3, invalidatingWrites: 2, invalidatedCopies: 2, byCore: [1,1,1,0], invalidatedCopiesByWriter: [0,1,1,0] },
+    ] }, cacheEvidence: {
+      available: true, addresses: ['0x1000'], lineSize: 64,
+      lines: [{ file: 'unknown', line: 0, accesses: 4, misses: 4, intervalMisses: [0, 4],
+        sample: { address: '0x1000', set: 0, tag: '0x1', hitLevel: 4, strideBytes: null, reuseGapAccesses: null } },
+        { file: 'main.c', line: 6, accesses: 45, misses: 5, intervalMisses: [2, 3],
+        sample: { address: '0x1000', set: 0, tag: '0x1', hitLevel: 4, strideBytes: null, reuseGapAccesses: null } }],
+      windows: [
+        { accesses: 32, misses: 2, fills: 1, touches: [2], endCycles: 160 },
+        { accesses: 19, misses: 9, fills: 2, touches: [7], resident: [6], endCycles: 440 },
       ],
     } },
     cacheState: { l1d: [{ core: 0, sets: 64, ways: 12, lines: [{ s: 17, w: 1, v: 1, t: '0xcafe', st: 'M' }] }] },
@@ -588,9 +596,38 @@ async function runVisualFlow(url, outputDir) {
   await toggle('Memory behavior')
   await toggle('Access timeline')
   await page.getByLabel('Access interval').press('ArrowRight')
+  await page.getByText(/Interval cost 280 estimated cycles · 440 cumulative/).waitFor({ timeout: 5000 })
+  await page.getByText('No source location for 4 misses.').waitFor({ timeout: 5000 })
+  await page.getByText(/source summary omits 2 misses/).waitFor({ timeout: 5000 })
+  if (await page.locator('.interval-sources button').count() !== 1) throw new Error('Expected one actionable line')
+  const jump = page.getByRole('button', { name: /main.c:6\s*3 misses/ })
+  await jump.click({ timeout: 5000 })
+  const csv = page.waitForEvent('download', { timeout: 5000 })
+  await page.getByRole('button', { name: 'Interval CSV' }).click()
+  const rows = readFileSync(await (await csv).path(), 'utf8').split('\n')
+  assert(rows[1].startsWith('1,32,2,1,2,') && rows[2].startsWith('33,51,9,2,7,') && rows[2].includes('Segments'), 'wrong interval data')
+  await page.getByLabel('Rate per access').selectOption('fills')
+  const layer = page.getByRole('combobox', { name: 'Map', exact: true })
+  await layer.selectOption({ label: 'L2 residency' })
+  assert(await page.locator('svg line title').filter({ hasText: 'Unknown' }).count() === 1, 'unknown before observation')
+  await page.getByText('Zoom to selection').click()
+  assert((await page.getByLabel('Access interval').getAttribute('aria-valuetext')).includes('Interval 2 of 2, DRAM fills 10.5%'), 'interval feedback')
+  for (const format of ['SVG', 'PNG']) {
+    const download = page.waitForEvent('download', { timeout: 5000 })
+    await page.getByRole('button', { name: 'Download ' + format }).click()
+    const data = readFileSync(await (await download).path())
+    if (format === 'SVG') assert(data.includes('L2 residency') && data.includes('Segments') && data.includes('DRAM fills %') && data.includes('Intervals 2–2'), 'export view')
+    else assert(data.subarray(1, 4).toString() === 'PNG' && data.readUInt32BE(16) === 1080, 'PNG output')
+  }
+  await page.getByText('Show all intervals').click()
   await toggle('Addresses in interval 2')
-  await page.getByRole('row', { name: '0x1000 7' }).waitFor({ state: 'visible', timeout: 5000 })
+  await page.getByRole('row', { name: /0x1000 7 L2 · L3 Set 0 · absent/ }).waitFor({ state: 'visible', timeout: 5000 })
   await toggle('Memory behavior')
+  await toggle('Hardware model')
+  await toggle('Contended lines')
+  const scores = await page.locator('summary').filter({ hasText: 'copies per access' }).allTextContents()
+  assert(scores[0].includes('0.75') && scores[1].includes('0.67'), 'copy ranking')
+  await toggle('Hardware model')
   await toggle('Cache and timing')
   await page.locator('.set-pages').getByText('Next').click()
   await page.getByRole('img', { name: /Set 17, way 1, M, tag 0xcafe, dirty/ }).focus()

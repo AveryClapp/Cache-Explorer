@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { CacheResult } from '../types'
+import type { SourceNavigation } from './AccessTimeline'
 import { MemoryEvidencePanel } from './MemoryEvidencePanel'
 import { TopologyPanel } from './TopologyPanel'
 import { MemoryTiming } from './MemoryTiming'
@@ -22,13 +23,13 @@ function Section({ title, hint, children }: { title: string; hint: string; child
   )
 }
 
-interface Props {
+interface Props extends SourceNavigation {
   result: CacheResult
   baselineResult?: CacheResult | null
   diffMode: boolean
 }
 
-export default function ReportDetails({ result, baselineResult, diffMode }: Props) {
+export default function ReportDetails({ result, baselineResult, diffMode, ...navigation }: Props) {
   const [core, setCore] = useState(0)
   const execution = result.subsystems?.execution ?? result.execution
   const branch = execution?.available && execution.branchPrediction
@@ -49,7 +50,7 @@ export default function ReportDetails({ result, baselineResult, diffMode }: Prop
       )}
       {(result.subsystems?.memorySystem || result.subsystems?.cacheEvidence || result.prefetch) && (
         <Section title="Memory behavior" hint="Demand and miss causes">
-          <MemoryEvidencePanel result={result} />
+          <MemoryEvidencePanel result={result} {...navigation} />
           {result.prefetch && <PrefetchStatsPanel stats={result.prefetch} />}
         </Section>
       )}
