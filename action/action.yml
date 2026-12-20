@@ -22,6 +22,9 @@ inputs:
     description: 'Fail if cache performance regresses from baseline'
     required: false
     default: 'false'
+  artifact-mode:
+    description: 'Upload full JSON (full), aggregate counters only (summary), or skip the artifact (none)'
+    default: 'summary'
   artifact-name:
     description: 'Unique result artifact name for matrix jobs'
     default: 'cache-analysis-results'
@@ -69,8 +72,13 @@ runs:
     - name: Confirm trusted-source execution
       shell: bash
       env:
+        ARTIFACT_MODE: ${{ inputs.artifact-mode }}
         ALLOW_DIRECT_EXECUTION: ${{ inputs.allow-direct-execution }}
       run: |
+        case "$ARTIFACT_MODE" in
+          full|summary|none) ;;
+          *) echo "::error::Invalid artifact-mode"; exit 1 ;;
+        esac
         if [ "$ALLOW_DIRECT_EXECUTION" != "true" ]; then
           echo "::error::Hardware Explorer compiles and executes source directly in this action. Set allow-direct-execution: true only for trusted source on an ephemeral runner."
           exit 1
@@ -120,6 +128,7 @@ runs:
       env:
         INPUT_SOURCE: ${{ inputs.source }}
         INPUT_CONFIG: ${{ inputs.config }}
+        ARTIFACT_MODE: ${{ inputs.artifact-mode }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
         BASE_SHA: ${{ inputs.base-sha }}
@@ -158,9 +167,10 @@ runs:
         # Parse results
         L1_HITS=$(jq -r '.levels.l1d.hits // .levels.l1.hits // 0' "$RESULT_FILE")
         L1_MISSES=$(jq -r '.levels.l1d.misses // .levels.l1.misses // 0' "$RESULT_FILE")
-        L2_HIT_RATE=$(jq -r '.levels.l2.hitRate // 0' "$RESULT_FILE")
-        L3_HIT_RATE=$(jq -r '.levels.l3.hitRate // 0' "$RESULT_FILE")
-        EVENTS=$(jq -r '.events // 0' "$RESULT_FILE")
+        jq -e -f "$GITHUB_ACTION_PATH/summary.jq" "$RESULT_FILE" > "$RUNNER_TEMP/cache-summary.json"
+        read -r L2_HIT_RATE L3_HIT_RATE EVENTS < <(
+          jq -r '[.levels.l2.hitRate // 0, .levels.l3.hitRate // 0, .events // 0] | @tsv' "$RUNNER_TEMP/cache-summary.json"
+        )
 
         # Calculate L1 hit rate
         if [ "$L1_HITS" -gt 0 ] || [ "$L1_MISSES" -gt 0 ]; then
@@ -174,6 +184,13 @@ runs:
         echo "l3_hit_rate=$L3_HIT_RATE" >> $GITHUB_OUTPUT
         echo "total_events=$EVENTS" >> $GITHUB_OUTPUT
         echo "result_json=$RESULT_FILE" >> $GITHUB_OUTPUT
+
+        case "$ARTIFACT_MODE" in
+          full) echo "artifact=$RESULT_FILE" >> "$GITHUB_OUTPUT" ;;
+          summary)
+            echo "artifact=$RUNNER_TEMP/cache-summary.json" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
 
         # Print summary
         echo "## Hardware Explorer CPU Analysis" >> $GITHUB_STEP_SUMMARY
@@ -224,10 +241,11 @@ runs:
         echo "gate=$gate" >> "$GITHUB_OUTPUT"
 
     - name: Upload results artifact
+      if: steps.analyze.outputs.artifact != ''
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       with:
         name: ${{ inputs.artifact-name }}
-        path: ${{ steps.analyze.outputs.result_json }}
+        path: ${{ steps.analyze.outputs.artifact }}
         retention-days: 1
 
     - name: Post PR comment
@@ -238,19 +256,16 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_SOURCE: ${{ inputs.source }}
         INPUT_CONFIG: ${{ inputs.config }}
+        RESULT_FILE: ${{ steps.analyze.outputs.result_json }}
+        L1_HIT_RATE: ${{ steps.analyze.outputs.l1_hit_rate }}
+        L2_HIT_RATE: ${{ steps.analyze.outputs.l2_hit_rate }}
+        L3_HIT_RATE: ${{ steps.analyze.outputs.l3_hit_rate }}
+        EVENTS: ${{ steps.analyze.outputs.total_events }}
       run: |
-        RESULT_FILE="${{ steps.analyze.outputs.result_json }}"
-
-        # Parse results for comment
-        L1_HIT_RATE=$(jq -r '.levels.l1d.hitRate // .levels.l1.hitRate // 0' "$RESULT_FILE")
-        L2_HIT_RATE=$(jq -r '.levels.l2.hitRate // 0' "$RESULT_FILE")
-        L3_HIT_RATE=$(jq -r '.levels.l3.hitRate // 0' "$RESULT_FILE")
-        EVENTS=$(jq -r '.events // 0' "$RESULT_FILE")
-
-        # Format percentages
-        L1_PCT=$(echo "scale=1; $L1_HIT_RATE * 100" | bc)
-        L2_PCT=$(echo "scale=1; $L2_HIT_RATE * 100" | bc)
-        L3_PCT=$(echo "scale=1; $L3_HIT_RATE * 100" | bc)
+        # Use the same count-derived rates as the gate.
+        L1_PCT=$(awk -v r="$L1_HIT_RATE" 'BEGIN {printf "%.2f", r*100}')
+        L2_PCT=$(awk -v r="$L2_HIT_RATE" 'BEGIN {printf "%.2f", r*100}')
+        L3_PCT=$(awk -v r="$L3_HIT_RATE" 'BEGIN {printf "%.2f", r*100}')
 
         # Determine status emoji
         if (( $(echo "$L1_HIT_RATE >= 0.95" | bc -l) )); then

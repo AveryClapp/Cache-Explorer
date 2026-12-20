@@ -4,9 +4,12 @@ The composite action executes the selected program directly. Use only for
 code you trust, on an ephemeral runner without deployment credentials.
 Do not turn on direct execution for unreviewed pull requests.
 
-The action uploads the full JSON report for one day, including runs that
-fail the regression threshold. Reports can contain file paths and memory
-addresses. Use a repository whose artifact readers may access that data.
+The default `artifact-mode: summary` uploads only numeric event counts and
+per-level hits, misses and rates for one day. Set `artifact-mode: none` to
+skip uploading. Use `artifact-mode: full` only when artifact readers may
+access file paths and memory addresses. The full runner-local JSON remains
+available to later steps, including when the threshold check fails. Job logs,
+step summaries and optional PR comments are separate from the artifact.
 
 With full checkout history, run `python3 action/changed-sources.py "$BASE_SHA" 'examples/**/*.c'`
 to get a JSON array for a job matrix. Skip an empty array. Only modified
