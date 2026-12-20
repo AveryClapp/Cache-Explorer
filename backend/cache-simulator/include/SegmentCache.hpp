@@ -31,6 +31,7 @@ struct CachedSegmentResult {
 
     uint64_t coherence_invalidations = 0;
     uint64_t modified_forwards = 0;
+    uint64_t peer_fills = 0;
     uint64_t total_cycles = 0;
 
     size_t segment_length = 0;  // Number of events in segment

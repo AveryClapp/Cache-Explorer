@@ -266,6 +266,7 @@ static cache_explorer::CachedSegmentResult process_batch(
       skipped.l3_misses += cached->l3_misses;
       skipped.coherence_invalidations += cached->coherence_invalidations;
       skipped.modified_forwards += cached->modified_forwards;
+      skipped.peer_fills += cached->peer_fills;
       skipped.dtlb_hits += cached->dtlb_hits;
       skipped.dtlb_misses += cached->dtlb_misses;
       skipped.itlb_hits += cached->itlb_hits;
@@ -292,6 +293,7 @@ static cache_explorer::CachedSegmentResult process_batch(
         }
         result.coherence_invalidations = stats_after.coherence_invalidations - stats_before.coherence_invalidations;
         result.modified_forwards = stats_after.modified_forwards - stats_before.modified_forwards;
+        result.peer_fills = stats_after.peer_fills - stats_before.peer_fills;
       } else {
         result.l1d_hits = stats_after.l1d.hits - stats_before.l1d.hits;
         result.l1d_misses = stats_after.l1d.misses - stats_before.l1d.misses;
@@ -366,12 +368,14 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
 
   const auto tlb = with_skipped_segments(processor.get_cache_system().get_tlb_stats(), skipped);
   JsonOutput::write_tlb_stats(out, tlb);
-  JsonOutput::write_coherence_stats(out, stats.coherence_invalidations, stats.false_sharing_events, stats.false_sharing_limited, stats.modified_forwards);
+  JsonOutput::write_coherence_stats(out, stats);
   JsonOutput::write_hot_lines_multicore(out, hot);
   JsonOutput::write_suggestions(out, OptimizationSuggester::analyze(
       false_sharing, hot, stats, cfg.l1_data.line_size));
   out << ",\n";
-  write_data_timing(out, cfg, l1_total, stats, tlb.dtlb.misses);
+  // The model has no peer-transfer cost. A zero-cycle transfer would bias
+  // both the aggregate and the average, including on split accesses.
+  if (!stats.peer_fills) write_data_timing(out, cfg, l1_total, stats, tlb.dtlb.misses);
   constexpr auto scope =
       "Multi-core results cover data accesses only. Instruction fetches and branches are "
       "excluded from cache and TLB traffic. Execution estimates are unavailable.";
@@ -636,6 +640,7 @@ static int run_simulator(int argc, char *argv[]) {
       stats.l3.misses += seg_cache_accumulated.l3_misses;
       stats.coherence_invalidations += seg_cache_accumulated.coherence_invalidations;
       stats.modified_forwards += seg_cache_accumulated.modified_forwards;
+      stats.peer_fills += seg_cache_accumulated.peer_fills;
     }
 
     auto hot = processor.get_hot_lines(flamegraph_output ? 20 : 10);  // More lines for flamegraph

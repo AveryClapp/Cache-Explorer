@@ -9,8 +9,8 @@ load = "L 0x0 4 a.c:1 T1\n"
 trace = load + "L 0x4000 4 a.c:1 T1\nL 0x8000 4 a.c:1 T1\n" + load
 
 
-def replay(*args, config="custom", text=trace, error=False):
-    proc = subprocess.run([sim, "--json", "--config", config, "--prefetch", "none", *args],
+def replay(*args, config="custom", text=trace, error=False, prefetch="none"):
+    proc = subprocess.run([sim, "--json", "--config", config, "--prefetch", prefetch, *args],
                           input=text, capture_output=True, text=True, timeout=10)
     if error:
         assert proc.returncode and not proc.stdout, proc.stdout[:64]
@@ -39,6 +39,31 @@ for args in (("--l3-size", "1025"), ("--placement", "exclusive", "--victim-lines
     replay(*args, error=True)
 replay("--l3-size", "0")
 replay("--placement", "nine", text=load + load.replace("T1", "T2"), error=True)
+
+# The last full window must include work after the final demand.
+for n in (16, 17, 512, 1024):
+    tail = replay(config="educational", text=load * n + "I 0x1000 4 a.c:2 T1\n" * 64)
+    assert tail["subsystems"]["cacheEvidence"]["windows"][-1]["endCycles"] == tail["summary"]["estimatedCycles"]
+
+# The split load has both an unpriced dirty peer fill and a DRAM fill.
+direct = ("--l2-size", "1024", "--l3-size", "1024", "--l2-assoc", "1", "--l3-assoc", "1")
+peer = replay(*direct,
+              text="S 0x1000 4 a.c:1 T1\nL 0x1400 4 a.c:2 T2\nL 0x103c 8 a.c:3 T2\n")
+assert peer["coherence"]["peerFills"] == 1 and "timing" not in peer
+assert peer["levels"]["l3"]["misses"] == 3
+prefetched = replay(*direct, "--prefetch-degree", "1", prefetch="next",
+                    text="S 0x1040 4 a.c:1 T1\nL 0x1440 4 a.c:2 T2\nL 0x1000 4 a.c:3 T2\n")
+assert prefetched["coherence"]["peerFills"] == 1 and "timing" not in prefetched
+assert prefetched["levels"]["l3"]["misses"] == 5
+demand = replay(*direct, "--prefetch-degree", "16", prefetch="next",
+                text="L 0xfc0 4 a.c:1 T1\nS 0x1000 4 a.c:2 T1\nL 0x1000 4 a.c:3 T2\n")
+assert demand["levels"]["l2"]["hits"] == 1 and "timing" in demand
+assert not demand["coherence"].get("peerFills")
+transfers = ("S 0x1000 4 a.c:1 T1\nS 0x1400 4 a.c:2 T2\n"
+             "S 0x1000 4 a.c:1 T2\nS 0x1400 4 a.c:2 T1\n") * 4
+for mode in ((), ("--cache-segments", "--segment-size", "4")):
+    result = replay(*direct, *mode, text=transfers)
+    assert result["coherence"]["peerFills"] == 14 and "timing" not in result
 
 # The first two full windows merge. The first line is resident at the
 # merged boundary, absent after conflicting demands, then reloaded at EOF.

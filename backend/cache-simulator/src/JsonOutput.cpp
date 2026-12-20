@@ -211,36 +211,6 @@ void JsonOutput::write_timing_stats(std::ostream& out, const TimingStats& timing
     out << "  },\n";
 }
 
-void JsonOutput::write_timing_stats_multicore(std::ostream& out,
-                                               const CacheStats& l1_total,
-                                               const CacheStats& l2,
-                                               const CacheStats& l3,
-                                               const LatencyConfig& latency) {
-    uint64_t l1_hit_cycles = l1_total.hits * latency.l1_hit;
-    uint64_t l2_hit_cycles = l2.hits * latency.l2_hit;
-    uint64_t l3_hit_cycles = l3.hits * latency.l3_hit;
-    uint64_t memory_cycles = l3.misses * latency.memory;
-    uint64_t total_cycles = l1_hit_cycles + l2_hit_cycles + l3_hit_cycles + memory_cycles;
-    uint64_t total_accesses = l1_total.hits + l1_total.misses;
-    double avg_latency = total_accesses > 0 ? static_cast<double>(total_cycles) / total_accesses : 0.0;
-
-    out << ",\"timing\":{"
-        << "\"totalCycles\":" << total_cycles << ","
-        << "\"avgLatency\":" << std::fixed << std::setprecision(2) << avg_latency << ","
-        << "\"breakdown\":{\"l1HitCycles\":" << l1_hit_cycles
-        << ",\"l2HitCycles\":" << l2_hit_cycles
-        << ",\"l3HitCycles\":" << l3_hit_cycles
-        << ",\"memoryCycles\":" << memory_cycles
-        << ",\"tlbMissCycles\":0},"
-        << "\"latencyConfig\":{"
-        << "\"l1Hit\":" << latency.l1_hit << ","
-        << "\"l2Hit\":" << latency.l2_hit << ","
-        << "\"l3Hit\":" << latency.l3_hit << ","
-        << "\"memory\":" << latency.memory << ","
-        << "\"tlbMissPenalty\":" << latency.tlb_miss_penalty
-        << "}}";
-}
-
 // ========== Execution Engine Statistics ==========
 
 void JsonOutput::write_execution_stats(
@@ -387,7 +357,7 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     for (const auto &recorded : evidence.windows) {
         if (!recorded.count) break;
         auto w = recorded;
-        if (w.count < evidence.width)
+        if (&recorded == &evidence.windows[(evidence.accesses - 1) / evidence.width])
             w.snapshot(processor.get_cache_system(), evidence.addresses, pipeline.total_cycles());
         if (&recorded != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
@@ -851,13 +821,13 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
 
 // ========== Coherence Statistics ==========
 
-void JsonOutput::write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                       uint64_t false_sharing_events, bool limited, uint64_t forwards) {
+void JsonOutput::write_coherence_stats(std::ostream& out, const MultiCoreStats& stats) {
     out << "  \"coherence\": {\n";
-    out << "    \"invalidations\": " << invalidations << ",\n";
-    out << "    \"modifiedForwards\": " << forwards << ",\n";
-    if (limited) out << "    \"falseSharingLimited\": true,\n";
-    out << "    \"falseSharingEvents\": " << false_sharing_events << "\n";
+    out << "    \"invalidations\": " << stats.coherence_invalidations << ",\n";
+    out << "    \"modifiedForwards\": " << stats.modified_forwards << ",\n";
+    if (stats.peer_fills) out << "    \"peerFills\": " << stats.peer_fills << ",\n";
+    if (stats.false_sharing_limited) out << "    \"falseSharingLimited\": true,\n";
+    out << "    \"falseSharingEvents\": " << stats.false_sharing_events << "\n";
     out << "  },\n";
 }
 

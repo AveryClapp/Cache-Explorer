@@ -39,6 +39,16 @@ int MultiCoreCacheSystem::get_core_for_thread(uint32_t thread_id) {
   return core;
 }
 
+// A modified owner may outlive both shared copies. A demand or prefetch
+// can restore them without a DRAM access or a fictitious shared-cache hit.
+bool MultiCoreCacheSystem::restore_from_peer(uint64_t addr) {
+  if (l2.is_present(addr) || (has_l3() && l3_->is_present(addr))) return false;
+  if (has_l3()) l3_->install(addr, true);
+  l2.install(addr, true);
+  ++peer_fills;
+  return true;
+}
+
 void MultiCoreCacheSystem::issue_prefetches(int core, uint64_t miss_addr,
                                             uint64_t pc) {
   if (prefetch_policy == PrefetchPolicy::NONE)
@@ -61,7 +71,8 @@ void MultiCoreCacheSystem::issue_prefetches(int core, uint64_t miss_addr,
         snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
 
     // Fetch into L2/L3 if needed, then L1
-    if (!l2.is_present(line_addr)) {
+    const bool peer_fill = snoop.was_modified && restore_from_peer(line_addr);
+    if (!peer_fill && !l2.is_present(line_addr)) {
       if (has_l3()) {
         l3_->access(line_addr, false);
       }
@@ -125,16 +136,25 @@ MultiCoreCacheSystem::LineHistory *MultiCoreCacheSystem::track_access_for_false_
 
   auto existing = line_accesses.find(line_addr);
   if (existing == line_accesses.end()) {
-    // Bound retained histories, not the address range examined. Keep confirmed
-    // reports and recycle the oldest unconfirmed line after a large scan.
+    // Pin confirmed reports. Give other contended lines one extra trip
+    // through the FIFO, so only confirmed lines can exhaust the budget.
     if (line_accesses.size() >= max_tracked_lines) {
       false_sharing_limited = true;
-      while (!history_order.empty() && (false_sharing_lines.count(history_order.front()) ||
-             line_accesses.at(history_order.front()).invalidating_writes))
+      while (!history_order.empty()) {
+        const auto oldest = history_order.front();
         history_order.pop_front();
-      if (history_order.empty()) return nullptr;
-      line_accesses.erase(history_order.front());
-      history_order.pop_front();
+        if (false_sharing_lines.count(oldest)) continue;
+        auto victim = line_accesses.find(oldest);
+        auto &row = victim->second;
+        if (row.invalidating_writes && !row.deferred) {
+          row.deferred = true;
+          history_order.push_back(oldest);
+          continue;
+        }
+        line_accesses.erase(victim);
+        break;
+      }
+      if (line_accesses.size() >= max_tracked_lines) return nullptr;
     }
     history_order.push_back(line_addr);
     existing = line_accesses.try_emplace(line_addr).first;
@@ -143,9 +163,7 @@ MultiCoreCacheSystem::LineHistory *MultiCoreCacheSystem::track_access_for_false_
   auto &history = existing->second;
   history.record(thread_id, byte_offset, is_write, file, line);
   if (history.multiple_threads && history.multiple_offsets && history.has_write) {
-    if (false_sharing_lines.insert(line_addr).second) {
-      false_sharing_count++;
-    }
+    false_sharing_lines.insert(line_addr);
   }
   return &history;
 }
@@ -221,7 +239,6 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
     return {true, false, false, false};
   }
 
-  issue_prefetches(core, addr);
   auto state = CoherenceState::Modified;
   if (!write) {
     snoop = coherence.request_read(core, addr);
@@ -229,19 +246,14 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
     state = snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
   }
 
-  // A dirty owner can outlive both shared copies in a non-inclusive hierarchy.
-  // Refill without charging a DRAM transfer or a fictitious shared-cache hit.
-  if (snoop.was_modified && !l2.is_present(addr) && (!has_l3() || !l3_->is_present(addr))) {
-    if (has_l3()) l3_->install(addr, true);
-    l2.install(addr, true);
-    l1.install_with_state(addr, state);
-    return {false, false, false, false, true};
-  }
-  const bool l2_hit = l2.access(addr, false).result == AccessResult::Hit;
-  const bool l3_hit = !l2_hit && has_l3() && l3_->access(addr, false).result == AccessResult::Hit;
-  if (!l2_hit) l2.install(addr, false);
+  // Resolve the demand before its own prefetches can evict shared copies.
+  const bool peer = snoop.was_modified && restore_from_peer(addr);
+  const bool l2_hit = !peer && l2.access(addr, false).result == AccessResult::Hit;
+  const bool l3_hit = !peer && !l2_hit && has_l3() && l3_->access(addr, false).result == AccessResult::Hit;
+  if (!peer && !l2_hit) l2.install(addr, false);
   l1.install_with_state(addr, state);
-  return {false, l2_hit, l3_hit, !l2_hit && !l3_hit};
+  issue_prefetches(core, addr);
+  return {false, l2_hit, l3_hit, !peer && !l2_hit && !l3_hit, peer};
 }
 
 MultiCoreStats MultiCoreCacheSystem::get_stats() const {
@@ -256,7 +268,8 @@ MultiCoreStats MultiCoreCacheSystem::get_stats() const {
   stats.l3 = has_l3() ? l3_->get_stats() : CacheStats{};
   stats.coherence_invalidations = coherence_invalidations;
   stats.modified_forwards = modified_forwards;
-  stats.false_sharing_events = false_sharing_count;
+  stats.peer_fills = peer_fills;
+  stats.false_sharing_events = false_sharing_lines.size();
   stats.false_sharing_limited = false_sharing_limited;
   return stats;
 }

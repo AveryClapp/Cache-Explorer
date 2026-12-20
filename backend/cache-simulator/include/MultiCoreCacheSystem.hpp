@@ -45,7 +45,7 @@ struct MultiCoreStats {
   CacheStats l2;
   CacheStats l3;
   uint64_t coherence_invalidations = 0;
-  uint64_t modified_forwards = 0;
+  uint64_t modified_forwards = 0, peer_fills = 0;
   uint64_t false_sharing_events = 0;
   bool false_sharing_limited = false;
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
@@ -95,6 +95,7 @@ private:
     bool multiple_threads = false;
     bool multiple_offsets = false;
     bool has_write = false;
+    bool deferred = false;
   };
   static constexpr size_t max_tracked_lines = 65536;
   static constexpr size_t max_samples_per_line = 64;
@@ -107,8 +108,7 @@ private:
   bool false_sharing_limited = false;
 
   uint64_t coherence_invalidations = 0;
-  uint64_t modified_forwards = 0;
-  uint64_t false_sharing_count = 0;
+  uint64_t modified_forwards = 0, peer_fills = 0;
   uint32_t line_size;
 
   // Track prefetched addresses per core to measure usefulness
@@ -122,6 +122,7 @@ private:
     return addr & ~(static_cast<uint64_t>(line_size) - 1);
   }
 
+  bool restore_from_peer(uint64_t line_addr);
   void issue_prefetches(int core, uint64_t miss_addr, uint64_t pc = 0);
 
   LineHistory *track_access_for_false_sharing(uint64_t addr, uint32_t thread_id,

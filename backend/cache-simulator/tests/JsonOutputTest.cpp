@@ -338,7 +338,10 @@ void test_write_suggestions() {
 
 void test_write_coherence_stats() {
   std::ostringstream out;
-  JsonOutput::write_coherence_stats(out, 42, 3);
+  MultiCoreStats stats;
+  stats.coherence_invalidations = 42;
+  stats.false_sharing_events = 3;
+  JsonOutput::write_coherence_stats(out, stats);
 
   std::string json = out.str();
   assert(json.find("\"coherence\"") != std::string::npos);
