@@ -100,8 +100,15 @@ For help see [Support](../SUPPORT.md).
 
 After running, open **Export → Compare & share**. Save the selected report
 with a short label, change the program or settings and run again. Save up to
-six summaries in this browser. Every change is relative to the first column.
-The bars show estimated cycles relative to the largest comparable estimate.
+six summaries in this browser. Check the saved runs you want in the table
+and exports. Each time you reopen the report, only the active runs are included.
+Choose a **Reference** to place it first and recalculate changes in every
+format. Use **Remove reference** to delete one saved summary.
+
+The **Estimated cycles in save order** chart keeps your selected summaries in
+the order you saved them, followed by the active runs. Switching the reference
+leaves this chart in place. Partial runs have no bar. In baseline mode, check **Baseline**
+to include it alongside the current result.
 
 **Copy report link** puts the visible labels and summaries in the URL fragment.
 It does not upload the program, require sign-in or expire. Treat the link as

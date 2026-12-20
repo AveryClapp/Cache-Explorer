@@ -95,6 +95,7 @@ const loadHardwareExplorer = () => import('./components/HardwareExplorerModal').
 const loadWorkloadCatalog = () => import('./components/WorkloadCatalogModal').then(module => ({ default: module.WorkloadCatalogModal }))
 const loadBinaryProfiles = () => import('./components/BinaryProfiles').then(module => ({ default: module.BinaryProfiles }))
 const loadLatency = () => import('./components/Latency')
+const RunReport = lazy(() => import('./components/RunReport').then(m => ({ default: m.RunReport })))
 const Latency = lazy(loadLatency)
 const loadHardwareLab = () => import('./components/HardwareLab').then(module => ({ default: module.HardwareLab }))
 
@@ -411,6 +412,7 @@ function App() {
 
   // Use baseline hook for persistent comparison mode
   const {
+    baseline,
     baselineResult,
     baselineConfig,
     diffMode,
@@ -430,6 +432,7 @@ function App() {
     setDiffMode(true)
   }, [copy, result, baselineResult, setDiffMode])
   const [vimMode, setVimMode] = useState(false)  // Vim keybindings toggle
+  const [reportOpen, setReportOpen] = useState(false)
   const [showCommandPalette, setShowCommandPalette] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0)
@@ -518,7 +521,10 @@ function App() {
   }, [])
 
   useEffect(() => {
-    const handlePopState = () => setActiveProductArea(productAreaFromLocation())
+    const handlePopState = () => {
+      setReportOpen(false)
+      setActiveProductArea(productAreaFromLocation())
+    }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
@@ -1253,7 +1259,7 @@ function App() {
     { id: 'run', icon: '@', label: copy ? 'Run both' : 'Run analysis', shortcut: RUN_SHORTCUT_LABEL, action: () => { if (!isLoading) runAnalysis() }, category: 'actions' },
     { id: 'share', icon: '@', label: copy ? 'Share source A' : 'Share / Copy link', action: () => { void handleShare() }, category: 'actions' },
     ...(copy ? [] : [
-      { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (primary.result) { setBaselineFromHook(primary.result, config, files); setBaselineFiles(files) } }, category: 'actions' },
+      { id: 'diff-baseline', icon: '@', label: 'Set as diff baseline', action: () => { if (primary.result) { setBaselineFromHook(primary.result, config, files, optLevel); setBaselineFiles(files) } }, category: 'actions' },
       { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
       { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
     ] as CommandItem[]),
@@ -1295,14 +1301,14 @@ function App() {
     : copy && paired && !primary.outdated && !secondary.outdated
       ? [snapshot(paired.a, 'A', config + ' ' + optLevel), snapshot(paired.b, 'B', copy.config + ' ' + copy.optLevel)]
       : [snapshot(result, 'Current', reportConfig + ' ' + reportOpt)]
+  const reportBaseline = !copy && diffMode && baselineResult && reports
+    ? snapshot(baselineResult, 'Baseline', [baselineConfig, baseline?.optLevel ?? baselineResult.provenance?.source?.optLevel].filter(Boolean).join(' '))
+    : undefined
 
   const resultActions = (
     <div className="results-actions">
-      {result && <ExportMenu reports={reports}
-        sources={reports?.length === 2 && paired ? [
-          { files, lines: paired.a.hotLines }, { files: otherFiles, lines: paired.b.hotLines },
-        ] : undefined}
-        selected={showB && reports?.length === 2 ? 1 : 0} onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
+      {result && <ExportMenu onCompare={reports ? () => setReportOpen(true) : undefined}
+        onExportJSON={() => exportAsJSON(result)} onExportCSV={() => exportAsCSV(result)} />}
       {isEmbedMode && <button className="btn btn-small btn-primary" onClick={isLoading ? cancelAnalysis : runAnalysis}>
         {isLoading ? 'Cancel' : 'Run analysis'}
       </button>}
@@ -1315,6 +1321,13 @@ function App() {
   return (
     <div className={`app${isEmbedMode ? ' embed' : ''}`}>
       {!isEmbedMode && <a className="skip-link" href="#main-content">Skip to workspace</a>}
+
+      {reportOpen && reports && activeProductArea === 'analyze' && <Suspense fallback={null}><RunReport
+        current={reports} baseline={reportBaseline} selected={reports.length === 2 && showB ? 1 : 0}
+        sources={copy && reports.length === 2 && paired ? [
+          { files, lines: paired.a.hotLines }, { files: otherFiles, lines: paired.b.hotLines },
+        ] : undefined}
+        close={() => setReportOpen(false)} /></Suspense>}
 
       {/* Command Palette - hidden in embed mode */}
       {!isEmbedMode && showCommandPalette && (
@@ -1351,7 +1364,7 @@ function App() {
           compilerCount={availableCompilers.length}
           onToggleTheme={toggleTheme}
           onSetDiffMode={setDiffMode}
-          onSetBaseline={(r) => { setBaselineFromHook(r, config, files); setBaselineFiles(files) }}
+          onSetBaseline={(r) => { setBaselineFromHook(r, config, files, optLevel); setBaselineFiles(files) }}
           onClearBaseline={() => { clearBaselineHook(); setBaselineFiles([]) }}
           onOpenAnalyze={openAnalyzeWorkspace}
           onNavigate={navigateProductArea}
