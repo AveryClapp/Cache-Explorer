@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
+import { useMonaco, type Monaco } from '@monaco-editor/react'
+import type { FileTab } from '../types'
 import { metrics, read, useReportRuns } from '../hooks/useReportRuns'
 import { sourceBasename } from '../utils/sourcePath'
 import type { Snapshot, ReportSources } from '../utils/snapshot'
@@ -75,25 +77,42 @@ export function SharedReport({ encoded, returnToWorkspace }: { encoded: string; 
 }
 
 // Bound work to a linear scan. A single changed span may include unchanged lines.
-function changedSpan(before: string, after: string) {
-  const a = before.split('\n'), b = after.split('\n')
+function changedSpan(before: FileTab, after: FileTab, monaco: Monaco | null) {
+  const a = before.code.split('\n'), b = after.code.split('\n')
   let start = 0, tail = 0
   const length = Math.min(a.length, b.length)
   while (start < length && a[start] === b[start]) start++
   while (tail < length - start && a[a.length - tail - 1] === b[b.length - tail - 1]) tail++
-  const block = (lines: string[], prefix: string) => lines.slice(start, lines.length - tail)
-    .map((line, i) => `${prefix} ${i + start + 1}  ${line}`)
-  return [...block(a, '−'), ...block(b, '+')].join('\n')
+  // Reuse the editor grammar for small patches. Always render source as text.
+  const highlight = before.code.length + after.code.length <= 32768
+  function block(file: FileTab, lines: string[], sign: string) {
+    const tokens: { offset: number; type: string }[][] | undefined = highlight && file.language !== 'zig' ? monaco?.editor.tokenize(file.code, file.language) : undefined
+    const span = lines.slice(start, lines.length - tail)
+    if (!tokens) return span.map((line, i) => `${sign} ${i + start + 1}  ${line}\n`).join('')
+    return span.map((line, i) => {
+      const parts = tokens[start + i]
+      return <Fragment key={i}>
+        {sign} {start + i + 1}{'  '}{parts?.length ? parts.map(({ offset, type }, j) => {
+          const kind = type.split('.')[0]
+          const text = line.slice(offset, parts[j+1]?.offset)
+          return ['keyword', 'type', 'number', 'string', 'comment'].includes(kind)
+            ? <span className={`syntax-${kind}`} key={j}>{text}</span> : text
+        }) : line}{'\n'}
+      </Fragment>
+    })
+  }
+  return <>{block(before, a, '−')}{block(after, b, '+')}</>
 }
 
 function SourceAppendix({ sources, reverse }: { sources: ReportSources; reverse: boolean }) {
+  const monaco = useMonaco()
   const names = reverse ? ['B', 'A'] : ['A', 'B']
   if (reverse) sources = [sources[1], sources[0]]
   const changes = sources[0].files.map((a, i) => {
     const b = sources[1].files[i]
     if (a.code === b.code) return null
     return <section key={a.id}><h4>{sourceBasename(a.name)}</h4>
-      <pre>{changedSpan(a.code, b.code)}</pre></section>
+      <pre>{changedSpan(a, b, monaco)}</pre></section>
   })
   return <section>
     <h3>Current split · source appendix</h3>
@@ -118,13 +137,15 @@ export function RunReport({ current, selected, close, sources, baseline }: {
   const { saved, choices, visible, runs, trend, setReference, pin, toggle, remove, message, setMessage } = useReportRuns(current, baseline)
   const base = runs[0].label
   const [includeSource, setIncludeSource] = useState(false)
+  const [numbered, setNumbered] = useState(false)
   const sheet = useRef<HTMLDivElement>(null)
   async function copy(markdown: boolean) {
-    const rows = table(runs)
+    const shared = numbered ? runs.map((r, i) => ({ ...r, label: 'Run ' + (i + 1) })) : runs
+    const rows = table(shared)
     if (markdown) rows.splice(1, 0, rows[0].map(() => '---'))
     const text = markdown ? 'Simulator estimates · changes from first column\n\n' + rows.map(row =>
       '| ' + row.map(markdownCell).join(' | ') + ' |').join('\n')
-      : location.origin + location.pathname + '#report=' + encodeURIComponent(JSON.stringify(runs))
+      : location.origin + location.pathname + '#report=' + encodeURIComponent(JSON.stringify(shared))
     try {
       await navigator.clipboard.writeText(text)
       setMessage(markdown ? 'Markdown copied.' : 'View-only link copied. Anyone with it can read the summary.')
@@ -132,12 +153,31 @@ export function RunReport({ current, selected, close, sources, baseline }: {
   }
   function html() {
     const content = sheet.current!.innerHTML
-    downloadText('comparison.html', `<!doctype html><html lang="en"><meta charset="utf-8">
+    return `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>Hardware Explorer comparison</title><style>body{font:1rem system-ui;margin:3%}table{border-collapse:collapse;width:100%}
 th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhere}th:first-child{text-align:left}meter{display:block;width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere}
-@media print{@page{size:landscape}body{font-size:9pt}}</style><body>Hardware Explorer · ${new Date().toISOString()}${content}</body></html>`, 'text/html')
+.syntax-keyword,.syntax-type{font-weight:bold}.syntax-comment{font-style:italic}.syntax-string,.syntax-number{text-decoration:underline}
+@media print{@page{size:landscape}body{font-size:9pt}}</style><body>Hardware Explorer · ${new Date().toISOString()}${content}</body></html>`
   }
+  function print() {
+    const frame = document.createElement('iframe')
+    frame.setAttribute('sandbox', 'allow-modals allow-same-origin')
+    frame.setAttribute('aria-hidden', 'true')
+    frame.tabIndex = -1
+    frame.style.cssText = 'position:fixed;inset:0;opacity:0;pointer-events:none;border:none'
+    frame.title = 'Printable comparison'
+    frame.onload = () => {
+      const view = frame.contentWindow
+      if (!view) return
+      view.addEventListener('afterprint', () => frame.remove(), { once: true })
+      view.print()
+    }
+    frame.srcdoc = html()
+    document.body.append(frame)
+    setTimeout(() => frame.remove(), 60000)
+  }
+
   return <dialog className="run-report" aria-label="Run comparison" ref={el => { if (el && !el.open) el.showModal() }} onClose={close}>
     <div className="report-controls report-toolbar">
       {runs.length > 1 && <label>Reference <select value={base} onChange={e => setReference(e.target.value)}>
@@ -160,12 +200,17 @@ th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhe
     {runs.length > current.length && <CycleTrend runs={trend} />}
     {sources && <label className="report-opt-in">
       <input type="checkbox" checked={includeSource} onChange={e => setIncludeSource(e.target.checked)} />
-      Include source changes and hot lines in local HTML only
+      Include source changes and hot lines in local HTML and print only
+    </label>}
+    {saved.length > 0 && <label className="report-opt-in">
+      <input type="checkbox" checked={numbered} onChange={e => setNumbered(e.target.checked)} />
+      Replace run names with numbers in links and Markdown
     </label>}
     <div className="report-controls">
       <button className="btn" disabled={saved.length >= 6} onClick={() => pin(current[selected])}>Save {current[selected].label}</button>
       {saved.length > 0 && <button className="btn" onClick={() => remove()}>Clear saved runs</button>}
-      <button className="btn" onClick={html}>HTML for print / PDF</button>
+      <button className="btn" onClick={() => downloadText('comparison.html', html(), 'text/html')}>HTML</button>
+      <button className="btn" onClick={print}>Print / PDF</button>
       <button className="btn" onClick={() => downloadText('comparison.csv', table(runs).map(csvRow).join('\n'), 'text/csv')}>CSV</button>
       <button className="btn" onClick={() => copy(true)}>Copy Markdown</button>
       <button className="btn" onClick={() => copy(false)}>Copy report link</button>

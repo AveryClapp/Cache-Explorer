@@ -214,3 +214,8 @@
 .contention-map { width: 100%; font-variant-numeric: tabular-nums; text-align: right; }
 .contention-map :is(th, td) { padding: var(--space-1) var(--space-2); }
 .contention-map caption { text-align: left; color: var(--text-secondary); }
+
+.run-report .syntax-comment { color: var(--text-muted); font-style: italic; }
+.run-report :is(.syntax-keyword, .syntax-type) { color: var(--silicon); font-weight: bold; }
+.run-report .syntax-number { color: var(--signal-warning); }
+.run-report .syntax-string { color: var(--signal-good); }
