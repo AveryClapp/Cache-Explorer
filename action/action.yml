@@ -165,11 +165,9 @@ runs:
         }
 
         # Parse results
-        L1_HITS=$(jq -r '.levels.l1d.hits // .levels.l1.hits // 0' "$RESULT_FILE")
-        L1_MISSES=$(jq -r '.levels.l1d.misses // .levels.l1.misses // 0' "$RESULT_FILE")
         jq -e -f "$GITHUB_ACTION_PATH/summary.jq" "$RESULT_FILE" > "$RUNNER_TEMP/cache-summary.json"
-        read -r L2_HIT_RATE L3_HIT_RATE EVENTS < <(
-          jq -r '[.levels.l2.hitRate // 0, .levels.l3.hitRate // 0, .events // 0] | @tsv' "$RUNNER_TEMP/cache-summary.json"
+        read -r L1_HITS L1_MISSES L2_HIT_RATE L3_HIT_RATE EVENTS < <(
+          jq -r '[.levels.l1d.hits // 0, .levels.l1d.misses // 0, .levels.l2.hitRate // 0, .levels.l3.hitRate // 0, .events // 0] | @tsv' "$RUNNER_TEMP/cache-summary.json"
         )
 
         # Calculate L1 hit rate

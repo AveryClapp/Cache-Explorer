@@ -74,6 +74,11 @@ def run(binary, path, count, pattern, expected):
     return elapsed, usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
+def peak_rss(samples):
+    # Never hide a missing process reading behind another trial's peak.
+    return max(s[1] for s in samples) if all((s[1] or 0) > 0 for s in samples) else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -142,7 +147,7 @@ def main():
                         print("Skipping invalid baseline:", error, file=sys.stderr)
                         continue
                     if trial:
-                        trials[key].append((sum(s[0] for s in samples), max(s[1] for s in samples)))
+                        trials[key].append((sum(s[0] for s in samples), peak_rss(samples)))
             case = {"pattern": pattern, "events": count, "chunk": chunk}
             for key, samples in trials.items():
                 if key == "base" and invalid:
@@ -152,7 +157,7 @@ def main():
                     continue
                 duration = median(s[0] for s in samples)
                 case[key] = {"seconds": duration, "events_per_second": round(count / duration),
-                             "peak_rss_bytes": max(s[1] for s in samples)}
+                             "peak_rss_bytes": peak_rss(samples)}
             if args.base and not invalid:
                 ratio = case["candidate"]["seconds"] / case["base"]["seconds"]
                 case["time_ratio"] = ratio

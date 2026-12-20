@@ -68,6 +68,9 @@ done
 printf '%s' '{"events":4,"source":"private","levels":{"l1d":{"hits":3,"misses":1,"hitRate":0.75,"address":"private"},"l2":{"hits":{"private":1}}}}' |
   jq -e -f action/summary.jq |
   jq -e '.events == 4 and .levels.l1d.hits == 3 and .levels.l2.hits == null and (tostring | contains("private") | not)' >/dev/null
-echo '{"events":10000,"levels":{"l1d":{"hits":9496,"misses":504,"hitRate":0.950},"l2":{"hits":0,"misses":0}}}' |
-  jq -e -f action/summary.jq | jq -e '.levels.l1d.hitRate == 0.9496 and .levels.l2.hitRate == null' >/dev/null
+for level in l1 l1d; do
+  printf '{"events":10000,"levels":{"%s":{"hits":9496,"misses":504,"hitRate":0.950},"l2":{"hits":0,"misses":0}}}' "$level" |
+    jq -e -f action/summary.jq |
+    jq -e '.levels.l1d.hitRate == 0.9496 and .levels.l1d.hitRate < 0.95 and .levels.l2.hitRate == null' >/dev/null
+done
 echo 'Trace contracts passed.'
