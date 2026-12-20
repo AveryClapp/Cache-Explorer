@@ -10,12 +10,15 @@ python3 tests/integration/check-trace-study.py
 backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180 --remote 300 < events.trace
 ```
 
+Use `--interleave` to assign each 4 KiB page to its page number modulo
+the socket count. Compare the same mapping with first-touch placement.
+
 - Each letter denotes a core. Commas separate sockets. Threads map to cores
   round-robin in order of first data access or prefetch record. P and E select hypothetical
   32 KiB and 16 KiB eight-way private L1 caches with 64-byte lines. A store
   invalidates peer copies. There is no migration, SMT, shared LLC, package power
   model or vendor scheduler.
-- A page belongs to the first socket that accesses any part of its 4 KiB.
+- By default, a page belongs to the first socket that accesses any part of its 4 KiB.
   Each private demand miss goes directly to that home. Each socket records
   bytes served to local and remote requesters. Service cycles sum configured
   penalties, excluding overlap. A trace without elapsed time cannot establish
@@ -23,10 +26,15 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
 - `--combine-stores 4` explores treating non-atomic stores as a stream.
   Per-core FIFO buffers coalesce byte masks within a line and flush on full
   coverage, replacement, a demand read or atomic access on the core, a
-  peer demand to the same line, or EOF. Compare-exchange records are
+  peer demand to the same line, a store from another thread on the same core,
+  or EOF. Compare-exchange records are
   rejected because the format omits the write outcome.
-  Count differences are hypothetical write transactions. They do not change
-  the independent demand-cache model or predict write-back traffic.
+  `coalescingFraction` is the fraction of store fragments that did not
+  need a separate flush.
+  `estimatedTransferBytesSaved` assumes a 64-byte transfer per flush and
+  compares with a separate transfer per fragment. Both fields are absent
+  if no stores qualify. These estimates do not change the independent
+  demand-cache model or predict write-back traffic.
 - `--speculative-prefetches` treats explicit prefetch records as candidate
   speculative fills. Prepare those records deliberately. Ordinary program
   traces cannot reveal wrong-path addresses. A newly installed line is useful
