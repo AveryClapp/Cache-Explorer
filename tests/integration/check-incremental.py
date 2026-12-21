@@ -209,3 +209,24 @@ int main(void) {{
     zig.touch()
     invalid = subprocess.run([cli, zig, "--functions", "--json"], capture_output=True)
     assert invalid.returncode == 2 and b"requires C/C++" in invalid.stderr
+
+    # Distinct optimized functions share a line, while the bulk of main
+    # falls outside the top 24 returned sites.
+    source.write_text("""volatile int x;
+__attribute__((noinline)) void left(void) { x = 1; } __attribute__((noinline)) void right(void) { x = 2; }
+int main(void) {
+    left(); right(); right();
+""" + "    x = 3;\n" * 40 + "    return 0;\n}\n")
+    result = json.loads(subprocess.check_output([cli, source, "--json", "--functions", "-O0"], timeout=30))
+    report = result["functionSummary"]
+    by_name = {f["name"]: f for f in report["functions"]}
+    assert report["available"] and report["unmatched"] == 0
+    assert by_name["left"]["accesses"] == 1 and by_name["right"]["accesses"] == 2
+    assert by_name["right"]["transitions"] == [1, 0, 0, 0, 0]
+    assert by_name["main"]["accesses"] >= 40
+    assert sum(f["accesses"] for f in by_name.values()) == result["subsystems"]["memorySystem"]["demandAccesses"]
+    assert all(sum(f["transitions"]) == f["accesses"] - 1 for f in by_name.values())
+    rows = result["subsystems"]["cacheEvidence"]["lines"]
+    assert len(rows) == 24 and sum(row["accesses"] for row in rows) < 43
+    assert all("@" not in row["file"] for row in rows)
+    assert all("functionName" not in row for row in rows if row["line"] == 2)

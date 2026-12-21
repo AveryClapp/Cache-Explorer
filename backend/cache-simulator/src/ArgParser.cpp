@@ -260,6 +260,8 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.fast_mode = true;
         } else if (arg == "--require-events") {
             opts.require_events = true;
+        } else if (arg == "--function-trace") {
+            opts.function_trace = true;
         } else if (arg == "--timeline-cycles" && i + 1 < argc) {
             opts.timeline_cycles = parse_int_value(argv[++i], "--timeline-cycles", 1, 1000000000);
         } else if (arg == "--expect-trace-end") {

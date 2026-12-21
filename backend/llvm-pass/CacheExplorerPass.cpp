@@ -3,7 +3,6 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/JSON.h"
-#include <set>
 #include <optional>
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
@@ -306,6 +305,7 @@ class Instrumentation {
   Module &M;
   LLVMContext &Ctx;
   StringMap<GlobalVariable *> Files;
+  std::string FunctionTag;
 
   Type *Ptr = PointerType::getUnqual(Ctx);
   Type *I32 = Type::getInt32Ty(Ctx);
@@ -332,8 +332,16 @@ class Instrumentation {
   FunctionCallee Branch = hook("__tag_branch", {I64, I32, Ptr, I32});
 
   Value *source(IRBuilder<> &Builder, const DebugLoc &Loc) {
-    auto &File = Files[Loc->getFilename()];
-    if (!File) File = Builder.CreateGlobalString(Loc->getFilename());
+    const StringRef Name = Loc->getFilename();
+    auto &File = Files[Name];
+    if (!File) {
+      // The runtime interns at most 255 bytes. Preserve long paths and
+      // count their events as unattributed rather than truncating for a tag.
+      if (FunctionTag.empty() || Name.size() + FunctionTag.size() > 255)
+        File = Builder.CreateGlobalString(Name);
+      else
+        File = Builder.CreateGlobalString(FunctionTag + Name.str());
+    }
     return File;
   }
 
@@ -350,29 +358,26 @@ public:
   void run(Function &F);
 };
 
-// Emit only during opt-in local builds. Group by optimized enclosing
-// function, so a source line inlined into two callers stays ambiguous.
-static void describeFunction(const Function &F) {
-  std::set<std::pair<StringRef, unsigned>> sites;
-  for (const auto &BB : F) for (const auto &I : BB) {
-    const auto &loc = I.getDebugLoc();
-    if (loc && loc->getLine()) sites.emplace(loc->getFilename(), loc->getLine());
-  }
-  if (sites.empty()) return;
+// Use a stable enclosing-function key independent of the IR fingerprint.
+// Inlined locations can share a filename and line across several callers.
+static std::string describeFunction(const Function &F) {
   std::string text;
   raw_string_ostream stream(text);
   F.print(stream);
   const auto hash = SHA256::hash(arrayRefFromStringRef(stream.str()));
-  json::Array locations;
-  for (const auto &[file, line] : sites)
-    locations.emplace_back(json::Array{file, line});
+  const auto identity = F.getParent()->getModuleIdentifier() + '\0' + F.getName().str();
+  const auto id = toHex(SHA256::hash(arrayRefFromStringRef(identity)), true).substr(0, 16);
   errs() << "HE-FUNCTION " << json::Value(json::Object{
-    {"name", F.getName()}, {"ir", toHex(hash, true)}, {"sites", std::move(locations)}
+    {"name", F.getName()}, {"ir", toHex(hash, true)}, {"id", id}
   }) << '\n';
+  return "@" + id + "@";
 }
 
 void Instrumentation::run(Function &F) {
-  if (std::getenv("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS")) describeFunction(F);
+  if (std::getenv("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS")) {
+    Files.clear();
+    FunctionTag = describeFunction(F);
+  }
   for (auto &BB : F) {
     // Count instructions in this basic block for I-cache simulation
     uint32_t instrCount = 0;

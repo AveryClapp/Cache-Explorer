@@ -129,10 +129,9 @@ static struct {
 static struct {
   char names[MAX_FILES][MAX_FILENAME];
   uint32_t count;
-  uint32_t overflow_count;  // Track how many files couldn't be registered
-  cache_mutex_t mutex;
-} file_table = { .mutex = CACHE_MUTEX_INITIALIZER };
-static int file_overflow_warned = 0;
+  uint32_t last;
+  int overflow_warned;
+} file_table;
 
 static int output_fd = -1;
 static int text_mode = 1;
@@ -160,36 +159,26 @@ static atomic_uint_fast64_t total_events = 0;
 static uint64_t progress_interval = 0;
 static atomic_uint_fast64_t progress_next = 0;
 
+// The producer already holds event_mutex. Consecutive accesses usually
+// come from the same file, including runs tagged by enclosing function.
 static uint32_t intern_filename(const char *file) {
-  cache_mutex_lock(&file_table.mutex);
-
-  // Search for existing entry
+  if (file_table.count && !strcmp(file_table.names[file_table.last], file))
+    return file_table.last;
   for (uint32_t i = 0; i < file_table.count; i++) {
-    if (strcmp(file_table.names[i], file) == 0) {
-      cache_mutex_unlock(&file_table.mutex);
-      return i;
+    if (!strcmp(file_table.names[i], file)) return file_table.last = i;
+  }
+  // Reserve the final 12-bit id for unknown locations. Never charge
+  // overflow or an unrepresentable path to an unrelated source file.
+  if (file_table.count >= MAX_FILES - 1 || strlen(file) >= MAX_FILENAME) {
+    if (!file_table.overflow_warned) {
+      file_table.overflow_warned = 1;
+      fprintf(stderr, "[cache-explorer] File table or path limit reached. Additional locations are unknown.\n");
     }
+    return MAX_FILES - 1;
   }
-
-  // Add new entry if space available
-  if (file_table.count < MAX_FILES) {
-    uint32_t idx = file_table.count++;
-    strncpy(file_table.names[idx], file, MAX_FILENAME - 1);
-    file_table.names[idx][MAX_FILENAME - 1] = '\0';  // Ensure null termination
-    cache_mutex_unlock(&file_table.mutex);
-    return idx;
-  }
-
-  // File table overflow - track and warn
-  file_table.overflow_count++;
-  if (!file_overflow_warned) {
-    file_overflow_warned = 1;
-    fprintf(stderr, "[cache-explorer] WARNING: File table overflow (>%d unique files). "
-            "Additional files will be attributed to first file. "
-            "Consider using fewer source files or merging headers.\n", MAX_FILES);
-  }
-  cache_mutex_unlock(&file_table.mutex);
-  return 0;  // Attribute to first file when overflow
+  uint32_t idx = file_table.count++;
+  strcpy(file_table.names[idx], file);
+  return file_table.last = idx;
 }
 
 static void emit_runtime_progress(uint64_t count) {
@@ -387,7 +376,7 @@ static void initialize_runtime(void) {
   atomic_store(&ring_buffer.head, 0);
   atomic_store(&ring_buffer.tail, 0);
   atomic_store(&total_events, 0);
-  file_table.count = 0;
+  file_table.count = file_table.last = file_table.overflow_warned = 0;
 
   const char *trace = getenv("HARDWARE_EXPLORER_TRACE");
   if (!trace) trace = getenv("CACHE_EXPLORER_TRACE");

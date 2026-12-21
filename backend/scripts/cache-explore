@@ -247,6 +247,7 @@ MULTI_FILE=""  # Flag to enable multi-file compilation
 FAST_MODE=""  # Flag to disable 3C miss classification for speed
 FUNCTIONS=""
 FUNCTION_MAP=""
+FUNCTION_ARGS=()
 TIMELINE=()
 CACHE_SEGMENTS=""  # Flag to enable segment caching for repeated loops
 INSTRUMENT_ONLY=()  # Array of patterns to whitelist
@@ -277,7 +278,7 @@ usage() {
   echo "  --compiler <path> Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)"
   echo "  --fast            Fast mode: ~3x speedup, skips 3C miss classification"
   echo "  --timeline-cycles N  Target interval in estimated cycles for single-thread JSON"
-  echo "  --functions       Include optimized function fingerprints and retained line totals in C/C++ JSON"
+  echo "  --functions       Include optimized function fingerprints and demand totals in C/C++ JSON"
   echo "  --incremental     Reuse identical complete CLI traces across --json runs"
   echo "  --cache-segments  Cache repeated loop segments for speedup (experimental)"
   echo "  -O<level>         Optimization level (default: -O0)"
@@ -527,6 +528,7 @@ instrumentation_filters() {
 instrumentation_filters
 if [[ -n "$FUNCTIONS" ]]; then
   PASS_ENV+=("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS=1")
+  FUNCTION_ARGS=(--function-trace)
 fi
 
 # Compile based on language
@@ -654,7 +656,7 @@ if [[ -n "$STREAM_OUTPUT" ]]; then
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
   PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" "${TIMELINE[@]}" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output simulated
+  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" "${TIMELINE[@]}" "${FUNCTION_ARGS[@]}" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output simulated
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"

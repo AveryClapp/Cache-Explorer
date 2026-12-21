@@ -547,7 +547,7 @@ static int run_simulator(int argc, char *argv[]) {
   }
 
   // Batch mode: Read all events first to detect thread count
-  TraceBatch events;
+  TraceBatch events(opts.function_trace);
   bool has_code_locations = false;
   std::unordered_set<uint32_t> threads;
   uint32_t last_thread = 0;

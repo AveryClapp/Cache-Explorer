@@ -119,13 +119,15 @@ Files in the parent directory are left untouched.
 ### Inspect an edit
 
 Run `backend/scripts/cache-explore examples/matrix_col.c --json --functions`
-with a local build of the LLVM plugin. `functionSummary` groups retained
-source lines by optimized enclosing function. Counts cover only unique
-file and line matches. Multiple callers of an inlined line can make it
-ambiguous. `unmatched` counts those and other unattributed retained accesses.
-Transition totals pool within-line steps, excluding transitions between sites.
-If source evidence is unavailable, `available` is false and the function list
-contains names and fingerprints only. Missing counts are unknown.
+with a local build of the LLVM plugin. `functionSummary` groups tagged data
+demands by optimized enclosing function, including sites outside the
+24-line summary. An inlined access belongs to its optimized caller.
+Transitions follow consecutive demands within that function, across
+source lines and invocations. Their order is same line, forward, reverse,
+repeated stride and other. `unmatched` counts demands without a matching
+tag, for example from long source paths. If attribution is unavailable,
+`available` is false and only names and fingerprints are returned.
+An older plugin needs rebuilding to supply tags.
 
 `--incremental` also emits these IR fingerprints. Compare `ir` across builds
 with the same toolchain to investigate changes. Debug metadata and inlining

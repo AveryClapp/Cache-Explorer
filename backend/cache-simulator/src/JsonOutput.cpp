@@ -350,6 +350,24 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out.precision(saved_precision);
     out << ",\"cacheEvidence\":{\"available\":true,\"model\":\"modeled-with-heuristics\",\"lineSize\":" << cfg.l1_data.line_size
         << ",\"omittedSourceAccesses\":" << evidence.omitted_accesses;
+    const auto counts = [&](const DemandSeries &row) {
+        out << ",\"accesses\":" << row.accesses << ",\"misses\":" << row.misses
+            << ",\"dramFills\":" << row.dram_fills << ",\"transitions\":[";
+        for (size_t i = 0; i < row.transitions.size(); ++i) out << (i ? "," : "") << row.transitions[i];
+        out << ']';
+    };
+    if (!evidence.functions.empty()) {
+        out << ",\"functionCounts\":[";
+        bool first = true;
+        for (const auto &[id, row] : evidence.functions) {
+            if (!first) out << ',';
+            first = false;
+            out << "{\"id\":\"" << hex_address(id, 16).substr(2) << '"';
+            counts(row);
+            out << '}';
+        }
+        out << ']';
+    }
     if (evidence.cycle_target)
         out << ",\"intervalTargetCycles\":" << evidence.cycle_target * (evidence.width / 16);
     out << ",\"addresses\":[";
@@ -412,10 +430,9 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         if (!first) out << ',';
         first = false;
         const auto& sample = row.sample;
-        out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"accesses\":" << row.accesses
-            << ",\"misses\":" << row.misses << ",\"dramFills\":" << row.dram_fills << ",\"tlbMisses\":" << row.tlb_misses
-            << ",\"transitions\":[";
-        for (size_t i = 0; i < row.transitions.size(); ++i) out << (i ? "," : "") << row.transitions[i];
+        out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"tlbMisses\":" << row.tlb_misses;
+        if (row.function_id) out << ",\"functionId\":\"" << hex_address(row.function_id, 16).substr(2) << '"';
+        counts(row);
         if (row.accesses > 1000) {
             std::array<unsigned, 5> counts{};
             for (auto kind : row.recent) ++counts[kind];
@@ -424,10 +441,11 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
                 --counts[3];
                 ++counts[4];
             }
-            out << "],\"recentTransitions\":[";
+            out << ",\"recentTransitions\":[";
             for (size_t i = 0; i < counts.size(); ++i) out << (i ? "," : "") << counts[i];
+            out << ']';
         }
-        out << "],\"intervalMisses\":[";
+        out << ",\"intervalMisses\":[";
         for (size_t i = 0; i < evidence.windows.size() && evidence.windows[i].count; ++i)
             out << (i ? "," : "") << row.interval_misses[i];
         out << "],\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict

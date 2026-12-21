@@ -34,6 +34,7 @@ struct TraceEvent : TraceOperation {
   std::string file;
   uint32_t line = 0;
   uint32_t thread_id = 1;
+  uint64_t function_id = 0;  // Opt-in local LLVM batch attribution
 
   // Binary-attribution extensions. code_address is a process-local capture PC
   // and must be normalized before export. code_site_id refers to a v2 trace

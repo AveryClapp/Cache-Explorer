@@ -107,9 +107,10 @@ class TraceBatch {
 
   std::deque<Block> blocks;
   size_t count = 0;
+  const bool function_trace;
 
 public:
-  TraceBatch() = default;
+  explicit TraceBatch(bool functions = false) : function_trace(functions) {}
   TraceBatch(const TraceBatch &) = delete;
   TraceBatch &operator=(const TraceBatch &) = delete;
 
@@ -157,7 +158,17 @@ public:
         const auto *name = b.files[b.file_ids[j]];
         if (file != name) {
           file = name;
-          e.file = *name;
+          // Decode once per change of interned name, without another column
+          // per event. Ordinary traces always retain literal filenames.
+          std::string_view path(*name);
+          e.function_id = 0;
+          if (function_trace && path.size() >= 18 && path[0] == '@' && path[17] == '@') {
+            if (auto id = parse_trace_u64(path.substr(1, 16), 16)) {
+              e.function_id = *id;
+              path.remove_prefix(18);
+            }
+          }
+          e.file = path;
         }
         static_cast<TraceOperation &>(e) = row;
         e.address = b.address(j);
