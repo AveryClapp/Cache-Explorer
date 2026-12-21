@@ -198,13 +198,13 @@ public:
      * Includes detailed per-thread access information.
      */
     static void write_false_sharing(std::ostream& out,
-                                    const std::vector<FalseSharingReport>& reports);
+                                    const MultiCoreCacheSystem& cache);
 
     /**
      * Write compact false sharing reports as JSON array (for streaming mode).
      */
     static void write_false_sharing_compact(std::ostream& out,
-                                            const std::vector<FalseSharingReport>& reports);
+                                            const MultiCoreCacheSystem& cache);
 
     // ========== Prefetch Statistics ==========
 

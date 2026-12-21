@@ -115,7 +115,7 @@ Total stalls include all modeled stall sources,
 so a different line can lead the list for a specific bottleneck.
 
 For multicore runs the simulator tracks up to 65,536 cache lines at once.
-It retains confirmed false-sharing reports. Other contended lines get one
+It retains possible false-sharing reports. Other contended lines get one
 extra turn through the queue before their history can be recycled.
 When `coherence.falseSharingLimited` is true, detection is partial. Thread
 counts include all accesses in each retained history, even when the example
@@ -206,7 +206,7 @@ False sharing events: 3
 
 **Coherence invalidations**: Times one core's write invalidated another core's cached copy. Some is normal; excessive indicates contention.
 
-**False sharing events**: Different threads modifying adjacent bytes in the same cache line. Always bad - add padding.
+**Possible false sharing** counts retained cache lines touched by multiple threads at different starting offsets, including at least one write. Accesses can overlap, happen during initialization or involve intentionally shared data. The simulator groups advice by source location and keeps the individual lines in the JSON report.
 
 ## False Sharing Visualization
 
@@ -217,9 +217,9 @@ Cache Line 0x7fff5000
        ^--- Thread 2 writes here (SAME CACHE LINE!)
 ```
 
-Even though threads access different bytes, they share a cache line. Every write invalidates the other core's copy.
+Even though threads access different bytes, they share a cache line. A write can invalidate a copy still resident on another core.
 
-**Fix**: Add padding to separate data:
+If independent counters are active together, test separate cache lines and measure the impact. This example assumes 64-byte lines and four-byte integers.
 ```c
 struct Data {
     int thread1_counter;
@@ -233,19 +233,20 @@ struct Data {
 Hardware Explorer provides optimization suggestions:
 
 ```
-[HIGH] false_sharing at line 45
-  Multiple threads writing to same cache line
-  Fix: Add 56 bytes padding between fields
+[MEDIUM] false_sharing at line 45
+  Threads touched different offsets in the same cache line, including a write
+  Check whether the fields are independent and active together.
 
 [MEDIUM] poor_locality overall
-  L1 miss rate is 15%
+  L1 miss rate is 45%
   Fix: Review data structure layout
 ```
 
-**Severity levels**:
-- HIGH: Significant performance impact, fix first
-- MEDIUM: Noticeable impact, worth addressing
-- LOW: Minor optimization opportunity
+**Severity levels** indicate which suggestions to investigate first. The simulator does not measure the speedup from a proposed change.
+
+- HIGH indicates a strong signal in this run.
+- MEDIUM indicates a pattern worth checking.
+- LOW indicates a lower-priority opportunity.
 
 ## Common Patterns and Fixes
 

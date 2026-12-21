@@ -20,9 +20,9 @@ class OptimizationSuggester {
 public:
   // Multi-core version with false sharing analysis
   static std::vector<OptimizationSuggestion>
-  analyze(const std::vector<FalseSharingReport> &false_sharing,
+  analyze(const MultiCoreCacheSystem &cache,
           const std::vector<MultiCoreSourceStats> &hot_lines,
-          const MultiCoreStats &stats, uint32_t line_size);
+          const MultiCoreStats &stats);
 
   // Single-core version
   static std::vector<OptimizationSuggestion>

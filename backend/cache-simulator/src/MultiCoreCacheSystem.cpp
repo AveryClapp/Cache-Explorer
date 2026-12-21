@@ -187,12 +187,10 @@ std::vector<MultiCoreCacheSystem::Contention> MultiCoreCacheSystem::contention()
     const auto &h = line_accesses.at(row.address);
     row.invalidating_by_core.resize(num_cores);
     for (const auto &[core, n] : h.invalidations) row.invalidating_by_core[core] = n;
-    auto count = [&](uint32_t thread, uint64_t n) {
-      auto it = thread_to_core.find(thread);
-      row.by_core[it == thread_to_core.end() ? thread % num_cores : it->second] += n;
-    };
-    for (const auto &a : h.samples) count(a.thread_id, a.repeats);
-    if (h.overflow) for (const auto &[tid, item] : *h.overflow) count(tid, item.repeats);
+    h.for_each_sample([&](const auto &a) {
+      auto it = thread_to_core.find(a.thread_id);
+      row.by_core[it == thread_to_core.end() ? a.thread_id % num_cores : it->second] += a.repeats;
+    });
   }
   return rows;
 }

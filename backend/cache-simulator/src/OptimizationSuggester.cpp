@@ -1,55 +1,37 @@
 #include "include/OptimizationSuggester.hpp"
-#include <unordered_map>
+#include <sstream>
+#include <unordered_set>
 
 std::vector<OptimizationSuggestion>
-OptimizationSuggester::analyze(const std::vector<FalseSharingReport> &false_sharing,
+OptimizationSuggester::analyze(const MultiCoreCacheSystem &cache,
                                const std::vector<MultiCoreSourceStats> &hot_lines,
-                               const MultiCoreStats &stats, uint32_t line_size) {
+                               const MultiCoreStats &stats) {
 
   std::vector<OptimizationSuggestion> suggestions;
 
-  // Analyze false sharing
-  for (const auto &fs : false_sharing) {
-    if (fs.accesses.size() < 2) continue;
-
-    // Find unique threads and their byte offsets
-    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> thread_offsets;
-    for (const auto &a : fs.accesses) {
-      auto &range = thread_offsets[a.thread_id];
-      if (range.first == 0 && range.second == 0) {
-        range = {a.byte_offset, a.byte_offset};
-      } else {
-        range.first = std::min(range.first, a.byte_offset);
-        range.second = std::max(range.second, a.byte_offset);
-      }
+  // Offset samples do not establish object boundaries, overlap or a padding size.
+  // Keep one suggestion per source site. The sharing report retains each address.
+  std::unordered_set<std::string> sites;
+  cache.for_each_sharing_line([&](uint64_t address, const auto &history) {
+    std::string location;
+    for (const auto &a : history.samples) {
+      if (a.file.empty() || (!a.is_write && !location.empty())) continue;
+      location = a.file + ":" + std::to_string(a.line);
+      if (a.is_write) break;
     }
-
-    if (thread_offsets.size() < 2) continue;
-
-    // Calculate padding needed
-    uint32_t min_offset = line_size, max_offset = 0;
-    for (const auto &[tid, range] : thread_offsets) {
-      min_offset = std::min(min_offset, range.first);
-      max_offset = std::max(max_offset, range.second);
+    if (location.empty()) {
+      std::ostringstream hex;
+      hex << "0x" << std::hex << address;
+      location = hex.str();
     }
-    uint32_t padding_needed = line_size - (max_offset - min_offset + 4);
-
-    std::string loc;
-    for (const auto &a : fs.accesses) {
-      if (!a.file.empty()) {
-        loc = a.file + ":" + std::to_string(a.line);
-        break;
-      }
-    }
-
+    if (!sites.insert(location).second) return;
     suggestions.push_back({
-        "false_sharing",
-        "high",
-        loc.empty() ? ("0x" + std::to_string(fs.cache_line_addr)) : loc,
-        "Multiple threads writing to same cache line causes invalidations",
-        "Add " + std::to_string(padding_needed) +
-            " bytes padding between fields accessed by different threads"});
-  }
+        "false_sharing", "medium", location,
+        "Threads touched different offsets in the same cache line, including a write",
+        "Check whether the fields are independent and active together. If so, try "
+        "separating them onto distinct " + std::to_string(cache.get_line_size()) +
+            "-byte lines and measure again."});
+  });
 
   // Analyze hot lines with high miss rates
   for (const auto &line : hot_lines) {
@@ -81,10 +63,7 @@ OptimizationSuggester::analyze(const std::vector<FalseSharingReport> &false_shar
   }
 
   // Overall cache efficiency suggestions
-  double l1_miss_rate =
-      1.0 - (stats.l1_per_core.empty()
-                 ? 0
-                 : stats.l1_per_core[0].hit_rate());
+  const double l1_miss_rate = stats.combined_l1().miss_rate();
   if (l1_miss_rate > 0.3) {
     suggestions.push_back(
         {"poor_locality",
@@ -134,7 +113,7 @@ OptimizationSuggester::analyze(const std::vector<SourceStats> &hot_lines,
     }
   }
 
-  if (l1_stats.hit_rate() < 0.7) {
+  if (l1_stats.miss_rate() > 0.3) {
     suggestions.push_back(
         {"poor_locality",
          "medium",

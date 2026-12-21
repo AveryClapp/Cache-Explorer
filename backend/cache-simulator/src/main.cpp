@@ -321,12 +321,6 @@ static void write_data_timing(std::ostream &out, const CacheHierarchyConfig &cfg
   JsonOutput::write_timing_stats(out, timing, l1.total_accesses(), cfg.latency);
 }
 
-static CacheStats combined_l1(const MultiCoreStats &stats) {
-  CacheStats sum;
-  for (const auto &cache : stats.l1_per_core) sum += cache;
-  return sum;
-}
-
 static void print_level_header() {
   std::cout << "Level     Hits       Misses     Hit Rate   Writebacks\n"
             << "-------   --------   --------   --------   ----------\n";
@@ -342,11 +336,10 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
                                      const MultiCoreTraceProcessor &processor,
                                      const MultiCoreStats &stats,
                                      const std::vector<MultiCoreSourceStats> &hot,
-                                     const std::vector<FalseSharingReport> &false_sharing,
                                      const cache_explorer::CachedSegmentResult &skipped = {}) {
   const bool streaming = opts.stream_mode;
   const auto &cfg = opts.cache_config;
-  const auto l1_total = combined_l1(stats);
+  const auto l1_total = stats.combined_l1();
 
   JsonOutput::write_cache_config(out, cfg);
   out << "  \"levels\": {\n";
@@ -360,7 +353,7 @@ static void write_multicore_analysis(std::ostream &out, const SimulatorOptions &
   JsonOutput::write_coherence_stats(out, stats);
   JsonOutput::write_hot_lines_multicore(out, hot);
   JsonOutput::write_suggestions(out, OptimizationSuggester::analyze(
-      false_sharing, hot, stats, cfg.l1_data.line_size));
+      processor.get_cache_system(), hot, stats));
   out << ",\n";
   // The model has no peer-transfer cost. A zero-cycle transfer would bias
   // both the aggregate and the average, including on split accesses.
@@ -487,7 +480,7 @@ static int run_simulator(int argc, char *argv[]) {
 
     auto flush_progress = [&] {
       auto stats = processor.get_stats();
-      const auto l1_total = combined_l1(stats);
+      const auto l1_total = stats.combined_l1();
       JsonOutput::write_stream_progress(std::cout, event_count, processor.get_thread_count(),
           l1_total, stats.l2, stats.l3, stats.coherence_invalidations, recent_events);
       recent_events.clear();
@@ -525,7 +518,6 @@ static int run_simulator(int argc, char *argv[]) {
     // Output final results
     auto stats = processor.get_stats();
     auto hot = processor.get_hot_lines(10);
-    auto false_sharing = processor.get_cache_system().get_false_sharing_reports(true);
 
     std::cout << "{\"type\":\"complete\""
               << ",\"events\":" << event_count
@@ -536,10 +528,11 @@ static int run_simulator(int argc, char *argv[]) {
                                          ArgParser::prefetch_policy_name(prefetch_policy),
                                          prefetch_degree, processor.get_num_cores(), true);
       out << ",";
-      write_multicore_analysis(out, opts, processor, stats, hot, false_sharing);
+      write_multicore_analysis(out, opts, processor, stats, hot);
     });
 
-    if (!false_sharing.empty()) JsonOutput::write_false_sharing_compact(std::cout, false_sharing);
+    if (stats.false_sharing_events)
+      JsonOutput::write_false_sharing_compact(std::cout, processor.get_cache_system());
 
     write_trace_metadata(opts, trace_parser.manifest(), processor, event_count);
 
@@ -623,7 +616,6 @@ static int run_simulator(int argc, char *argv[]) {
     if (!stats.l1_per_core.empty()) stats.l1_per_core.front().hits += skipped.l1d.hits;
 
     auto hot = processor.get_hot_lines(flamegraph_output ? 20 : 10);  // More lines for flamegraph
-    auto false_sharing = processor.get_cache_system().get_false_sharing_reports(json_output);
 
     if (flamegraph_output) {
       output_flamegraph_svg(hot, config_name + " (multi-core)");
@@ -642,9 +634,9 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "  \"threads\": " << threads.size() << ",\n";
       std::cout << "  \"events\": " << event_count << ",\n";
 
-      write_multicore_analysis(std::cout, opts, processor, stats, hot, false_sharing, skipped);
+      write_multicore_analysis(std::cout, opts, processor, stats, hot, skipped);
       std::cout << ",\n";
-      JsonOutput::write_false_sharing(std::cout, false_sharing);
+      JsonOutput::write_false_sharing(std::cout, processor.get_cache_system());
 
       // Output L1 cache state for visualization
       write_trace_metadata(opts, trace_parser.manifest(), processor, event_count);
@@ -666,7 +658,7 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << "Cores: " << num_cores << ", Threads: " << threads.size() << "\n";
       std::cout << "Events: " << event_count << "\n\n";
 
-      const auto l1_total = combined_l1(stats);
+      const auto l1_total = stats.combined_l1();
 
       print_level_header();
       print_level("L1", l1_total);
@@ -678,14 +670,12 @@ static int run_simulator(int argc, char *argv[]) {
 
       if (stats.false_sharing_limited)
         std::cerr << "Warning: false sharing history limit reached. Some lines may be missing.\n";
-      if (!false_sharing.empty()) {
-        std::cout << "\n=== FALSE SHARING DETECTED ===\n";
-        for (const auto &fs : false_sharing) {
-          std::cout << "Cache line 0x" << std::hex << fs.cache_line_addr << std::dec << ":\n";
+      if (stats.false_sharing_events) {
+        std::cout << "\n=== POSSIBLE FALSE SHARING ===\n";
+        processor.get_cache_system().for_each_sharing_line([&](uint64_t address, const auto &history) {
+          std::cout << "Cache line 0x" << std::hex << address << std::dec << ":\n";
           std::unordered_set<uint32_t> threads_involved;
-          for (const auto &a : fs.accesses) {
-            threads_involved.insert(a.thread_id);
-          }
+          history.for_each_sample([&](const auto &a) { threads_involved.insert(a.thread_id); });
           std::cout << "  Threads involved: ";
           bool first = true;
           for (uint32_t t : threads_involved) {
@@ -696,21 +686,19 @@ static int run_simulator(int argc, char *argv[]) {
           std::cout << "\n";
 
           // Show first few accesses
-          int shown = 0;
-          for (const auto &a : fs.accesses) {
-            if (shown >= 4) {
-              std::cout << "  ... and " << (fs.total_accesses - 4) << " more accesses\n";
-              break;
+          unsigned shown = 0;
+          for (const auto &a : history.samples) {
+            if (shown == 4) break;
+            for (unsigned i = 0; i < a.repeats && shown < 4; ++i, ++shown) {
+              std::cout << "  T" << a.thread_id << " " << (a.is_write ? "WRITE" : "READ")
+                        << " offset " << a.byte_offset;
+              if (!a.file.empty()) std::cout << " (" << a.file << ":" << a.line << ")";
+              std::cout << "\n";
             }
-            std::cout << "  T" << a.thread_id << " " << (a.is_write ? "WRITE" : "READ")
-                      << " offset " << a.byte_offset;
-            if (!a.file.empty()) {
-              std::cout << " (" << a.file << ":" << a.line << ")";
-            }
-            std::cout << "\n";
-            shown++;
           }
-        }
+          if (history.total_accesses > shown)
+            std::cout << "  ... and " << (history.total_accesses - shown) << " more accesses\n";
+        });
       }
 
       if (!hot.empty()) {

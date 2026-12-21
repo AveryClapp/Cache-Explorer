@@ -48,6 +48,11 @@ struct MultiCoreStats {
   uint64_t modified_forwards = 0, peer_fills = 0;
   uint64_t false_sharing_events = 0;
   bool false_sharing_limited = false;
+  [[nodiscard]] CacheStats combined_l1() const {
+    CacheStats sum;
+    for (const auto &cache : l1_per_core) sum += cache;
+    return sum;
+  }
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
 };
 
@@ -92,6 +97,10 @@ private:
     std::vector<std::pair<int, uint64_t>> invalidations;
     uint64_t total_accesses = 0, invalidating_writes = 0, invalidated_copies = 0;
     void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
+    template<class Visit> void for_each_sample(Visit visit) const {
+      for (const auto &a : samples) visit(a);
+      if (overflow) for (const auto &entry : *overflow) visit(entry.second);
+    }
     bool multiple_threads = false;
     bool multiple_offsets = false;
     bool has_write = false;
@@ -151,6 +160,11 @@ public:
   [[nodiscard]] TLBStats get_tlb_stats_for_core(int core) const;
 
   [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports(bool compact = false) const;
+
+  // Consume one retained history at a time without copying the trace into reports.
+  template<class Visit> void for_each_sharing_line(Visit visit) const {
+    for (auto address : false_sharing_lines) visit(address, line_accesses.at(address));
+  }
 
   [[nodiscard]] int get_num_cores() const { return num_cores; }
   struct Contention {

@@ -1,6 +1,7 @@
 #include "../include/MultiCoreTraceProcessor.hpp"
 #include "../profiles/CacheConfig.hpp"
 #include <cassert>
+#include "../include/OptimizationSuggester.hpp"
 #include <sstream>
 #include "../include/JsonOutput.hpp"
 #include <iostream>
@@ -50,6 +51,32 @@ void test_false_sharing_preserves_byte_offsets() {
   assert(reports[0].accesses[0].byte_offset != reports[0].accesses[1].byte_offset);
 
   std::cout << "[PASS] test_false_sharing_preserves_byte_offsets\n";
+}
+
+void test_suggestions_follow_evidence() {
+  MultiCoreCacheSystem cache(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+  auto stats = cache.get_stats();
+  assert(OptimizationSuggester::analyze(cache, {}, stats).empty());
+  assert(OptimizationSuggester::analyze({}, CacheStats{}, CacheStats{}).empty());
+  stats.l1_per_core[0].misses = 1;
+  stats.l1_per_core[1].hits = 99;
+  assert(OptimizationSuggester::analyze(cache, {}, stats).empty());
+  std::swap(stats.l1_per_core[1].hits, stats.l1_per_core[1].misses);
+  assert(OptimizationSuggester::analyze(cache, {}, stats).front().type == "poor_locality");
+
+  for (uint64_t base : {0x1000, 0x1040}) {
+    cache.read(base, 1, "read.c", 1);
+    cache.write(base + 63, 2, "update.c", 5);
+  }
+  const auto advice = OptimizationSuggester::analyze(cache, {}, cache.get_stats());
+  assert(advice.size() >= 1 && advice.front().type == "false_sharing");
+  assert(advice.front().location == "update.c:5");
+  assert(advice.front().fix.find("64-byte lines") != std::string::npos);
+  assert(advice.size() == 1 || advice[1].type != "false_sharing");
+  std::ostringstream compact;
+  JsonOutput::write_false_sharing_compact(compact, cache);
+  assert(compact.str().find("0x1000") != std::string::npos);
+  assert(compact.str().find("0x1040") != std::string::npos);
 }
 
 void test_same_offset_is_not_false_sharing() {
@@ -116,7 +143,7 @@ void test_sharing_after_initialization() {
   const auto contention = cache.contention();
   assert(!contention.empty());
   std::ostringstream json;
-  JsonOutput::write_false_sharing(json, reports);
+  JsonOutput::write_false_sharing(json, cache);
   const auto text = json.str();
   const std::string count = "\"count\": 100}";
   assert(text.find(count) != std::string::npos && text.find(count) != text.rfind(count));
@@ -188,6 +215,7 @@ int main() {
   std::cout << "=== Multi-Core Trace Processor Tests ===\n\n";
 
   test_false_sharing_preserves_byte_offsets();
+  test_suggestions_follow_evidence();
   test_same_offset_is_not_false_sharing();
   test_false_sharing_history_is_sampled_and_counted();
 

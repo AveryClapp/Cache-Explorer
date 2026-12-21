@@ -693,51 +693,56 @@ void JsonOutput::write_suggestions(std::ostream& out,
 // ========== False Sharing ==========
 
 void JsonOutput::write_false_sharing(std::ostream& out,
-                                     const std::vector<FalseSharingReport>& reports) {
+                                     const MultiCoreCacheSystem& cache) {
     out << "  \"falseSharing\": [\n";
-    for (size_t i = 0; i < reports.size(); i++) {
-        const auto& fs = reports[i];
-        out << "    {\"cacheLineAddr\": \"0x" << std::hex << fs.cache_line_addr << std::dec << "\", "
-            << "\"accessCount\": " << fs.total_accesses << ", "
+    bool first_line = true;
+    cache.for_each_sharing_line([&](uint64_t address, const auto& history) {
+        if (!first_line) out << ",\n";
+        first_line = false;
+        out << "    {\"cacheLineAddr\": \"0x" << std::hex << address << std::dec << "\", "
+            << "\"accessCount\": " << history.total_accesses << ", "
             << "\"accesses\": [";
 
-        struct Samples { const FalseSharingEvent *first = nullptr; size_t count = 0; };
-        std::unordered_map<uint32_t, Samples> by_thread;
-        auto count_access = [&](const FalseSharingEvent& a) {
-            auto &samples = by_thread[a.thread_id];
-            if (!samples.first) samples.first = &a;
-            samples.count += a.repeats;
+        struct Samples {
+            std::string_view file;
+            uint32_t line, byte_offset;
+            bool is_write;
+            uint64_t count = 0;
         };
-        for (const auto& a : fs.accesses) count_access(a);
-        for (const auto& a : fs.overflow) count_access(a);
+        std::unordered_map<uint32_t, Samples> by_thread;
+        history.for_each_sample([&](const auto& a) {
+            auto& sample = by_thread[a.thread_id];
+            if (!sample.count) sample = {a.file, a.line, a.byte_offset, a.is_write};
+            sample.count += a.repeats;
+        });
 
         bool first_thread = true;
-        for (const auto& [tid, samples] : by_thread) {
+        for (const auto& [tid, a] : by_thread) {
             if (!first_thread) out << ", ";
             first_thread = false;
-            const auto& a = *samples.first;
             out << "{\"threadId\": " << tid << ", "
                 << "\"offset\": " << a.byte_offset << ", "
                 << "\"isWrite\": " << (a.is_write ? "true" : "false") << ", "
                 << "\"file\": \"" << escape(a.file) << "\", "
                 << "\"line\": " << a.line << ", "
-                << "\"count\": " << samples.count << "}";
+                << "\"count\": " << a.count << "}";
         }
-        out << "]}"
-            << (i + 1 < reports.size() ? ",\n" : "\n");
-    }
+        out << "]}";
+    });
+    if (!first_line) out << "\n";
     out << "  ]";
 }
 
 void JsonOutput::write_false_sharing_compact(std::ostream& out,
-                                             const std::vector<FalseSharingReport>& reports) {
+                                             const MultiCoreCacheSystem& cache) {
     out << ",\"falseSharing\":[";
-    for (size_t i = 0; i < reports.size(); i++) {
-        if (i > 0) out << ",";
-        const auto& fs = reports[i];
-        out << "{\"addr\":\"0x" << std::hex << fs.cache_line_addr << std::dec << "\""
-            << ",\"accesses\":" << fs.total_accesses << "}";
-    }
+    bool first = true;
+    cache.for_each_sharing_line([&](uint64_t address, const auto& history) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"addr\":\"0x" << std::hex << address << std::dec << "\""
+            << ",\"accesses\":" << history.total_accesses << "}";
+    });
     out << "]";
 }
 
