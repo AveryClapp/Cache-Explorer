@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import test from 'node:test';
 import fs from 'node:fs/promises';
-import { checkAdmission, cleanupPending, retryCleanup, runInSandbox, stopSandboxes } from '../sandbox.js';
+import { checkAdmission, cleanupPending, retryCleanup, runInSandbox, shutdownTimeout, stopSandboxes } from '../sandbox.js';
 import { runSandboxPlan } from './sandboxPlan.js';
 
 const image = 'sha256:' + 'a'.repeat(64);
@@ -143,6 +143,7 @@ test('a failed source removal blocks admission until one shared retry succeeds',
 });
 
 test('shutdown waits for attached jobs to clean up and refuses new work', async () => {
+  assert.ok(shutdownTimeout > 2000 * (1 + 2 * 2 * 2), 'allow create and two passes of removal checks')
   let stopped;
   const runner = fixture('setInterval(() => {}, 500)', () => { stopped = stopSandboxes(); });
   await assert.rejects(runner.execute({ code }), { cancelled: true });
