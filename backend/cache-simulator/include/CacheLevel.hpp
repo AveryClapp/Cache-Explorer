@@ -97,11 +97,14 @@ public:
   bool is_dirty(uint64_t address) const;
   bool get_line_for_writeback(uint64_t address, bool &was_dirty);
   std::vector<uint64_t> get_all_addresses() const;
-  [[nodiscard]] bool probe(uint64_t address) const { return is_present(address); }
+  [[nodiscard]] int way(uint64_t address) const {
+    const auto *line = lookup(address);
+    return line ? static_cast<int>(line - sets[index_of(address)].data()) : -1;
+  }
 
   // Get full cache state for visualization
-  [[nodiscard]] const std::vector<std::vector<CacheLine>>& get_sets() const {
-    for (auto &set : sets)
+  [[nodiscard]] const std::vector<std::vector<CacheLine>>& get_sets(bool materialize = true) const {
+    if (materialize) for (auto &set : sets)
       if (set.empty()) set.resize(config.associativity);
     return sets;
   }

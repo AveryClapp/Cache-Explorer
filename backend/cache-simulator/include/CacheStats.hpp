@@ -2,9 +2,28 @@
 
 #include <cstdint>
 
-struct CacheStats {
-  uint64_t hits = 0;
-  uint64_t misses = 0;
+struct AccessCounts {
+  uint64_t hits = 0, misses = 0;
+
+  static constexpr double fraction(uint64_t part, uint64_t total) noexcept {
+    return total ? static_cast<double>(part) / total : 0.0;
+  }
+  [[nodiscard]] constexpr uint64_t total_accesses() const noexcept { return hits + misses; }
+  [[nodiscard]] constexpr double hit_rate() const noexcept { return fraction(hits, total_accesses()); }
+  [[nodiscard]] constexpr double miss_rate() const noexcept { return fraction(misses, total_accesses()); }
+
+  void reset() { *this = {}; }
+  AccessCounts operator-(const AccessCounts &before) const {
+    return {hits - before.hits, misses - before.misses};
+  }
+  AccessCounts& operator+=(const AccessCounts &other) {
+    hits += other.hits;
+    misses += other.misses;
+    return *this;
+  }
+};
+
+struct CacheStats : AccessCounts {
   uint64_t writebacks = 0;
   uint64_t invalidations = 0;
 
@@ -13,47 +32,14 @@ struct CacheStats {
   uint64_t capacity_misses = 0;    // Working set exceeds cache size
   uint64_t conflict_misses = 0;    // Limited associativity caused eviction
 
-  [[nodiscard]] constexpr uint64_t total_accesses() const noexcept { return hits + misses; }
+  [[nodiscard]] constexpr double compulsory_rate() const noexcept { return fraction(compulsory_misses, misses); }
+  [[nodiscard]] constexpr double capacity_rate() const noexcept { return fraction(capacity_misses, misses); }
+  [[nodiscard]] constexpr double conflict_rate() const noexcept { return fraction(conflict_misses, misses); }
 
-  [[nodiscard]] constexpr double hit_rate() const noexcept {
-    if (total_accesses() == 0) return 0.0;
-    return static_cast<double>(hits) / total_accesses();
-  }
-
-  [[nodiscard]] constexpr double miss_rate() const noexcept {
-    if (total_accesses() == 0) return 0.0;
-    return static_cast<double>(misses) / total_accesses();
-  }
-
-  // Miss breakdown percentages
-  [[nodiscard]] constexpr double compulsory_rate() const noexcept {
-    if (misses == 0) return 0.0;
-    return static_cast<double>(compulsory_misses) / misses;
-  }
-
-  [[nodiscard]] constexpr double capacity_rate() const noexcept {
-    if (misses == 0) return 0.0;
-    return static_cast<double>(capacity_misses) / misses;
-  }
-
-  [[nodiscard]] constexpr double conflict_rate() const noexcept {
-    if (misses == 0) return 0.0;
-    return static_cast<double>(conflict_misses) / misses;
-  }
-
-  void reset() {
-    hits = 0;
-    misses = 0;
-    writebacks = 0;
-    invalidations = 0;
-    compulsory_misses = 0;
-    capacity_misses = 0;
-    conflict_misses = 0;
-  }
+  void reset() { *this = {}; }
 
   CacheStats& operator+=(const CacheStats& other) {
-    hits += other.hits;
-    misses += other.misses;
+    AccessCounts::operator+=(other);
     writebacks += other.writebacks;
     invalidations += other.invalidations;
     compulsory_misses += other.compulsory_misses;
@@ -77,14 +63,7 @@ struct TimingStats {
     return static_cast<double>(total_cycles) / total_accesses;
   }
 
-  void reset() {
-    total_cycles = 0;
-    l1_hit_cycles = 0;
-    l2_hit_cycles = 0;
-    l3_hit_cycles = 0;
-    memory_cycles = 0;
-    tlb_miss_cycles = 0;
-  }
+  void reset() { *this = {}; }
 
   TimingStats& operator+=(const TimingStats& other) {
     total_cycles += other.total_cycles;
@@ -104,11 +83,5 @@ struct HierarchyStats {
   CacheStats l3;
   TimingStats timing;  // Cycle-level timing statistics
 
-  void reset() {
-    l1d.reset();
-    l1i.reset();
-    l2.reset();
-    l3.reset();
-    timing.reset();
-  }
+  void reset() { *this = {}; }
 };

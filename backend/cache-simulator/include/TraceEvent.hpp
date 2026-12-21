@@ -69,6 +69,7 @@ struct EventResult {
   uint32_t line;
   bool is_write;
   uint64_t access_address;
+  bool peer_fill = false;
 };
 
 template <class UInt>

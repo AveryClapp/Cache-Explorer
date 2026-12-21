@@ -146,6 +146,18 @@ void test_mesi_modified_data_forwarding() {
   assert(stats.modified_forwards == 1);
   assert(stats.coherence_invalidations == 0);
 
+  for (bool write : {false, true}) {
+    auto tiny = CacheConfig::data(1, 1, EvictionPolicy::LRU);
+    MultiCoreCacheSystem sparse(2, make_test_l1_config(), tiny, tiny);
+    sparse.write(0x1000, 0);
+    sparse.read(0x1400, 1); // Shared conflict, original owner retains the line.
+    auto before = sparse.get_stats().l3.misses;
+    auto transfer = write ? sparse.write(0x1000, 1) : sparse.read(0x1000, 1);
+    assert(transfer.peer_fill && !transfer.memory_access && !transfer.l2_hit && !transfer.l3_hit);
+    assert(sparse.get_stats().l3.misses == before);
+    assert(sparse.read(0x1000, 1).l1_hit);
+  }
+
   std::cout << "[PASS] test_mesi_modified_data_forwarding\n";
 }
 
@@ -324,6 +336,12 @@ void test_no_false_sharing_same_bytes() {
   }
 
   auto stats = cache.get_stats();
+  // Keep true contention across a history-capacity scan, too.
+  for (uint64_t i = 1; i <= 65536; ++i) cache.read(addr + i*64, 0, "scan.c", 1);
+  const auto rows = cache.contention();
+  assert(rows.size() == 1 && rows[0].address == addr && rows[0].accesses == 20);
+  assert(rows[0].writes == 19 && rows[0].invalidating_by_core[0] == 9);
+  assert(rows[0].invalidating_by_core[1] == 10);
   // Should NOT be detected as false sharing (same bytes)
   assert(stats.false_sharing_events == 0);
 
@@ -469,6 +487,16 @@ int main() {
   test_mesi_producer_consumer_pattern();
   test_false_sharing_detection();
   test_no_false_sharing_same_bytes();
+  {
+    MultiCoreCacheSystem cache(4, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+    for (int i = 0; i < 3; ++i) cache.read(0x2000, i, "read.c", 1);
+    cache.write(0x2000, 3, "write.c", 1);
+    for (int i = 0; i < 3; ++i) cache.write(0x1000, i, "write.c", 1);
+    const auto rows = cache.contention();
+    assert(rows.size() == 2 && rows[0].address == 0x2000);
+    assert(rows[0].copies == 3 && rows[0].writes == 1 && rows[0].invalidating_by_core[3] == 3);
+    assert(rows[1].copies == 2 && rows[1].writes == 2);
+  }
   test_no_false_sharing_reads_only();
 
   std::cout << "\n--- State Helper Tests ---\n";

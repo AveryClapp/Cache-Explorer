@@ -1,37 +1,62 @@
 // Offline counterfactual replay. Never mixed into the primary cycle estimate.
 #include "include/CacheLevel.hpp"
+#include "include/BranchPredictor.hpp"
 #include "include/MemoryAccess.hpp"
 #include "include/TraceParser.hpp"
 #include <algorithm>
 #include <charconv>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace {
-unsigned number(std::string_view text, unsigned max) {
+unsigned number(std::string_view text, unsigned max, unsigned min = 1) {
   unsigned value = 0;
   auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !value || value > max)
+  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || value < min || value > max)
     throw std::invalid_argument("numeric option out of range");
   return value;
 }
 
 struct Options {
+  unsigned p_kib = 32, e_kib = 16;
   std::string layout = "PE,PE";
   unsigned local = 180, remote = 300, buffers = 0;
-  bool speculative = false;
+  bool speculative = false, wrong_path = false;
   bool interleave = false;
+  std::map<uint32_t, unsigned> pins;
+  // One-based event -> destination core for the thread issuing that event.
+  std::map<unsigned, unsigned> moves;
+  std::string policy = "bimodal-2bit";
+  unsigned window = 0;
   unsigned elapsed_ns = 0, p_pj = 0, e_pj = 0;
   explicit Options(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
       const std::string option = argv[i];
       if (option == "--speculative-prefetches") speculative = true;
+      else if (option == "--wrong-path-prefetches") speculative = wrong_path = true;
       else if (option == "--interleave") interleave = true;
       else if (i + 1 >= argc) throw std::invalid_argument("expected option value");
+      else if (option == "--p-l1-kib" || option == "--e-l1-kib") {
+        const auto size = number(argv[++i], 256);
+        if (size & (size - 1)) throw std::invalid_argument("L1 KiB must be a power of two");
+        (option == "--p-l1-kib" ? p_kib : e_kib) = size;
+      }
+      else if (option == "--predictor") policy = argv[++i];
+      else if (option == "--window") window = number(argv[++i], 2000000);
+      else if (option == "--pin" || option == "--move") {
+        const std::string_view pair = argv[++i];
+        const auto colon = pair.find(':');
+        const bool pin = option == "--pin";
+        auto &targets = pin ? pins : moves;
+        if (colon == pair.npos || !targets.emplace(number(pair.substr(0, colon), pin ? UINT32_MAX : 2000000, pin ? 0 : 1),
+                                                  number(pair.substr(colon + 1), 31, 0)).second)
+          throw std::invalid_argument("expected unique thread:core or event:core pairs");
+      }
       else if (option == "--elapsed-ns") elapsed_ns = number(argv[++i], 4000000000u);
       else if (option == "--p-pj") p_pj = number(argv[++i], 1000000);
       else if (option == "--e-pj") e_pj = number(argv[++i], 1000000);
@@ -47,6 +72,12 @@ struct Options {
         layout.find(",,") != std::string::npos || layout.find_first_not_of("PE,") != std::string::npos ||
         layout.size() - std::count(layout.begin(), layout.end(), ',') > 32)
       throw std::invalid_argument("expected 1–32 P or E cores with commas between sockets");
+    if (!wrong_path && (window || policy != "bimodal-2bit"))
+      throw std::invalid_argument("predictor options require --wrong-path-prefetches");
+    for (const auto *targets : {&pins, &moves})
+      for (const auto &[id, core] : *targets)
+        if (core >= layout.size() - std::count(layout.begin(), layout.end(), ','))
+          throw std::invalid_argument("core absent from layout");
   }
 };
 
@@ -98,19 +129,31 @@ struct Core {
   unsigned socket;
   char kind;
   CacheLevel l1;
+  std::optional<CacheLevel> demand_only;
+  uint64_t saved_misses = 0, added_misses = 0;
   std::unordered_set<uint64_t> outstanding;
   uint64_t accesses = 0, misses = 0, remote = 0, service = 0;
   uint64_t issued = 0, useful = 0, unused = 0, displaced = 0;
+  uint64_t dirty_evictions = 0, peer_writebacks = 0, store_misses = 0;
   WriteCombiningBuffer stores;
 
-  Core(unsigned s, char type)
-      : socket(s), kind(type), l1(CacheConfig{type == 'P' ? 32u : 16u, 8, 64, EvictionPolicy::LRU}) {
+  static CacheConfig geometry(char type, const Options &opt) {
+    return CacheConfig{type == 'P' ? opt.p_kib : opt.e_kib, 8, 64, EvictionPolicy::LRU};
+  }
+
+  Core(unsigned s, char type, const Options &opt)
+      : socket(s), kind(type), l1(geometry(type, opt)) {
     l1.set_track_3c_misses(false);
+    if (opt.speculative) {
+      demand_only.emplace(geometry(type, opt));
+      demand_only->set_track_3c_misses(false);
+    }
   }
 
   void discard(uint64_t address) {
     unused += outstanding.erase(address);
     l1.invalidate(address);
+    if (demand_only) demand_only->invalidate(address);
   }
 };
 
@@ -122,14 +165,27 @@ class Study {
   const Options &opt;
   std::vector<Core> cores;
   std::vector<Socket> sockets;
-  std::map<uint32_t, size_t> placement;
+  // A trace thread's immediately following candidate fills belong to its branch.
+  BranchPredictor predictor;
+  struct Thread {
+    std::optional<unsigned> core, remaining;
+    unsigned initial = 0;
+  };
+  struct Migration { unsigned event, thread, destination; };
+  std::map<uint32_t, Thread> threads;
+  std::vector<Migration> migrations;
+  unsigned placed = 0;
   std::unordered_map<uint64_t, unsigned> page_home;
   uint64_t lines = 0;
 
-  Core &core_for(uint32_t thread) {
-    auto [entry, inserted] = placement.try_emplace(thread, placement.size() % cores.size());
-    if (inserted && placement.size() > 65536) throw std::length_error("too many threads");
-    return cores[entry->second];
+  Core &core_for(uint32_t id, Thread &thread) {
+    if (!thread.core) {
+      const auto pin = opt.pins.find(id);
+      thread.initial = pin == opt.pins.end() ? placed % cores.size() : pin->second;
+      thread.core = thread.initial;
+      ++placed;
+    }
+    return cores[*thread.core];
   }
 
   unsigned page_owner(uint64_t address, unsigned socket) {
@@ -141,17 +197,43 @@ class Study {
   }
 
 public:
-  explicit Study(const Options &options) : opt(options), sockets(1) {
+  explicit Study(const Options &options) : opt(options), sockets(1), predictor(1024, opt.policy) {
     for (auto ch : opt.layout) {
       if (ch == ',') sockets.emplace_back();
-      else cores.emplace_back(static_cast<unsigned>(sockets.size()-1), ch);
+      else cores.emplace_back(static_cast<unsigned>(sockets.size()-1), ch, opt);
     }
   }
 
-  void observe(const TraceEvent &event) {
-    if (event.is_branch || event.is_icache) return;
+  void observe(const TraceEvent &event, unsigned sequence) {
+    auto &thread = threads[event.thread_id];
+    if (threads.size() > 65536) throw std::length_error("too many threads");
+    if (auto move = opt.moves.find(sequence); move != opt.moves.end()) {
+      if (!thread.core || thread.core == move->second)
+        throw std::invalid_argument("move requires a previously placed thread and a different core");
+      cores[*thread.core].stores.flush();
+      // Preserve the branch association but squash pending speculation.
+      if (thread.remaining) thread.remaining = 0;
+      thread.core = move->second;
+      migrations.push_back({sequence, event.thread_id, move->second});
+    }
+    if (event.is_icache) return;
+    if (opt.wrong_path) {
+      if (event.is_branch) {
+        if (event.size > 1) throw std::invalid_argument("branch outcome must be zero or one");
+        const bool wrong = predictor.predict_and_update(event.branch_id, event.branch_taken, event.branch_backward);
+        thread.remaining = wrong ? (opt.window ? opt.window : 2000000) : 0;
+        return;
+      }
+      if (event.is_prefetch) {
+        if (!thread.remaining) throw std::invalid_argument("candidate fill requires a preceding branch");
+        // Keep thread placement identical regardless of branch outcome.
+        if (!*thread.remaining) { core_for(event.thread_id, thread); return; }
+        --*thread.remaining;
+      } else thread.remaining.reset();
+    }
+    if (event.is_branch) return;
     if (event.is_cmpxchg) throw std::invalid_argument("compare-exchange outcome is absent from this trace");
-    auto &core = core_for(event.thread_id);
+    auto &core = core_for(event.thread_id, thread);
     if (event.is_prefetch && !opt.speculative) return;
     auto access = [&](uint64_t address, bool write) {
       // The trace size is a hint for prefetch records, not a demand byte range.
@@ -159,9 +241,18 @@ public:
       visit_cache_lines(range, 64, [&](const auto &part) {
         if (++lines > 2000000) throw std::length_error("too many line accesses");
         const auto base = part.line_address;
+        // This model has no direct peer path. A dirty owner writes back
+        // once before a peer can obtain the line from its home.
+        auto publish = [&](Core &other) {
+          bool dirty;
+          other.l1.get_line_for_writeback(base, dirty);
+          other.peer_writebacks += dirty;
+        };
         if (event.is_prefetch) {
           if (!core.l1.is_present(base)) {
+            for (auto &other : cores) if (&other != &core) publish(other);
             auto fill = core.l1.install(base);
+            core.dirty_evictions += fill.had_eviction && fill.was_dirty;
             if (fill.had_eviction && !core.outstanding.erase(fill.evicted_address)) ++core.displaced;
             else if (fill.had_eviction) ++core.unused;
             ++core.issued;
@@ -177,16 +268,29 @@ public:
           const auto bytes = std::min<uint64_t>(64-offset, range.end_address()-part.access_address+1);
           core.stores.combine(event.thread_id, base, offset, static_cast<unsigned>(bytes), opt.buffers);
         } else if (opt.buffers) core.stores.flush();
-        if (write) for (auto &other : cores) if (&other != &core) other.discard(base);
         const auto home = page_owner(base, core.socket);
         ++core.accesses;
         auto info = core.l1.access(base, write);
+        if (write || info.result != AccessResult::Hit) {
+          for (auto &other : cores) if (&other != &core) {
+            publish(other);
+            if (write) other.discard(base);
+          }
+        }
+        if (core.demand_only) {
+          const bool before = core.demand_only->access(base, write).result == AccessResult::Hit;
+          const bool after = info.result == AccessResult::Hit;
+          core.saved_misses += !before && after;
+          core.added_misses += before && !after;
+        }
+        core.dirty_evictions += info.had_eviction && info.was_dirty;
         if (info.had_eviction) core.unused += core.outstanding.erase(info.evicted_address);
         if (info.result == AccessResult::Hit) {
           core.useful += core.outstanding.erase(base);
           return;
         }
         ++core.misses;
+        core.store_misses += write;
         if (home == core.socket) {
           ++sockets[home].local;
           core.service += opt.local;
@@ -202,32 +306,47 @@ public:
   }
 
   void report(bool matched_end, bool unsampled) {
+    if (migrations.size() != opt.moves.size()) throw std::invalid_argument("move beyond end of trace");
     if (!lines) throw std::invalid_argument("expected data accesses or explicit fills");
+    for (const auto &[tid, core] : opt.pins)
+      if (!threads.count(tid) || !threads.at(tid).core) throw std::invalid_argument("pinned thread absent from trace");
     std::cout << "{\"experimental\":true,\"model\":\"private L1 to memory\","
               << "\"pagePolicy\":\"" << (opt.interleave ? "interleaved" : "first-touch") << "\","
               << "\"completeTrailer\":" << (matched_end ? "true" : "false")
               << ",\"samplingCoverage\":\"" << (unsampled ? "unsampled" : "unknown") << "\""
               << ",\"localLatency\":" << opt.local << ",\"remoteLatency\":" << opt.remote
+              << ",\"migrations\":" << migrations.size()
               << ",\"combineEntries\":" << opt.buffers
+              << ",\"wrongPathOnly\":" << (opt.wrong_path ? "true" : "false")
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
-              << ",\"cores\":[";
+              << ",\"candidateWindow\":" << opt.window;
+    if (opt.wrong_path) std::cout << ",\"predictor\":\"" << opt.policy << "\",\"mispredictions\":" << predictor.stats().mispredictions;
+    std::cout << ",\"cores\":[";
     for (auto &c : cores) {
       auto &stores = c.stores;
       stores.flush();
       const auto merged = stores.fragments - stores.flushes;
       if (&c != cores.data()) std::cout << ',';
       std::cout << "{\"kind\":\"" << c.kind << "\",\"socket\":" << c.socket
+                << ",\"l1KiB\":" << (c.kind == 'P' ? opt.p_kib : opt.e_kib)
                 << ",\"accesses\":" << c.accesses << ",\"misses\":" << c.misses
                 << ",\"remoteFills\":" << c.remote << ",\"summedServiceCycles\":" << c.service
+                << ",\"loadFillBytes\":" << (c.misses - c.store_misses)*64 << ",\"storeFillBytes\":" << c.store_misses*64
+                << ",\"peerWritebackBytes\":" << c.peer_writebacks*64
+                << ",\"speculativeBytes\":" << c.issued*64 << ",\"dirtyEvictionBytes\":" << c.dirty_evictions*64
                 << ",\"speculativeFills\":" << c.issued << ",\"useful\":" << c.useful
                 << ",\"unused\":" << c.unused << ",\"pending\":" << c.outstanding.size()
                 << ",\"displacedDemandLines\":" << c.displaced << ",\"storeFragments\":" << stores.fragments
                 << ",\"flushes\":" << stores.flushes << ",\"fullLines\":" << stores.full
                 << ",\"mergedFragments\":" << merged;
+      if (opt.elapsed_ns && matched_end && unsampled)
+        std::cout << ",\"transferGBps\":" << (c.misses + c.issued + c.dirty_evictions + c.peer_writebacks)*64.0 / opt.elapsed_ns;
       if (stores.fragments) {
         std::cout << ",\"coalescingFraction\":" << double(merged) / stores.fragments
                   << ",\"estimatedTransferBytesSaved\":" << merged * 64;
       }
+      if (c.demand_only) std::cout << ",\"savedDemandMisses\":" << c.saved_misses
+                                   << ",\"addedDemandMisses\":" << c.added_misses;
       std::cout << '}';
     }
     std::cout << "],\"coreTypes\":[";
@@ -257,9 +376,18 @@ public:
       std::cout << '}';
     }
     std::cout << "],\"threads\":[";
-    for (const auto &pair : placement) {
-      if (pair.first != placement.begin()->first) std::cout << ',';
-      std::cout << "{\"id\":" << pair.first << ",\"core\":" << pair.second << '}';
+    bool first = true;
+    for (const auto &[id, state] : threads) {
+      if (!state.core) continue;
+      std::cout << (first ? "" : ",") << "{\"id\":" << id << ",\"initialCore\":" << state.initial
+                << ",\"core\":" << *state.core << '}';
+      first = false;
+    }
+    std::cout << "],\"migrationHistory\":[";
+    for (const auto &move : migrations) {
+      if (&move != migrations.data()) std::cout << ',';
+      std::cout << "{\"event\":" << move.event << ",\"thread\":" << move.thread
+                << ",\"core\":" << move.destination << '}';
     }
     std::cout << "]}\n";
   }
@@ -276,7 +404,7 @@ int main(int argc, char **argv) {
       if (row->kind == TraceLineKind::Error) throw std::invalid_argument(row->error);
       if (!row->event) continue;
       if (++count > 2000000) throw std::length_error("too many events");
-      study.observe(*row->event);
+      study.observe(*row->event, count);
     }
     const auto &end = parser.manifest().end;
     if (!count || (end && (end->events_emitted != count || end->events_observed != count)) ||

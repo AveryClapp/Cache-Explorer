@@ -1,4 +1,5 @@
 #include "include/BranchPredictor.hpp"
+#include "include/Ranking.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -28,6 +29,20 @@ BranchPredictor::BranchPredictor(size_t table_entries, std::string policy) : pol
 
 bool BranchPredictor::process(uint64_t branch_id, bool taken,
                               std::string_view file, uint32_t line, std::optional<bool> backward) {
+  const bool mispredicted = predict_and_update(branch_id, taken, backward);
+  BranchSiteStats &site = site_stats_[branch_id];
+  if (site.total == 0) {
+    site.file = std::string(file);
+    site.line = line;
+  }
+  site.total++;
+  if (mispredicted)
+    site.mispredictions++;
+
+  return mispredicted;
+}
+
+bool BranchPredictor::predict_and_update(uint64_t branch_id, bool taken, std::optional<bool> backward) {
   if (policy_ == "btfnt" && !backward.has_value())
     throw std::invalid_argument("BTFNT requires D0/D1 machine-target direction on every branch event; LLVM source traces do not provide this metadata");
   size_t idx = static_cast<size_t>((branch_id ^ (policy_ == "gshare" ? history_ : 0)) & index_mask_);
@@ -38,15 +53,6 @@ bool BranchPredictor::process(uint64_t branch_id, bool taken,
   stats_.total++;
   if (mispredicted)
     stats_.mispredictions++;
-
-  BranchSiteStats &site = site_stats_[branch_id];
-  if (site.total == 0) {
-    site.file = std::string(file);
-    site.line = line;
-  }
-  site.total++;
-  if (mispredicted)
-    site.mispredictions++;
 
   // Saturating update toward the observed direction.
   if (taken) {
@@ -63,19 +69,8 @@ bool BranchPredictor::process(uint64_t branch_id, bool taken,
 
 std::vector<BranchSiteStats>
 BranchPredictor::hot_mispredicts(size_t limit) const {
-  std::vector<BranchSiteStats> sites;
-  sites.reserve(site_stats_.size());
-  for (const auto &[id, s] : site_stats_)
-    sites.push_back(s);
-
-  std::sort(sites.begin(), sites.end(),
-            [](const BranchSiteStats &a, const BranchSiteStats &b) {
-              return a.mispredictions > b.mispredictions;
-            });
-
-  if (sites.size() > limit)
-    sites.resize(limit);
-  return sites;
+  return ranking::copy(ranking::top(site_stats_, limit,
+      ranking::by_source([](const auto &row) { return std::tie(row.mispredictions, row.total); })));
 }
 
 void BranchPredictor::reset() {

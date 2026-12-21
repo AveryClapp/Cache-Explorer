@@ -46,12 +46,20 @@ smoke checks. Do not expose it to untrusted users. In Preview, `/compare` and
 `/experiment` are intentionally unavailable in hosted sandbox mode; local Docker mode can
 exercise the multi-run executor with a rebuilt image. Each profile and variant
 starts a fresh container. Use deterministic programs. All runs share a deadline
-and output budget. Inspect `failures` for skipped or failed runs. A requested
+and output budget. Inspect `failures` for skipped or failed runs. Missing
+or inconsistent runtime counts exclude the run. A consistent event cap
+keeps partial results visible and suppresses experiment cycle deltas. A requested
 sandbox that cannot start stops server startup. Keep hosted multi-run access
 disabled until real container abuse and cancellation tests and an independent
 security review pass.
 
-Build the execution image before starting a hosted server:
+Run `npm test --prefix backend/server` for local checks of the Docker arguments,
+status messages, output limits, cancellation and cleanup. These tests use
+fixed child processes. To check the actual image and daemon, run
+`node --test tests/integration/sandbox-plan.test.mjs` on an isolated Docker
+test host with the production image built.
+
+Build the execution image before starting a hosted server.
 
 ```bash
 ./docker/build-image.sh

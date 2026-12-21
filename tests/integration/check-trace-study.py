@@ -24,7 +24,7 @@ L 0x2000 8 a.c:1 T3
 """
 result = study(trace, "--layout", "P,E", "--combine-stores", "4", "--speculative-prefetches", "--remote", "333")
 a, b = result["cores"]
-assert result["threads"] == [{"id": 2, "core": 0}, {"id": 3, "core": 1}]
+assert result["threads"] == [{"id": 2, "core": 0, "initialCore": 0}, {"id": 3, "core": 1, "initialCore": 1}]
 assert (a["fullLines"], a["mergedFragments"], a["flushes"]) == (1, 1, 1)
 assert (b["useful"], b["remoteFills"], b["summedServiceCycles"]) == (1, 1, 333)
 assert result["sockets"][0] == {"localBytes": 64, "crossSocketBytes": 64}
@@ -92,4 +92,55 @@ assert remote["cores"][0]["summedServiceCycles"] == 414
 too_many = "".join(f"L {page*4096:#x} 4 a.c:1 T1\n" for page in range(262145))
 study(too_many, error=True)
 study(too_many, "--interleave", error=True)
+assert b["savedDemandMisses"] == 1
+swapped = study(trace, "--layout", "P,E", "--pin", "2:1", "--pin", "3:0", "--interleave")
+assert swapped["pagePolicy"] == "interleaved"
+assert swapped["threads"] == [{"id": 2, "core": 1, "initialCore": 1}, {"id": 3, "core": 0, "initialCore": 0}]
+assert swapped["sockets"][1]["crossSocketBytes"] == 64
+for pin in ("2:2", "2:-1", "99:1", "2", "2:1:0"):
+    study(trace, "--layout", "PE", "--pin", pin, error=True)
+study(trace, "--pin", "2:0", "--pin", "2:1", error=True)
+demand = "L 0x0 4 a.c:1 T1\n"
+pollution = study(demand + evict + demand, "--layout", "P", "--speculative-prefetches")
+assert pollution["cores"][0]["addedDemandMisses"] == 1
+sweep = "".join(f"L {i*2048:#x} 8 a.c:1 T2\n" for i in range(9)) + demand.replace("T1","T2")
+for size, misses in ((16, 10), (32, 9)):
+    run = study(sweep, "--layout", "PE", "--pin", "2:1", "--e-l1-kib", str(size))
+    assert run["cores"][1]["l1KiB"] == size and run["cores"][1]["misses"] == misses
+study(trace, "--p-l1-kib", "7", error=True)
+candidate = "P1 0x0 64 a.c:1 T1\n"
+study(candidate + demand, "--wrong-path-prefetches", error=True)
+study("B 0x80 2 a.c:1 T1\n" + candidate + demand, "--wrong-path-prefetches", error=True)
+for taken in (0, 1):
+    branch = f"B 0x80 {taken} a.c:1 T1\n"
+    row = study(branch + candidate + demand, "--wrong-path-prefetches")["cores"][0]
+    assert row["savedDemandMisses"] == taken and row["misses"] == 1 - taken
+move = study(one_page * 3, "--layout", "P,E", "--move", "2:1")
+later = study(one_page * 3, "--layout", "P,E", "--move", "3:1")
+assert later["threads"] == move["threads"] == [dict(id=2, initialCore=0, core=1)]
+assert move["migrationHistory"] == [dict(event=2, thread=2, core=1)]
+assert later["migrationHistory"] == [dict(event=3, thread=2, core=1)]
+branches = "".join(f"B 0x80 1 a.c:1 T{i}\n" for i in range(1, 65537))
+study(branches + one_page, "--wrong-path-prefetches")
+study(branches + one_page.replace("T2", "T65537"), "--wrong-path-prefetches", error=True)
+assert move["migrations"] == 1 and move["cores"][1]["remoteFills"] == 1
+assert [c["accesses"] for c in move["cores"]] == [1, 2]
+for invalid in ("0:1", "1:1", "2:0", "2:2", "4:1"):
+    study(one_page * 3, "--layout", "PE", "--move", invalid, error=True)
+path = (branch + candidate + candidate.replace("0x0", "0x40") + demand) * 2
+bounded = study(path, "--wrong-path-prefetches", "--window", "1", "--predictor", "static-not-taken")
+assert bounded["mispredictions"] == 2 and bounded["cores"][0]["speculativeBytes"] == 64
+assert study(path, "--wrong-path-prefetches")["mispredictions"] == 1
+assert study(path, "--wrong-path-prefetches", "--predictor", "gshare")["mispredictions"] == 2
+dirty = study(demand.replace("L", "S") + evict, "--speculative-prefetches")["cores"][0]
+assert dirty["dirtyEvictionBytes"] == dirty["storeFillBytes"] == 64 and not dirty["loadFillBytes"]
+assert "transferGBps" not in dirty
+assert costed["cores"][0]["peerWritebackBytes"] == 64
+assert costed["cores"][0]["transferGBps"] == 1
+switched = study(demand.replace("0x0", "0x80") + branch + candidate + demand,
+                 "--wrong-path-prefetches", "--layout", "PE", "--move", "3:1")
+assert switched["cores"][1]["misses"] == 1 and not switched["cores"][1]["speculativeFills"]
+peer = study(demand.replace("L", "S") + demand.replace("T1", "T2") + evict,
+             "--layout", "PE", "--speculative-prefetches")["cores"][0]
+assert peer["peerWritebackBytes"] == 64 and not peer["dirtyEvictionBytes"]
 print("Trace study checks passed")

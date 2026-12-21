@@ -55,6 +55,57 @@ test('real containers honor variant defines and provide complete traces', async 
   }
 })
 
+test('the program sees effective isolation and cgroup v2 limits', async () => {
+  const result = await runInSandbox({ code: `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <net/if.h>
+#include <sys/statvfs.h>
+
+static void require_limit(const char *path, const char *expected) {
+  char line[64];
+  FILE *f = fopen(path, "r");
+  if (!f || !fgets(line, sizeof line, f) || strcmp(line, expected)) abort();
+  fclose(f);
+}
+
+static int restricted_caps(unsigned long long effective, unsigned long long bounding) {
+  return effective == 0 && bounding == 0;
+}
+
+int main(void) {
+  if (geteuid() != 65532 || getegid() != 65532) abort();
+  struct statvfs fs;
+  if (statvfs("/", &fs) || !(fs.f_flag & ST_RDONLY)) abort();
+  struct if_nameindex *interfaces = if_nameindex();
+  if (!interfaces) abort();
+  for (struct if_nameindex *it = interfaces; it->if_index; ++it)
+    if (strcmp(it->if_name, "lo")) abort();
+  if_freenameindex(interfaces);
+  FILE *status = fopen("/proc/self/status", "r");
+  char line[256];
+  int restricted = 0;
+  unsigned long long caps = 1, bounding = 1;
+  if (!status) abort();
+  while (fgets(line, sizeof line, status)) {
+    sscanf(line, "NoNewPrivs: %d", &restricted);
+    sscanf(line, "CapEff: %llx", &caps);
+    sscanf(line, "CapBnd: %llx", &bounding);
+  }
+  fclose(status);
+  if (!restricted || !restricted_caps(caps, bounding) || restricted_caps(0, 1)) abort();
+  require_limit("/sys/fs/cgroup/memory.max", "536870912\\n");
+  require_limit("/sys/fs/cgroup/memory.swap.max", "0\\n");
+  require_limit("/sys/fs/cgroup/pids.max", "50\\n");
+  require_limit("/sys/fs/cgroup/cpu.max", "100000 100000\\n");
+  return 0;
+}` })
+  assert.equal(JSON.parse(result.stdout).traceCompleteness.endMarker, true)
+  await verifyRunnerIdle()
+})
+
 test('output budget terminates a real sandbox and skips pending profiles', async () => {
   const report = await runSandboxPlan({ code }, ['educational', 'intel'], ['one:COUNT=8'],
     null, decorate, options => runInSandbox({ ...options, maxOutputBytes: 128 }))

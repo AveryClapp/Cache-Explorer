@@ -29,6 +29,9 @@ export function MemoryTiming({ result, baselineResult, diffMode }: MemoryTimingP
           )}
         </span>
       </div>
+      {!!result.coherence?.peerFills && (
+        <p>Latency unavailable. The model does not estimate transfer time between cores.</p>
+      )}
       {result.timing && !result.provenance?.fidelity.cacheSegments && (
         <TimingDisplay
           timing={result.timing}

@@ -84,6 +84,7 @@ jobs:
         run: |
           cmake --build backend/cache-simulator/build --target hardware-explorer-study
           python3 tests/integration/check-trace-study.py
+          python3 tests/integration/check-hierarchy.py
 
       - name: Check trace pipes, buffer boundaries and streaming output
         run: python3 tests/integration/check-trace-input.py backend/cache-simulator/build/cache-sim
@@ -138,12 +139,12 @@ jobs:
       - name: Summarize workload benchmark history
         if: always()
         run: |
-          if compgen -G "reports/workloads/workload-history*.json" > /dev/null; then
-            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history*.json \
+          if compgen -G "reports/workloads/workload-history.json" > /dev/null; then
+            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history.json \
               | tee reports/workloads/workload-history-summary.txt
-            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history*.json --json \
+            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history.json --json \
               > reports/workloads/workload-history-summary.json
-            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history*.json --html \
+            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history.json --html \
               > reports/workloads/workload-history-report.html
             {
               echo "### Workload benchmark history"

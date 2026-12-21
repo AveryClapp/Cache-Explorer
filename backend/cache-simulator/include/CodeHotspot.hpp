@@ -17,6 +17,7 @@ struct CodeHotspot {
   uint64_t victim_hits = 0;
   uint64_t l2_hits = 0;
   uint64_t l3_hits = 0;
+  uint64_t peer_fills = 0;
   uint64_t memory_accesses = 0;
 
   [[nodiscard]] double l1d_miss_rate() const {
@@ -27,7 +28,7 @@ struct CodeHotspot {
 class CodeHotspotTracker {
 public:
   void record(const TraceEvent &event, bool is_write, bool l1_hit,
-              bool l2_hit, bool l3_hit, bool victim_hit = false);
+              bool l2_hit, bool l3_hit, bool victim_hit = false, bool peer_fill = false);
   [[nodiscard]] std::vector<CodeHotspot>
   hottest(size_t limit = 100) const;
   void reset();

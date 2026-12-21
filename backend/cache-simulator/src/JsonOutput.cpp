@@ -119,7 +119,7 @@ const char* JsonOutput::coherence_state_char(CoherenceState state) {
 
 void JsonOutput::write_cache_state(std::ostream& out, const CacheLevel& cache,
                                    int core, bool first, bool multicore) {
-    const auto& sets = cache.get_sets();
+    const auto& sets = cache.get_sets(false);
     int num_sets = cache.get_num_sets();
     int assoc = cache.get_associativity();
 
@@ -132,11 +132,11 @@ void JsonOutput::write_cache_state(std::ostream& out, const CacheLevel& cache,
     bool first_line = true;
     for (int set = 0; set < num_sets; set++) {
         for (int way = 0; way < assoc; way++) {
-            const auto& line = sets[set][way];
             if (!first_line) out << ",";
             first_line = false;
 
-            if (line.valid) {
+            if (!sets[set].empty() && sets[set][way].valid) {
+                const auto& line = sets[set][way];
                 const char* state;
                 if (multicore) {
                     state = coherence_state_char(line.coherence_state);
@@ -209,36 +209,6 @@ void JsonOutput::write_timing_stats(std::ostream& out, const TimingStats& timing
     out << "      \"tlbMissPenalty\": " << latency.tlb_miss_penalty << "\n";
     out << "    }\n";
     out << "  },\n";
-}
-
-void JsonOutput::write_timing_stats_multicore(std::ostream& out,
-                                               const CacheStats& l1_total,
-                                               const CacheStats& l2,
-                                               const CacheStats& l3,
-                                               const LatencyConfig& latency) {
-    uint64_t l1_hit_cycles = l1_total.hits * latency.l1_hit;
-    uint64_t l2_hit_cycles = l2.hits * latency.l2_hit;
-    uint64_t l3_hit_cycles = l3.hits * latency.l3_hit;
-    uint64_t memory_cycles = l3.misses * latency.memory;
-    uint64_t total_cycles = l1_hit_cycles + l2_hit_cycles + l3_hit_cycles + memory_cycles;
-    uint64_t total_accesses = l1_total.hits + l1_total.misses;
-    double avg_latency = total_accesses > 0 ? static_cast<double>(total_cycles) / total_accesses : 0.0;
-
-    out << ",\"timing\":{"
-        << "\"totalCycles\":" << total_cycles << ","
-        << "\"avgLatency\":" << std::fixed << std::setprecision(2) << avg_latency << ","
-        << "\"breakdown\":{\"l1HitCycles\":" << l1_hit_cycles
-        << ",\"l2HitCycles\":" << l2_hit_cycles
-        << ",\"l3HitCycles\":" << l3_hit_cycles
-        << ",\"memoryCycles\":" << memory_cycles
-        << ",\"tlbMissCycles\":0},"
-        << "\"latencyConfig\":{"
-        << "\"l1Hit\":" << latency.l1_hit << ","
-        << "\"l2Hit\":" << latency.l2_hit << ","
-        << "\"l3Hit\":" << latency.l3_hit << ","
-        << "\"memory\":" << latency.memory << ","
-        << "\"tlbMissPenalty\":" << latency.tlb_miss_penalty
-        << "}}";
 }
 
 // ========== Execution Engine Statistics ==========
@@ -360,10 +330,16 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out << std::defaultfloat << std::setprecision(10);
     out << ",\"memorySystem\":{\"available\":true,\"model\":\"estimated\",\"demandAccesses\":" << evidence.accesses
         << ",\"dramDemandFills\":" << evidence.dram_fills << ",\"dramDemandFillBytes\":" << bytes
+        << ",\"loadFills\":" << evidence.dram_fills - evidence.store_fills
+        << ",\"storeFills\":" << evidence.store_fills
         << ",\"assumedMlp\":" << cfg.assumed_mlp << ",\"assumedBandwidthBytesPerCycle\":" << cfg.bandwidth_bytes_per_cycle
         << ",\"bandwidthServiceCycles\":" << service << ",\"pressureAvailable\":" << (available ? "true" : "false")
         << ",\"bandwidthPressure\":";
     if (available) out << pressure; else out << "null";
+    out << ",\"pressureWithoutDramStalls\":";
+    if (available && pipeline.total_cycles() > pipeline.dram_stall_cycles)
+        out << service / (pipeline.total_cycles() - pipeline.dram_stall_cycles);
+    else out << "null";
     out << ",\"saturationWarning\":" << (available && pressure >= 1 ? "true" : "false")
         << ",\"classification\":\"" << (!available ? "insufficient-instruction-trace" : pressure >= .8 ? "bandwidth-pressure" :
             pipeline.memory_stall_cycles() > pipeline.total_cycles() / 2 ? "latency-pressure" : "mixed") << "\""
@@ -378,29 +354,60 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     for (size_t i = 0; i < evidence.addresses.size(); ++i)
         out << (i ? "," : "") << '"' << hex_address(evidence.addresses[i]) << '"';
     out << "],\"windows\":[";
+    uint64_t last_demand = 0;
     for (const auto &w : evidence.windows) {
         if (!w.count) break;
+        last_demand = w.end_cycles;
         if (&w != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
         for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
-        out << "]}";
+        out << "],\"resident\":[";
+        for (size_t i = 0; i < w.probed; ++i) {
+            const auto &[a, b, c] = w.ways[i];
+            out << (i ? "," : "") << ((a >= 0) + 2 * (b >= 0) + 4 * (c >= 0));
+        }
+        out << "],\"ways\":[";
+        for (size_t i = 0; i < w.probed; ++i) {
+            const auto &[a, b, c] = w.ways[i];
+            out << (i ? ",[" : "[") << a << ',' << b << ',' << c << ']';
+        }
+        out << ']';
+        if (available) out << ",\"endCycles\":" << w.end_cycles;
+        out << '}';
     }
-    out << "]"
-        << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
+    out << "]";
+    if (available && evidence.accesses && pipeline.total_cycles() > last_demand)
+        out << ",\"trailingCycles\":" << pipeline.total_cycles() - last_demand;
+    out << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
         << "\"caveats\":[\"Capacity/conflict classes are the existing simulator heuristic, not counterfactual proof.\","
         << "\"Reuse gap counts intervening demand accesses, not unique-line stack distance; history is bounded.\","
         << "\"A same-set competitor is an observation, not proof of eviction causality.\","
         << "\"Prefetch lateness and pollution are unavailable: this model installs prefetches immediately.\"],\"lines\":[";
     bool first = true;
-    for (const auto& row : evidence.hottest()) {
+    for (const auto* entry : evidence.ranked()) {
+        const auto &row = *entry;
         if (!first) out << ',';
         first = false;
         const auto& sample = row.sample;
         out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"accesses\":" << row.accesses
             << ",\"misses\":" << row.misses << ",\"dramFills\":" << row.dram_fills << ",\"tlbMisses\":" << row.tlb_misses
-            << ",\"transitions\":[" << row.transitions[0] << ',' << row.transitions[1] << ',' << row.transitions[2]
-            << ',' << row.transitions[3] << ',' << row.transitions[4] << ']'
-            << ",\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
+            << ",\"transitions\":[";
+        for (size_t i = 0; i < row.transitions.size(); ++i) out << (i ? "," : "") << row.transitions[i];
+        if (row.accesses > 1000) {
+            std::array<unsigned, 5> counts{};
+            for (auto kind : row.recent) ++counts[kind];
+            // The first step has no preceding stride inside the selected range.
+            if (row.recent[(row.accesses - 1) % row.recent.size()] == 3) {
+                --counts[3];
+                ++counts[4];
+            }
+            out << "],\"recentTransitions\":[";
+            for (size_t i = 0; i < counts.size(); ++i) out << (i ? "," : "") << counts[i];
+        }
+        out << "],\"intervalMisses\":[";
+        for (size_t i = 0; i < evidence.windows.size() && evidence.windows[i].count; ++i)
+            out << (i ? "," : "") << row.interval_misses[i];
+        out << "],\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
             << ",\"unclassified\":" << row.unclassified << ",\"sample\":{\"address\":\"" << hex_address(sample.address)
             << "\",\"set\":" << sample.set << ",\"tag\":\"" << hex_address(sample.tag) << "\",\"hitLevel\":" << sample.hit_level
             << ",\"missClass\":\"" << sample.miss_class << "\",\"prefetched\":" << (sample.prefetched ? "true" : "false")
@@ -458,8 +465,11 @@ void JsonOutput::write_topology(std::ostream& out, const MultiCoreCacheSystem* c
         if (!first) out << ',';
         first = false;
         out << "{\"address\":\"" << hex_address(r.address) << "\",\"invalidatingWrites\":" << r.writes
+            << ",\"invalidatedCopies\":" << r.copies
             << ",\"accesses\":" << r.accesses << ",\"byCore\":[";
         for (size_t i = 0; i < r.by_core.size(); ++i) out << (i ? "," : "") << r.by_core[i];
+        out << "],\"invalidatedCopiesByWriter\":[";
+        for (size_t i = 0; i < r.invalidating_by_core.size(); ++i) out << (i ? "," : "") << r.invalidating_by_core[i];
         out << "]}";
     }
     out << "]}";
@@ -610,11 +620,14 @@ void JsonOutput::write_binary_attribution(
             << ",\"l1dMissRate\":" << std::fixed << std::setprecision(4)
             << hotspot.l1d_miss_rate()
             << ",\"l2Hits\":" << hotspot.l2_hits;
+        if (hotspot.peer_fills) out << ",\"peerFills\":" << hotspot.peer_fills;
         if (hotspot.victim_hits) out << ",\"victimHits\":" << hotspot.victim_hits;
         out << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses
-            << ",\"estimatedMemoryStallCycles\":"
-            << estimated_memory_stall_cycles(hotspot, config) << "}}";
+            << ",\"estimatedMemoryStallCycles\":";
+        if (hotspot.peer_fills) out << "null";
+        else out << estimated_memory_stall_cycles(hotspot, config);
+        out << "}}";
     }
     out << "]";
 }
@@ -773,7 +786,7 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
     out << "      \"cache\": {\n";
     const auto effective = shared_hierarchy ? InclusionPolicy::NINE : cfg.inclusion_policy;
     out << "        \"effectiveInclusion\": \"" << inclusion_policy_name(effective) << "\",\n";
-    out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.inclusion_policy) << "\",\n";
+    out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.preset_inclusion.value_or(cfg.inclusion_policy)) << "\",\n";
     out << "        \"levels\": {\n";
     write_cache_level_detail(out, "l1d", cfg.l1_data, false);
     write_cache_level_detail(out, "l1i", cfg.l1_inst, false);
@@ -831,13 +844,13 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
 
 // ========== Coherence Statistics ==========
 
-void JsonOutput::write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                       uint64_t false_sharing_events, bool limited, uint64_t forwards) {
+void JsonOutput::write_coherence_stats(std::ostream& out, const MultiCoreStats& stats) {
     out << "  \"coherence\": {\n";
-    out << "    \"invalidations\": " << invalidations << ",\n";
-    out << "    \"modifiedForwards\": " << forwards << ",\n";
-    if (limited) out << "    \"falseSharingLimited\": true,\n";
-    out << "    \"falseSharingEvents\": " << false_sharing_events << "\n";
+    out << "    \"invalidations\": " << stats.coherence_invalidations << ",\n";
+    out << "    \"modifiedForwards\": " << stats.modified_forwards << ",\n";
+    if (stats.peer_fills) out << "    \"peerFills\": " << stats.peer_fills << ",\n";
+    if (stats.false_sharing_limited) out << "    \"falseSharingLimited\": true,\n";
+    out << "    \"falseSharingEvents\": " << stats.false_sharing_events << "\n";
     out << "  },\n";
 }
 

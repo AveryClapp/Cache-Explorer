@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include "../include/TLB.hpp"
 
@@ -293,4 +294,5 @@ struct CacheHierarchyConfig {
   int bandwidth_bytes_per_cycle = 16; // Hypothetical service capacity, not measured GB/s.
   std::map<std::string, std::string> lab_overrides;
   size_t victim_lines = 0;
+  std::optional<InclusionPolicy> preset_inclusion{};
 };

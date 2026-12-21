@@ -68,6 +68,14 @@ static void predictors() {
 }
 static void translation_and_memory() {
     auto cfg = parse({"--config", "educational"}).cache_config;
+    TraceProcessor direct(cfg);
+    direct.process(*parse_trace_event("I 0x1000 4 a.c:1 T1"));
+    direct.process(*parse_trace_event("L 0x0 4 a.c:2 T1"));
+    const auto end = direct.get_pipeline_stats().total_cycles();
+    std::ostringstream serialized;
+    JsonOutput::write_memory_observations(serialized, direct);
+    assert(serialized.str().find("\"resident\":[7]") != std::string::npos);
+    assert(serialized.str().find("\"endCycles\":" + std::to_string(end) + "}") != std::string::npos);
     TraceProcessor baseline(cfg);
     cfg.dtlb.page_size = cfg.itlb.page_size = 2097152;
     cfg.assumed_mlp = 4;
@@ -90,6 +98,11 @@ static void translation_and_memory() {
     JsonOutput::write_memory_observations(json, baseline);
     assert(json.str().find("\"pressureAvailable\":false") != std::string::npos);
     assert(json.str().find("\"bandwidthPressure\":null") != std::string::npos);
+    TraceEvent isolated;
+    isolated.file = "main.c"; isolated.line = 7; isolated.address = 0x200040; isolated.size = 4;
+    baseline.process(isolated);
+    const auto fresh = baseline.get_memory_evidence().hottest().front().sample;
+    assert(!fresh.competing_address && fresh.competing_file.empty() && !fresh.competing_line);
     baseline.reset();
     assert(baseline.get_memory_evidence().hottest().empty());
     assert(baseline.get_memory_evidence().accesses == 0);
@@ -108,6 +121,11 @@ static void translation_and_memory() {
         for (auto n : w.touches) touches += n;
     }
     assert(count == 600 && touches == 16);
+    for (const auto &row : evidence.hottest(512)) {
+        assert(row.misses == 1);
+        for (size_t i = 0; i < row.interval_misses.size(); ++i)
+            assert(row.interval_misses[i] == (i == (row.line-1)/evidence.width));
+    }
     // Expiring reuse history must not reassign the first sixteen heatmap rows.
     TraceEvent event;
     event.size = 4; event.file = "many.c"; event.line = 1;
@@ -119,6 +137,10 @@ static void translation_and_memory() {
     baseline.process(event);
     assert(evidence.addresses.size() == 16 && evidence.addresses[3] == event.address);
     assert(evidence.windows[(evidence.accesses - 1) / evidence.width].touches[3] == 1);
+    const auto hottest = evidence.hottest(1).front();
+    uint64_t total = 0;
+    for (auto misses : hottest.interval_misses) total += misses;
+    assert(hottest.line == 1 && total == hottest.misses && hottest.interval_misses.back() == 0);
     MultiCoreCacheSystem cores(2, cfg.l1_data, cfg.l2, cfg.l3);
     for (int i = 0; i < 100; ++i) cores.write(0x8000, i % 2);
     const auto contention = cores.contention();

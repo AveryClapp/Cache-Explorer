@@ -97,7 +97,10 @@ public class HardwareExplorer extends GhidraScript {
             dialog.addCustomColumn(new AbstractComparableColumnDisplay<Double>() {
                 public Class<Double> getColumnClass() { return Double.class; }
                 public String getColumnName() { return name; }
-                public Double getColumnValue(AddressableRowObject row) { return ((Row)row).site().getAsJsonObject("metrics").get(name).getAsDouble(); }
+                public Double getColumnValue(AddressableRowObject row) {
+                    var value = ((Row)row).site().getAsJsonObject("metrics").get(name);
+                    return value.isJsonNull() ? null : value.getAsDouble();
+                }
             });
         }
         rows.sort(Comparator.comparingLong((Row row) -> metric(row, "l1dMisses")).reversed());

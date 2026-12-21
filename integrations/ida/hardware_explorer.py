@@ -86,7 +86,7 @@ class HotspotChooser(ida_kernwin.Choose):
         metrics = site["metrics"]
         return [ida_funcs.get_func_name(address) if function else "Unresolved function", site["location"]["rva"],
                 str(metrics["l1dMisses"]), str(metrics["accesses"]), f'{metrics["l1dMissRate"]:.2%}',
-                str(metrics["estimatedMemoryStallCycles"]), self.status.get(index, "function-exact" if function else "unresolved")]
+                "N/A" if metrics["estimatedMemoryStallCycles"] is None else str(metrics["estimatedMemoryStallCycles"]), self.status.get(index, "function-exact" if function else "unresolved")]
 
     def OnSelectLine(self, index):
         # Recheck the active IDB on every navigation, not just on initial import.

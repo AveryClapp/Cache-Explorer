@@ -12,6 +12,7 @@ Validate calibration evidence packets without running benchmarks.
 Options:
   --validate   Validate packets (default)
   --list       List bundled evidence packets
+  --require-coverage  Require measured cache and branch evidence for Intel, AMD and Apple
   --json       Emit JSON summary
   --help       Show this help
 
@@ -175,7 +176,7 @@ function matchesCommand(command, manifest, variants, ids, lookup) {
     else {
       const key = configs.includes(arg) ? 'config' : arg
       if (flags.has(key)) return false
-      if (configs.includes(arg) || arg === '--limit' || arg === '--sample') flags.set(key, args[++i])
+      if (configs.includes(arg) || ['--limit', '--sample', '--prefetch'].includes(arg)) flags.set(key, args[++i])
       else if (arg === manifest.example || arg === manifest.optLevel) flags.set(key, true)
       else return false
     }
@@ -183,12 +184,16 @@ function matchesCommand(command, manifest, variants, ids, lookup) {
   if (!flags.has(manifest.example) || !flags.has(manifest.optLevel) ||
       flags.get('--limit') !== String(manifest.limit) || (flags.has('--sample') && flags.get('--sample') !== '1') ||
       !flags.get('config') || lookup(flags.get('config'))?.id !== lookup(manifest.config)?.id) return false
-  const specs = [...ids].map(id => {
-    const defs = variants.get(id)?.defines ?? []
+  // An experiment applies one policy to every variant. Different policies
+  // require separate commands even when the variant names look correct.
+  const selected = [...ids].map(id => variants.get(id))
+  if (selected.some(v => !v || (v.prefetch || manifest.prefetch) !== flags.get('--prefetch')) ||
+      (flags.has('--prefetch') && !flags.get('--prefetch'))) return false
+  if (!experiment) return selected.length === 1 && JSON.stringify(defines) === JSON.stringify(selected[0].defines ?? [])
+  const specs = selected.map(({ id, defines: defs = [] }) => {
     return id + (defs.length ? ':' + defs.join(',') : '')
   })
-  if (experiment) return declared.length === specs.length && specs.every(spec => declared.includes(spec))
-  return ids.size === 1 && JSON.stringify(defines) === JSON.stringify(variants.get([...ids][0])?.defines ?? [])
+  return declared.length === specs.length && specs.every(spec => declared.includes(spec))
 }
 
 // Schema examples exercise parsing only. A measured claim must also identify
@@ -198,6 +203,13 @@ async function verifyMeasurement(packet, errors) {
   const { getHardwareProfile } = await import('../server/hardwareProfiles.js')
   requireString(errors, packet, 'machine.powerMode')
   requireString(errors, packet, 'benchmarkControls')
+  const source = packet.counterSource
+  if (typeof source.version !== 'string' || !source.version.trim() || /^record-|placeholder/i.test(source.version))
+    errors.push('Expected counter tool version')
+  for (const key of ['llvmPassSha256', 'runtimeSha256', 'simulatorSha256']) {
+    if (typeof toolchain[key] !== 'string' || !/^[0-9a-f]{64}$/i.test(toolchain[key]))
+      errors.push('Missing or invalid toolchain digest for ' + key)
+  }
   const profile = getHardwareProfile(packet.profileId)
   if (profile) packet.profileId = profile.id
   const generations = {
@@ -251,6 +263,19 @@ async function verifyMeasurement(packet, errors) {
       errors.push('Both compared variants must declare the same metric and relationship')
     }
     const key = relationship.metric
+    const inputs = source.metricCounters?.[key]
+    if (!Array.isArray(inputs) || !inputs.length || new Set(inputs).size !== inputs.length ||
+        !inputs.every(counter => source.counters.includes(counter))) {
+      errors.push('Missing or undeclared hardware counters for ' + key)
+    }
+    const scope = source.metricScope?.[key]
+    const metric = key.replace(/^levels\./, '')
+    const expectedScope = metric.startsWith('l1d.') ? 'demand-loads-and-stores'
+      : metric.startsWith('l2.') ? 'l2-demand-lookups'
+      : metric.startsWith('l3.') ? 'l3-demand-lookups'
+      : metric.startsWith('l1i.') ? 'instruction-fetches'
+      : metric.startsWith('execution.branchPrediction.') ? 'conditional-branches' : null
+    if (!expectedScope || scope !== expectedScope) errors.push('Counter population mismatch for ' + key)
     const observed = hardwareCounters[key]
     const predicted = simulator[key]
     const rate = /(?:hitRate|missRate)$/i.test(key)
@@ -264,7 +289,6 @@ async function verifyMeasurement(packet, errors) {
         (spec.config && getHardwareProfile(spec.config)?.id !== profile?.id)) {
       errors.push('Unverified workload variant: ' + variant)
     }
-    const metric = relationship.metric.replace(/^levels\./, '')
     if (!manifest.expectedRelationships.some(r =>
       r.metric.replace(/^levels\./, '') === metric && r.relationship === relationship.expected)) {
       errors.push('Relationship missing from workload manifest: ' + metric)
@@ -352,6 +376,11 @@ async function main() {
     return
   }
 
+  const requireCoverage = args.includes('--require-coverage')
+  const unknown = args.find(arg => arg.startsWith('-') &&
+    !['--json', '--list', '--validate', '--require-coverage'].includes(arg))
+  if (unknown) throw new Error('Unknown option: ' + unknown)
+  if (requireCoverage && list) throw new Error('--require-coverage cannot be combined with --list')
   const files = args.filter(arg => !arg.startsWith('--'))
   const selectedFiles = files.length > 0 ? files.map(file => resolve(file)) : await bundledEvidenceFiles()
 
@@ -386,7 +415,7 @@ async function main() {
         deviations: errors.length || fixture || !packet.subsystems.some(s => s.level >= 2) ? [] : packet.measurements.flatMap(m => {
           const metric = m.relationship.metric
           const delta = m.simulator[metric] - m.hardwareCounters[metric]
-          const name = metric.replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
+          const name = metric.replace(/^levels\.execution\./, 'execution.').replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
           return Number.isFinite(delta) ? [{ metric: name, variant: m.variant, delta }] : []
         }),
         measurements: Array.isArray(packet.measurements) ? packet.measurements.length : 0,
@@ -403,15 +432,29 @@ async function main() {
   }
 
   const coverage = coverageSummary(results)
+  const missingCoverage = []
+  for (const profileId of ['intel', 'amd', 'apple']) {
+    for (const [name, workload] of [['cacheHierarchy', 'image-blur-stencil'], ['branchPrediction', 'branch-pattern']]) {
+      if (!coverage.some(row => row.profileId === profileId && row.name === name && row.claim === 'calibrated')) {
+        missingCoverage.push({ profileId, name, suggestedWorkload: workload + '-' + profileId })
+      }
+    }
+  }
+  if (requireCoverage && missingCoverage.length) failed = true
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, errorsByProfile: errorSummary(results) }, null, 2))
+    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, missingCoverage, errorsByProfile: errorSummary(results) }, null, 2))
   } else {
     for (const result of results) {
       const status = result.ok ? 'ok  ' : 'fail'
       console.log(`${status} ${result.file}${result.fixture ? " (fixture only)" : ""}`)
       for (const error of result.errors) {
         console.log(`     ${error}`)
+      }
+    }
+    if (requireCoverage) {
+      for (const gap of missingCoverage) {
+        console.log(`Missing ${gap.profileId} ${gap.name} evidence. Suggested workload: ${gap.suggestedWorkload}`)
       }
     }
     if (coverage.length > 0) {

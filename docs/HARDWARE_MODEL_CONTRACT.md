@@ -94,9 +94,23 @@ For a controlled experiment with a trusted trace, run
 backend/cache-simulator/build/cache-sim --config custom --json --prefetch none --victim-lines 4 < events.trace
 ```
 
+To isolate placement effects at fixed geometry, replace `--victim-lines 4`
+with `--placement inclusive`, `--placement exclusive` or `--placement nine`.
+Only `nine` supports the separate victim buffer. Run the same input trace
+for each setting and inspect `profile.details.cache.effectiveInclusion`.
+
 This optional fully associative L1 data buffer holds 1–16 displaced lines.
 The default is off. A hit swaps the resident line back, preserving dirty
 state. It counts as an L1 miss and uses the L2 timing class without an L2
 request. Inspect `victimCache.hits` and `victimCache.misses` separately.
 Use a single-thread trace without segment caching or hardware overrides.
-No vendor profile assumes a physical buffer size.
+For an ARM sensitivity experiment select `--config rpi4` or `--config graviton`
+with `--prefetch none --victim-lines 4`. This explicitly switches the run to
+NINE placement. For a matched baseline use `--prefetch none --placement nine`
+without `--victim-lines` on the same preset. Vendor
+defaults stay unchanged. No physical victim-buffer size is assumed.
+
+In multicore runs a modified peer can retain a line evicted from both
+shared caches. Such a transfer refills the requester without a DRAM charge.
+Peer-only transfers have no separately calibrated latency. Binary hotspots
+report them as `peerFills` and streaming reports use level 6.

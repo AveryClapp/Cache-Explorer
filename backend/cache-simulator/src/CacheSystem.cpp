@@ -1,6 +1,26 @@
 #include "../include/CacheSystem.hpp"
 #include <algorithm>
 
+std::optional<bool> VictimCache::exchange(uint64_t base, const AccessInfo &displaced,
+                                          std::vector<uint64_t> &writebacks) {
+  if (!enabled()) return std::nullopt;
+  auto it = std::find_if(lines.begin(), lines.end(), [base](const Line &v) { return v.address == base; });
+  std::optional<bool> dirty;
+  if (it != lines.end()) {
+    ++hits_;
+    dirty = it->dirty;
+    lines.erase(it);
+  } else ++misses_;
+  if (displaced.had_eviction) {
+    if (lines.size() == capacity) {
+      if (lines.front().dirty) writebacks.push_back(lines.front().address);
+      lines.erase(lines.begin());
+    }
+    lines.push_back({displaced.evicted_address, displaced.was_dirty});
+  }
+  return dirty;
+}
+
 bool CacheSystem::handle_inclusive_eviction(uint64_t evicted_addr, CacheLevel &from_level) {
   prefetched_addresses.erase(evicted_addr);
   bool dirty = l1d.invalidate(evicted_addr, true);
@@ -103,22 +123,9 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
   }
   if (prefetch_data && l1_info.had_eviction) prefetched_addresses.erase(l1_info.evicted_address);
 
-  if (victim_capacity && &l1 == &l1d) {
-    auto it = std::find_if(victims.begin(), victims.end(), [base](const auto &v) { return v.address == base; });
-    const bool hit = it != victims.end();
-    if (hit) {
-      ++victim_hits;
-      if (it->dirty) l1.install(address, true);
-      victims.erase(it);
-    } else ++victim_misses;
-    if (l1_info.had_eviction) {
-      if (victims.size() == victim_capacity) {
-        if (victims.front().dirty) result.writebacks.push_back(victims.front().address);
-        victims.erase(victims.begin());
-      }
-      victims.push_back({l1_info.evicted_address, l1_info.was_dirty});
-    }
-    if (hit) {
+  if (victims.enabled() && &l1 == &l1d) {
+    if (auto dirty = victims.exchange(base, l1_info, result.writebacks)) {
+      if (*dirty) l1.install(address, true);
       // Use the L2 service class for pipeline timing, without charging an L2 demand.
       result.victim_hit = true;
       charge(latency_config.l2_hit, timing_stats.l2_hit_cycles);
@@ -142,7 +149,7 @@ SystemAccessResult CacheSystem::access_hierarchy(uint64_t address,
     }
     demote(l1_info, result.writebacks);
   } else {
-    if (l1_info.was_dirty && !victim_capacity) result.writebacks.push_back(l1_info.evicted_address);
+    if (l1_info.was_dirty && !victims.enabled()) result.writebacks.push_back(l1_info.evicted_address);
     auto demand = [&](CacheLevel &level) {
       const auto info = level.access(address, is_write);
       const bool dirty = inclusion_policy == InclusionPolicy::Inclusive && info.had_eviction &&
@@ -192,5 +199,5 @@ void CacheSystem::reset_stats() {
     l3_->reset_stats();
   }
   timing_stats.reset();
-  victim_hits = victim_misses = 0;
+  victims.reset_stats();
 }

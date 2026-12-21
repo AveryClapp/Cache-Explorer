@@ -1,4 +1,5 @@
 #include "include/MultiCoreTraceProcessor.hpp"
+#include "include/Ranking.hpp"
 
 #include <algorithm>
 #include <tuple>
@@ -33,11 +34,11 @@ void MultiCoreTraceProcessor::process_line_access(const TraceEvent &event,
     }
 
     code_hotspots.record(event, is_write, result.l1_hit, result.l2_hit,
-                         result.l3_hit);
+                         result.l3_hit, false, result.peer_fill);
 
     if (event_callback) {
         event_callback({result.l1_hit, result.l2_hit, result.l3_hit,
-                        line_addr, event.size, event.file, event.line, is_write, access_addr});
+                        line_addr, event.size, event.file, event.line, is_write, access_addr, result.peer_fill});
     }
 }
 
@@ -57,28 +58,11 @@ void MultiCoreTraceProcessor::process(const TraceEvent &event) {
 }
 
 std::vector<MultiCoreSourceStats> MultiCoreTraceProcessor::get_hot_lines(size_t limit) const {
-    // Keep only the best rows. Each row owns a thread set, so copying the
-    // entire map to display a handful of winners is particularly expensive.
-    const auto better = [](const auto *a, const auto *b) {
-        if (a->misses != b->misses) return a->misses > b->misses;
-        return std::tie(a->file, a->line) < std::tie(b->file, b->line);
-    };
-    std::vector<const SourceRow *> best;
-    best.reserve(std::min(limit, source_stats.size()));
-    for (const auto &[key, row] : source_stats) {
-        if (best.size() == limit) {
-            if (!limit || !better(&row, best.front())) continue;
-            std::pop_heap(best.begin(), best.end(), better);
-            best.pop_back();
-        }
-        best.push_back(&row);
-        std::push_heap(best.begin(), best.end(), better);
-    }
-    std::sort_heap(best.begin(), best.end(), better);
+    auto best = ranking::top(source_stats, limit, ranking::by_misses);
     std::vector<MultiCoreSourceStats> sorted;
     sorted.reserve(best.size());
     for (auto *row : best) {
-        sorted.push_back({row->file, row->line, row->hits, row->misses, {row->first_thread}});
+        sorted.push_back({std::string(row->file), row->line, row->hits, row->misses, {row->first_thread}});
         if (row->other_threads)
             sorted.back().threads.insert(row->other_threads->begin(), row->other_threads->end());
     }

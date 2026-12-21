@@ -10,13 +10,26 @@ python3 tests/integration/check-trace-study.py
 backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180 --remote 300 < events.trace
 ```
 
+Compare two placements by repeating the command with `--pin 2:1 --pin 3:0`.
+The first number is a trace thread ID. The second is the zero-based core
+index across all sockets. Other threads retain their original assignment.
+Duplicate thread bindings, missing threads and unknown cores are rejected.
+To migrate the thread issuing event 20 to core 1, use `--move 20:1`.
+Events are one-based and include instructions and branches. The thread must
+already have a placement. Each move drains pending stores on its old core.
+A move squashes unissued wrong-path candidates for that thread. Each placed
+thread reports its initial and final core. The ordered `migrationHistory`
+lists each triggering event, thread ID and destination core.
+Private caches stay with their cores and pages keep their homes.
+Override private L1 capacities with `--p-l1-kib` and `--e-l1-kib`.
+Each accepts powers of two between 1 and 256 KiB.
 Use `--interleave` to assign each 4 KiB page to its page number modulo
 the socket count. Compare the same mapping with first-touch placement.
 
 - Each letter denotes a core. Commas separate sockets. Threads map to cores
   round-robin in order of first data access or prefetch record. P and E select hypothetical
   32 KiB and 16 KiB eight-way private L1 caches with 64-byte lines. A store
-  invalidates peer copies. There is no migration, SMT, shared LLC, package power
+  invalidates peer copies. There is no SMT, shared LLC, package power
   model or vendor scheduler.
 - By default, a page belongs to the first socket that accesses any part of its 4 KiB.
   Each private demand miss goes directly to that home. Each socket records
@@ -40,7 +53,28 @@ the socket count. Compare the same mapping with first-touch placement.
   traces cannot reveal wrong-path addresses. A newly installed line is useful
   on its first demand hit, unused on eviction or invalidation, and pending if
   still resident. Displaced demand lines are potential pollution, not proven
-  additional misses. These fills do not establish page ownership.
+  additional misses. The demand-only shadow cache counts hits turned into
+  misses (`addedDemandMisses`) and misses turned into hits
+  (`savedDemandMisses`) for the same trace and invalidations. These fills do not establish page ownership.
+
+- Alternatively, `--wrong-path-prefetches` accepts prepared candidate
+  prefetch records directly after a branch in the same thread, before its
+  next data demand. It installs them only after a misprediction by a shared
+  1,024-entry bimodal predictor, initially weakly not taken. Use `--predictor`
+  to select `static-not-taken`, `gshare` or `btfnt` (requires target direction).
+  `--window N` allows the first N explicit candidates per wrong prediction.
+  Zero in the output means all candidates until the next demand or branch.
+  Supply candidate
+  addresses explicitly. The replay cannot reconstruct them, simulate a reorder
+  window or infer branch recovery latency.
+
+Each core separates load and store fills, explicit speculative fills and
+dirty evictions in bytes. Before a peer fills a dirty line, the owner writes
+it back to memory once (`peerWritebackBytes`). A later clean eviction adds
+no traffic. The model has no direct cache-to-cache forwarding. `transferGBps` divides their sum by the supplied
+duration for complete unsampled captures. This excludes invalidations, final
+dirty lines and protocol overhead. Socket demand rates exclude speculative
+traffic and dirty evictions.
 
 The model rejects known truncation and stops at two million events or line
 accesses, 262,144 pages or 65,536 thread IDs. A matching end marker (`completeTrailer`) only verifies

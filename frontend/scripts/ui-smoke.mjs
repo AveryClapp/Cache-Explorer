@@ -1869,6 +1869,7 @@ async function verifyInlineSplit(url) {
     const body = route.request().postDataJSON()
     requests.push(body)
     const result = mockResultWithContract()
+    result.hotLines = [{ file: 'main.c', line: 3, hits: 4, misses: 6, missRate: 0.6 }]
     result.summary = mockComparisonResult({ config: body.config, displayName: body.config, bottleneck: 'memory',
       hitRate: 0.93, cycles: body.optLevel === '-O2' ? 90000 : 120000, line: 3 }).summary
     result.provenance.fidelity = { ...result.provenance.fidelity, trace: 'full', sampleRate: 1, cacheSegments: false }
@@ -1940,12 +1941,35 @@ async function verifyInlineSplit(url) {
   await ref.selectOption('First trial')
   const download = page.waitForEvent('download', { timeout: 5000 })
   await report.getByRole('button', { name: 'CSV', exact: true }).click()
+  const numbered = report.getByLabel(/Replace run names/)
+  assert(await numbered.isChecked(), "Shared summaries should hide saved names by default")
+  for (const action of ['Copy report link', 'Copy Markdown']) {
+    await report.getByText(action).click()
+    const copied = await page.evaluate(() => window.__copiedText)
+    const text = action === 'Copy Markdown' ? copied : decodeURIComponent(copied)
+    assert(text.includes('Run 1') && !text.includes('First trial') && !text.includes('main.c'), 'numbered summaries')
+    if (action === 'Copy Markdown') {
+      assert(text.includes('| Run 1 | Run 2 | Run 3 |') && text.includes('120000 (+30000)'), 'numbered delta')
+    } else {
+      const runs = JSON.parse(text.split('#report=')[1])
+      assert(runs.map(r => r.values[0]).join(',') === '90000,120000,90000', 'saved reference first')
+    }
+  }
+  await numbered.uncheck()
+  await checkPrint(false)
+  const selected = await localReport()
+  assert(selected.includes('First trial') && selected.includes('120000 (+30000)') && !selected.includes('main.c'), 'saved reference HTML')
+  await report.getByLabel(/Include source changes/).check()
+  assert((await localReport()).includes('main.c:3'), 'source authorization applies to HTML')
+  await report.getByLabel(/Include source changes/).uncheck()
   const csv = readFileSync(await (await download).path(), 'utf8')
   assert(csv.startsWith('Metric,First trial,A,B\n') && csv.includes('(+30000)'), 'CSV follows the reference')
   await report.getByText('Done').click()
   await pair.locator('.export-menu summary').click()
   await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
   assert(!await choice.isChecked(), 'persisted summary needs new consent')
+  assert(await numbered.isChecked(), 'reopening restores private names')
+  await numbered.uncheck()
   await choice.check()
   await ref.selectOption('First trial')
   await report.getByText('Copy report link').click()
@@ -1996,7 +2020,14 @@ async function verifyInlineSplit(url) {
   await assertVisible(report.getByText(/name is in use/), 'reserved split label')
   page.once('dialog', d => d.accept('Last saved'))
   await report.getByText('Save B', { exact: true }).click()
+  await numbered.check()
   await report.getByText('Clear saved runs').click()
+  for (const action of ['Copy report link', 'Copy Markdown']) {
+    await report.getByText(action).click()
+    const raw = await page.evaluate(() => window.__copiedText)
+    const text = action === 'Copy Markdown' ? raw : decodeURIComponent(raw)
+    assert(!text.includes('Run 1') && (text.includes('| A |') || text.includes('"label":"A"')), 'clear restores split labels')
+  }
   // A single failed write puts this dialog in memory-only mode. A later
   // successful write must not resurrect stale history over another tab.
   await page.evaluate(() => {
@@ -2034,7 +2065,49 @@ async function verifyInlineSplit(url) {
   await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
   const appendix = report.getByRole('checkbox', { name: /Include source changes/ })
   assert(!await appendix.isChecked() && !await report.locator('pre').count(), 'source excluded by default')
+  async function localReport() {
+    const file = page.waitForEvent('download', { timeout: 5000 })
+    await report.getByRole('button', { name: 'HTML', exact: true }).click()
+    return readFileSync(await (await file).path(), 'utf8')
+  }
+  async function checkPrint(include) {
+    await page.evaluate(() => {
+      window.__printed = null
+      function capture(event) {
+        const frame = event.target
+        if (!(frame instanceof HTMLIFrameElement) || frame.title !== 'Printable comparison') return
+        document.removeEventListener('load', capture, true)
+        frame.contentWindow.print = () => {
+          window.__printed = frame.contentDocument.body.textContent
+          frame.contentWindow.dispatchEvent(new Event('afterprint'))
+        }
+      }
+      document.addEventListener('load', capture, true)
+    })
+    await report.getByRole('button', { name: 'Print / PDF' }).click()
+    await page.waitForFunction(() => window.__printed != null, null, { timeout: 5000 })
+    const printed = await page.evaluate(() => window.__printed)
+    assert(printed.includes('Run comparison') && printed.includes('edit 1') === include &&
+      printed.includes('main.c:3') === include, 'print source selection')
+    if (await ref.inputValue() === 'First trial') assert(printed.includes('First trial') &&
+      printed.includes('120000 (+30000)'), 'print selected reference')
+    assert(await page.locator('iframe[title="Printable comparison"]').count() === 0, 'print frame cleanup')
+  }
+  await checkPrint(false)
+  const plain = await localReport()
+  assert(!plain.includes('edit 0') && !plain.includes('main.c'), 'plain export excludes source')
   await appendix.check()
+  await checkPrint(true)
+  await appendix.uncheck()
+  await checkPrint(false)
+  await appendix.check()
+  const pdfPage = await browser.newPage()
+  try {
+    await pdfPage.setContent(await localReport())
+    assert((await pdfPage.locator('pre').first().innerText()).includes('edit 1'), 'source in local HTML')
+    assert(await pdfPage.locator('pre .syntax-comment').count() >= 2, 'local source highlighting')
+    assert((await pdfPage.pdf()).subarray(0, 5).toString() === '%PDF-', 'print-ready report')
+  } finally { await pdfPage.close() }
   const span = await report.locator('pre').first().innerText()
   assert(span.includes('edit 0') && span.includes('edit 1'), 'local source comparison')
   await report.getByText('Copy report link').click()

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,7 @@ struct SimulatorOptions {
     int num_cores = 0;  // 0 = auto-detect from trace
     PrefetchPolicy prefetch_policy = PrefetchPolicy::NONE;
     int victim_lines = 0;
+    std::optional<InclusionPolicy> placement;
     int prefetch_degree = 2;
     bool verbose = false;
     bool json_output = false;

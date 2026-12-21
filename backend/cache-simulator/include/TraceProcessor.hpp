@@ -17,8 +17,7 @@
 #include "SourceRows.hpp"
 #include "TraceEvent.hpp"
 
-struct SourceStats {
-  std::string file;
+struct SourceCounters {
   uint32_t line;
   uint64_t hits = 0;
   uint64_t misses = 0;
@@ -34,6 +33,10 @@ struct SourceStats {
   [[nodiscard]] uint64_t total_stall_cycles() const {
     return memory_stall_cycles + frontend_stall_cycles + branch_stall_cycles;
   }
+};
+
+struct SourceStats : SourceCounters {
+  std::string file;
 };
 
 struct SourceAnnotation {
@@ -60,6 +63,8 @@ struct BottleneckSummary {
   bool has_top_source = false;
 };
 
+class TraceBatch;
+
 class TraceProcessor {
 private:
   CacheSystem cache;
@@ -67,11 +72,16 @@ private:
   PipelineModel pipeline;
   CodeHotspotTracker code_hotspots;
   MemoryEvidence memory_evidence;
-  SourceRows<SourceStats> source_stats;
+  struct SourceRow : SourceCounters {
+    std::string_view file;
+  };
+  SourceRows<SourceRow> source_stats;
+  static std::vector<SourceStats> materialize(const std::vector<const SourceRow *> &rows);
   std::function<void(const EventResult &)> event_callback;
 
   AccessTracker accesses;
 
+  void process_event(const TraceEvent &event);
   // Helper to process a single cache line access
   void process_line_access(const TraceEvent &event, const CacheLineAccess &access,
                            uint32_t instructions);
@@ -81,16 +91,20 @@ public:
 
   void set_event_callback(std::function<void(const EventResult &)> cb);
 
-  void enable_prefetching(PrefetchPolicy policy, int degree = 2);
-  void disable_prefetching();
-  [[nodiscard]] bool is_prefetching_enabled() const;
-  [[nodiscard]] PrefetchPolicy get_prefetch_policy() const;
-  [[nodiscard]] const PrefetchStats &get_prefetch_stats() const;
+  void enable_prefetching(PrefetchPolicy policy, int degree = 2) { cache.enable_prefetching(policy, degree); }
+  void disable_prefetching() { cache.disable_prefetching(); }
+  [[nodiscard]] bool is_prefetching_enabled() const { return cache.is_prefetching_enabled(); }
+  [[nodiscard]] PrefetchPolicy get_prefetch_policy() const { return cache.get_prefetch_policy(); }
+  [[nodiscard]] const PrefetchStats &get_prefetch_stats() const { return cache.get_prefetch_stats(); }
 
   void process(const TraceEvent &event);
+  void drain(TraceBatch &batch);
 
-  [[nodiscard]] HierarchyStats get_stats() const;
-  const MemoryEvidence& get_memory_evidence() const { return memory_evidence; }
+  [[nodiscard]] HierarchyStats get_stats() const { return cache.get_stats(); }
+  const MemoryEvidence& get_memory_evidence() const {
+    memory_evidence.snapshot_pending(cache, pipeline);
+    return memory_evidence;
+  }
 
   [[nodiscard]] std::vector<SourceStats> get_hot_lines(size_t limit = 10) const;
   // Top lines by each per-line metric (L1 misses, memory misses, stall
@@ -104,7 +118,7 @@ public:
   void reset();
 
   // Access to cache system for visualization
-  [[nodiscard]] const CacheSystem &get_cache_system() const;
+  [[nodiscard]] const CacheSystem &get_cache_system() const { return cache; }
 
   // Performance: enable fast mode (disables 3C miss classification)
   void set_fast_mode(bool enable) { cache.set_fast_mode(enable); }
@@ -116,10 +130,10 @@ public:
   [[nodiscard]] const MemoryIntrinsicStats &get_memory_intrinsic_stats() const { return accesses.memory; }
 
   // Execution-engine model getters (branch prediction + OoO pipeline)
-  [[nodiscard]] const BranchPredictionStats &get_branch_prediction_stats() const;
+  [[nodiscard]] const BranchPredictionStats &get_branch_prediction_stats() const { return branch_predictor.stats(); }
   [[nodiscard]] std::vector<BranchSiteStats>
   get_branch_hot_mispredicts(size_t limit = 10) const;
-  [[nodiscard]] PipelineStats get_pipeline_stats() const;
+  [[nodiscard]] PipelineStats get_pipeline_stats() const { return pipeline.finish(); }
   [[nodiscard]] BottleneckSummary get_bottleneck_summary() const;
   [[nodiscard]] std::vector<SourceAnnotation>
   get_source_annotations(size_t limit = 12) const;

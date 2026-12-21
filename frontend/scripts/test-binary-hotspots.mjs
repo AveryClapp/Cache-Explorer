@@ -23,6 +23,14 @@ assert.equal(groupHotspots(bundle, bundle.images[0].id, '', 'l1dMisses').length,
 assert.equal(groupHotspots(bundle, bundle.images[0].id, 'update', 'accesses')[0].sites.length, 1)
 assert.equal(groupHotspots(bundle, bundle.images[1].id, '', 'accesses')[0].name, 'Unresolved function')
 const reject = (mutate) => { const copy = structuredClone(bundle); mutate(copy); assert.throws(() => validateBundle(copy)) }
+const mixed = fixtureAnalysis()
+mixed.codeHotspots[0].metrics = { ...mixed.codeHotspots[0].metrics, peerFills: 1 }
+const peer = importBinaryProfile(JSON.stringify(mixed))
+assert.equal(peer.codeHotspots[0].metrics.estimatedMemoryStallCycles, null)
+assert.equal(validateBundle(JSON.parse(JSON.stringify(peer))).codeHotspots[0].metrics.peerFills, 1)
+assert.equal(groupHotspots(peer, peer.images[0].id, '', 'estimatedMemoryStallCycles')[1].metrics.estimatedMemoryStallCycles, null)
+reject(b => b.codeHotspots[0].metrics.estimatedMemoryStallCycles = null)
+reject(b => b.codeHotspots[0].metrics.peerFills = 1)
 reject(b => b.schemaVersion = 2)
 reject(b => b.capture.addressWidth = 64)
 reject(b => b.images[0].sha256 = 'c'.repeat(64))

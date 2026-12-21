@@ -5,25 +5,20 @@
 #include "CoherenceState.hpp"
 
 struct CacheLine {
-  // 8-byte aligned members first
-  uint64_t tag = 0;              // 8 bytes
-  uint64_t lru_time = 0;         // 8 bytes
-  // Pack small members together (4 bytes total + 4 padding)
-  CoherenceState coherence_state = CoherenceState::Invalid;  // 4 bytes (enum class)
-  uint8_t rrip_value = 3;        // 1 byte
-  bool valid = false;            // 1 byte
-  bool dirty = false;            // 1 byte
-  // 1 byte padding to align to 4
-  // Total: 24 bytes
+  uint64_t tag = 0;
+  // Even 2M two-sided copies at 262144 lines per side need only 40
+  // counter bits before secondary traffic. Keep the full address tag.
+  uint64_t lru_time : 56;
+  CoherenceState coherence_state : 3;
+  uint8_t rrip_value : 2;
+  bool valid : 1;
+  bool dirty : 1;
 
-  void reset() {
-    tag = 0;
-    lru_time = 0;
-    coherence_state = CoherenceState::Invalid;
-    rrip_value = 3;
-    valid = false;
-    dirty = false;
-  }
+  CacheLine() : lru_time(0), coherence_state(CoherenceState::Invalid),
+                rrip_value(3), valid(false), dirty(false) {}
+
+  void reset() { *this = {}; }
 };
 
-static_assert(sizeof(CacheLine) <= 24, "CacheLine should be <= 24 bytes");
+// Bit-field layout is compiler dependent. Never serialize this representation.
+static_assert(sizeof(CacheLine) <= 24);

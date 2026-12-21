@@ -110,13 +110,15 @@ the order you saved them, followed by the active runs. Switching the reference
 leaves this chart in place. Partial runs have no bar. In baseline mode, check **Baseline**
 to include it alongside the current result.
 
-**Copy report link** puts the visible labels and summaries in the URL fragment.
+**Copy report link** puts the comparison summaries in the URL fragment.
 It does not upload the program, require sign-in or expire. Treat the link as
 public, including any labels you typed. A recipient sees a static, unverified
 summary without running the program. **Clear saved runs** clears local history
-only. To produce a PDF, download HTML, open it and choose Print → Save as PDF.
+only. Links and Markdown use numbers for saved runs by default. Uncheck
+**Replace run names with numbers** to include their labels. Settings and metrics remain visible. **Print / PDF** opens
+the browser print dialog. Choose Save as PDF or download standalone HTML.
 
 For a fresh split, select **Include source changes and hot lines** to add a
-local HTML appendix. It shows the full span between the first and last change
+local HTML and print appendix. It shows the full span between the first and last change
 in each modified file. Treat that HTML and any PDF made from it as source code.
 Links, saved summaries, CSV and Markdown exclude this appendix.
