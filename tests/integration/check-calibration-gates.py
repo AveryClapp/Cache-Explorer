@@ -134,6 +134,13 @@ class CalibrationGates(unittest.TestCase):
         for row in packet["measurements"]:
             row["command"] = f"cache-explore {args} --config intel --prefetch {row['variant']}"
         workload["command"] = packet["measurements"][0]["command"]
+        for scope in ({}, {metric: "demand-loads-and-stores"}):
+            packet["counterSource"]["metricScope"] = scope
+            path.write_text(json.dumps(packet))
+            rejected = subprocess.run([CHECK, "--json", path], capture_output=True)
+            self.assertEqual(rejected.returncode, 1)
+            self.assertIn(b"Counter population mismatch", rejected.stdout)
+        packet["counterSource"]["metricScope"] = {metric: "l2-demand-lookups"}
         path.write_text(json.dumps(packet))
         accepted = subprocess.run([CHECK, "--json", path], capture_output=True)
         self.assertEqual(accepted.returncode, 0, accepted.stdout)

@@ -3,23 +3,15 @@
 import argparse
 import difflib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from trace_evidence import full_trace, selected_clang, trace_environment
 
-CLANG = os.environ.get("CACHE_EXPLORER_CC", "clang")
+CLANG = selected_clang()
 CLI = Path(__file__).resolve().with_name("cache-explore")
 HEADER = re.compile(rb"for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*0\s*;\s*\1\s*<\s*(?:[1-9]\d*|[A-Z_]\w*)\s*;\s*(?:\1\s*\+\+|\+\+\s*\1)\s*\)")
-
-
-def trace_environment():
-    # Do not inherit instrumentation filters, sampling, or alternate artifacts.
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HARDWARE_EXPLORER_", "CACHE_EXPLORER_"))}
-    env["HARDWARE_EXPLORER_LOCAL_PASS_ONLY"] = "1"
-    return env
 
 
 def walk(node):
@@ -133,16 +125,9 @@ def verify(files, config, changed_lines):
                                       env=dict(trace_environment(), HARDWARE_EXPLORER_CC=CLANG),
                                       timeout=60)
         result = json.loads(raw)
-        trace = result["traceCompleteness"]
-        provenance = result.get("provenance", {})
-        fidelity = provenance.get("fidelity", {})
-        compiler = provenance.get("toolchain", {}).get("compiler", {})
-        if (fidelity.get("trace") != "full" or fidelity.get("sampleRate") != 1 or fidelity.get("cacheSegments")
-                or compiler.get("optLevel") != "-O0" or not compiler.get("path")
-                or not Path(compiler["path"]).samefile(CLANG)
-                or result["events"] != trace["eventsEmitted"] or result["events"] != trace["eventsObserved"]
-                or not trace["endMarker"] or trace["limitReached"] or trace.get("countMismatch")
-                or not result["events"] or not result.get("summary", {}).get("estimatedCycles")):
+        compiler = result["provenance"]["toolchain"]["compiler"]
+        if (not full_trace(result) or compiler.get("optLevel") != "-O0" or not compiler.get("path")
+                or not Path(compiler["path"]).samefile(CLANG) or not result.get("summary", {}).get("estimatedCycles")):
             raise ValueError("neither comparison nor ranking is valid without complete execution estimates")
         observed = {row["line"] for row in result["subsystems"]["cacheEvidence"]["lines"]
                     if row["accesses"] and Path(row["file"]).name == path.name}

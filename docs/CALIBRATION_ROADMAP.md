@@ -190,6 +190,8 @@ relationship metric in `counterSource.metricCounters` to its nonempty list of
 declared counter names. Use the same keys in `counterSource.metricScope`.
 L1 data metrics require `demand-loads-and-stores`, including both misses
 and accesses across reads and writes. Load-only counters cannot validate
-a mixed trace. Branch prediction requires `conditional-branches`.
+a mixed trace. L1I requires `instruction-fetches`. L2 and L3 require
+`l2-demand-lookups` and `l3-demand-lookups` respectively, counting only
+demands reaching that level. Branch prediction requires `conditional-branches`.
 These declarations describe the population. Reviewers still need to
 verify the event semantics, raw counts and artifact identities on the host.

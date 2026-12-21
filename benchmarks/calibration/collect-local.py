@@ -10,11 +10,14 @@ import re
 import shutil
 from statistics import median
 import subprocess
+import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "backend/scripts/cache-explore"
+sys.path.insert(0, str(CLI.parent))
+from trace_evidence import full_trace, trace_environment
 # Only these trusted, checked-in programs and compiler defines are executable.
 CASES = {
     "image-blur-stencil": ("image_blur.c", [
@@ -26,14 +29,6 @@ CASES = {
         ("alternating", ["RUN_ALTERNATING=1"], b"100000\n"),
     ]),
 }
-
-
-def trace_environment():
-    # Do not inherit instrumentation filters, sampling, or alternate artifacts.
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HARDWARE_EXPLORER_", "CACHE_EXPLORER_"))}
-    env["HARDWARE_EXPLORER_LOCAL_PASS_ONLY"] = "1"
-    return env
 
 
 def measure(binary, expected, stats=None):
@@ -71,10 +66,8 @@ def validate(result, compiler, config, flags):
     tools = result["provenance"]["toolchain"]
     tool = tools["compiler"]
     hashes = {k: tools[k]["sha256"] for k in ("instrumentationPass", "runtime", "simulator")}
-    if (not trace["endMarker"] or trace["limitReached"] or trace.get("countMismatch")
+    if (not full_trace(result)
             or not all(re.fullmatch("[0-9a-f]{64}", digest or "") for digest in hashes.values())
-            or not events or events != trace["eventsEmitted"] or events != trace["eventsObserved"]
-            or fidelity["trace"] != "full" or fidelity["sampleRate"] != 1 or fidelity["cacheSegments"]
             or tool.get("defines", []) != flags or fidelity["eventLimit"] != 2000000
             or tool["optLevel"] != "-O2" or not Path(tool["path"]).samefile(compiler)
             or result["profile"]["id"] != config):

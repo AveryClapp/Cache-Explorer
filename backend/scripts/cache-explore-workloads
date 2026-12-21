@@ -236,6 +236,8 @@ function runVariant(workload, variant, variantTimeoutMs) {
   const start = Date.now()
   const result = spawnSync(join(projectRoot(), 'backend', 'scripts', 'cache-explore'), argsForVariant(workload, variant), {
     cwd: projectRoot(),
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(CACHE|HARDWARE)_EXPLORER_(INSTRUMENT_ONLY|EXCLUDE)$/.test(key))),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     timeout: variantTimeoutMs > 0 ? variantTimeoutMs : undefined,

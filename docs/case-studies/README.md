@@ -4,6 +4,12 @@ These examples use LLVM 21 on macOS with the repository's Preview simulator.
 Numbers are observations from complete traces. They do not measure wall-clock
 speedups. Absolute counts can vary across toolchains, layout and scheduling.
 
+Run `python3 tests/integration/check-case-studies.py` to verify the BVH,
+particle and join kernels below. The script also alternates seven native
+trials per layout and checks every checksum. `medianProcessWallNs` includes
+startup and output. Small kernels can spend most of that time launching.
+Use the raw samples to judge noise before interpreting any difference.
+
 ## Image processing · keep the stencil, change traversal
 
 [image_blur.c](../../examples/image_blur.c) computes the same 3×3 blur in two

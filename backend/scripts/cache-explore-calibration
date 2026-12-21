@@ -271,8 +271,11 @@ async function verifyMeasurement(packet, errors) {
     const scope = source.metricScope?.[key]
     const metric = key.replace(/^levels\./, '')
     const expectedScope = metric.startsWith('l1d.') ? 'demand-loads-and-stores'
+      : metric.startsWith('l2.') ? 'l2-demand-lookups'
+      : metric.startsWith('l3.') ? 'l3-demand-lookups'
+      : metric.startsWith('l1i.') ? 'instruction-fetches'
       : metric.startsWith('execution.branchPrediction.') ? 'conditional-branches' : null
-    if (expectedScope && scope !== expectedScope) errors.push('Counter population mismatch for ' + key)
+    if (!expectedScope || scope !== expectedScope) errors.push('Counter population mismatch for ' + key)
     const observed = hardwareCounters[key]
     const predicted = simulator[key]
     const rate = /(?:hitRate|missRate)$/i.test(key)
