@@ -42,6 +42,11 @@ if(WIN32)
   target_compile_definitions(hardware-explorer-symbolize-pdb PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../benchmarks/continuous.cpp")
+  add_executable(continuous-replay EXCLUDE_FROM_ALL ../../benchmarks/continuous.cpp)
+  target_link_libraries(continuous-replay CacheSimulator)
+endif()
+
 # Tests
 
 include(CTest)

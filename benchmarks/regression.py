@@ -14,10 +14,11 @@ import tempfile
 import time
 
 
-def workload(path, pattern, count, seed):
+def workload(path, pattern, count, seed, sets=None):
     rng = random.Random(seed)
     # Independent 1 KiB, two-way LRU reference for the educational preset.
-    sets = [[] for _ in range(8)]
+    if sets is None:
+        sets = [[] for _ in range(8)]
     hits = accesses = 0
     with path.open("w") as stream:
         for i in range(count):
@@ -57,6 +58,8 @@ def run(binary, path, count, pattern, expected):
     with path.open("rb") as trace, tempfile.TemporaryFile() as output:
         cmd = [binary, "--config", "educational", "--json", "--prefetch", "none",
                "--cores", "2" if pattern == "sharing" else "1"]
+        if count > 1_000_000:
+            cmd = [binary.with_name("continuous-replay"), path]
         start = time.perf_counter()
         with subprocess.Popen(cmd, stdin=trace, stdout=output) as proc:
             _, status, usage = os.wait4(proc.pid, 0)
@@ -116,8 +119,7 @@ def main():
         # A translated Python process reports x86_64 even on Apple Silicon.
         if subprocess.check_output(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], text=True).strip() == "1":
             host = "arm64"
-    target = host
-    for key, binary in binaries.items():
+    def architecture(binary):
         arch = host
         if sys.platform == "darwin":
             slices = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
@@ -127,9 +129,19 @@ def main():
                 arch = elf_arch(binary)
             except ValueError as error:
                 parser.error(str(error))
-        if key == "base" and arch != target:
-            parser.error("base and candidate must target the same architecture")
-        target = arch
+        return arch
+
+    target = architecture(binaries["candidate"])
+    if args.base and architecture(binaries["base"]) != target:
+        parser.error("base and candidate must target the same architecture")
+    if args.long:
+        runners = [binary.with_name("continuous-replay") for binary in binaries.values()]
+        if not all(runner.is_file() for runner in runners):
+            parser.error("--long requires continuous-replay beside each simulator")
+        if args.base and runners[0].samefile(runners[1]):
+            parser.error("paired --long requires distinct continuous-replay executables")
+        if any(architecture(runner) != target for runner in runners):
+            parser.error("continuous-replay must target the same architecture as cache-sim")
     translated = target != host
     report.update(timestamp=datetime.now(timezone.utc).isoformat(), commit=os.getenv("GITHUB_SHA", "local"),
                   host_arch=host, target_arch=target, translated=translated,
@@ -148,17 +160,24 @@ def main():
         for pattern, count in cases:
             path = Path(tmp) / "replay.trace"
             chunk = min(count, 1000000)
-            expected = workload(path, pattern, chunk, args.seed)
+            if count > chunk:
+                # Exact chunk repetition leaves each LRU set in the same order
+                # after every pass. The second pass represents all warm passes.
+                sets = [[] for _ in range(8)]
+                accesses, cold = workload(path, pattern, chunk, args.seed, sets)
+                _, warm = workload(path, pattern, chunk, args.seed, sets)
+                expected = (100 * accesses, cold + 99 * warm)
+            else:
+                expected = workload(path, pattern, chunk, args.seed)
             trials = {k: [] for k in binaries}
             repeats = 1 if count > chunk else args.runs
             invalid = None
-            for trial in range(repeats + 1):
+            for trial in range(int(count > chunk), repeats + 1):
                 for key in (reversed(binaries) if trial % 2 else binaries):
                     if key == "base" and invalid:
                         continue
                     try:
-                        samples = [run(binaries[key], path, chunk, pattern, expected)
-                                   for _ in range(count // chunk if trial else 1)]
+                        sample = run(binaries[key], path, count, pattern, expected)
                     except (ValueError, KeyError, RuntimeError) as error:
                         if key != "base":
                             raise
@@ -166,8 +185,10 @@ def main():
                         print("Skipping invalid baseline:", error, file=sys.stderr)
                         continue
                     if trial:
-                        trials[key].append((sum(s[0] for s in samples), peak_rss(samples)))
+                        trials[key].append(sample)
             case = {"pattern": pattern, "events": count, "chunk": chunk}
+            if count > chunk:
+                case["mode"] = "continuous"
             for key, samples in trials.items():
                 if key == "base" and invalid:
                     case["base_error"] = invalid
@@ -177,12 +198,14 @@ def main():
                 duration = median(s[0] for s in samples)
                 case[key] = {"seconds": duration, "events_per_second": round(count / duration),
                              "peak_rss_bytes": peak_rss(samples)}
+            if args.long and case["candidate"]["seconds"] > {10_000: .1, 1_000_000: 5, 100_000_000: 300}[count]:
+                failures.append(f"{count} event {pattern} replay exceeded the nightly time budget")
             if args.base and not invalid:
                 ratio = case["candidate"]["seconds"] / case["base"]["seconds"]
                 case["time_ratio"] = ratio
                 # Process startup dominates the 10K probes. Only gate sustained replay.
-                if count == 1000000 and repeats >= 3 and ratio > 1.20:
-                    failures.append("1M replay more than 20% slower")
+                if count == 1000000 and repeats >= 3 and ratio > 1.10:
+                    failures.append("1M replay more than 10% slower")
                 base_rss = case["base"]["peak_rss_bytes"]
                 candidate_rss = case["candidate"]["peak_rss_bytes"]
                 rss_ratio = candidate_rss / base_rss if base_rss and candidate_rss else None

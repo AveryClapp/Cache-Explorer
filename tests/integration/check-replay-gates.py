@@ -13,11 +13,11 @@ bench = Path(__file__).resolve().parents[2] / "benchmarks"
 main = runpy.run_path(str(bench / "regression.py"))["main"]
 
 
-def check(missing=None):
+def check(missing=None, candidate_time=1):
     def measure(binary, path, count, pattern, expected):
         if count == 1_000_000 and binary == missing:
             return 1, next(readings)
-        return 1, 120 if binary == candidate else 100
+        return (candidate_time, 120) if binary == candidate else (1, 100)
 
     candidate, base = (bench / name for name in ("regression.py", "replay_history.py"))
     readings = iter([100, 0, 100, 100])  # warm-up, then three measured trials
@@ -28,15 +28,19 @@ def check(missing=None):
         try:
             main()
         except SystemExit as error:
-            assert missing and "peak RSS unavailable" in str(error), error
+            if candidate_time > 1.1:
+                assert "10% slower" in str(error)
+            else:
+                assert missing and "peak RSS unavailable" in str(error), error
         else:
-            assert missing is None
+            assert missing is None and candidate_time <= 1.1
     report = json.loads(output.getvalue())
     assert report["cases"][-1]["peak_rss_ratio"] == (None if missing else 1.2)
     return report
 
 
-check()
+check(candidate_time=1.1)
+check(candidate_time=1.11)
 check(bench / "replay_history.py")
 with TemporaryDirectory() as folder:
     arch = main.__globals__["elf_arch"]
@@ -55,9 +59,26 @@ with TemporaryDirectory() as folder:
             assert exc.code == 2 and "same architecture" in err.getvalue()
         else:
             raise AssertionError("accepted incompatible ELF targets")
+    runner = path.parent / "continuous-replay"
+    runner.write_bytes(path.read_bytes())
+    paired = ["regression", "--long", str(path), "--base", str(runner)]
+    with patch.object(sys, "argv", paired), patch.object(sys, "platform", "linux"), redirect_stderr(StringIO()) as err:
+        try:
+            main()
+        except SystemExit as exc:
+            assert exc.code == 2 and "distinct continuous-replay" in err.getvalue()
+        else:
+            raise AssertionError("accepted identical continuous runners")
     report = check(bench / "regression.py")
     assert report["target_arch"] == "aarch64"
     path = Path(folder) / "replay.json"
     path.write_text(json.dumps(report))
     subprocess.run([sys.executable, bench / "replay_history.py", path], cwd=folder, check=True)
     assert "Unavailable" in path.with_name("history.html").read_text()
+
+if len(sys.argv) > 1:
+    with TemporaryDirectory() as folder:
+        trace = Path(folder) / "warm.trace"
+        trace.write_text("L 0x1000 8 ref.c:1 T1\n")
+        data = json.loads(subprocess.check_output([sys.argv[1], trace]))
+        assert data == {"events": 100, "levels": {"l1d": {"hits": 99, "misses": 1}}}

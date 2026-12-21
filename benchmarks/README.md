@@ -79,14 +79,17 @@ LRU model for aligned and unaligned loads and stores, including accesses
 that cross multiple lines. Alternating writers must invalidate
 on every handoff. Vary `--seed` to repeat a specific mixed trace.
 
-The PR check fails above 1.20 times the base median for one million events.
+The PR check fails above 1.10 times the base median for one million events.
 Paired reports also include candidate/base ratios for binary size and peak RSS.
 Add `--max-rss-ratio 1.20` to reject a missing RSS reading or more than 20%
 peak memory growth on the million-event replay. Compare equivalent builds
 on the same host. Each peak is the maximum across measured trials.
-Shorter trials include startup and are informational. Nightly `--long` measures
-100 independent million-event replays with cold caches, **not** a continuous
-100M-event trace. Artifacts include wall time, peak process RSS, executable
+Shorter trials include startup and are informational. For nightly `--long` build the `continuous-replay` target
+beside `cache-sim`. One process parses and replays a million-event chunk
+100 times on the same simulated CPU. Each pass inherits cache and predictor
+state. The reference independently counts the first cold pass and 99 warm
+passes. Nightly wall-time budgets are 100 ms, 5 s and 300 s for 10K,
+1M and 100M events respectively. This measures repeated steady work, excluding report generation. Artifacts include wall time, peak process RSS, executable
 size and build time. Compare on one runner. These are simulator measurements,
 not evidence of physical CPU accuracy.
 
