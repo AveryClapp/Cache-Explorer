@@ -17,8 +17,9 @@ export async function revokeShare(id: string) {
   const link = managed.get(id)
   if (!link) return false
   const response = await fetch(`${API_BASE}/api/share/${id}`, {
-    method: 'DELETE', headers: { Authorization: 'Bearer ' + link.revokeToken },
+    method: 'DELETE', redirect: 'error', headers: { Authorization: 'Bearer ' + link.revokeToken },
   })
-  if (response.ok) managed.delete(id)
-  return response.ok
+  if (response.status !== 204) return false
+  managed.delete(id)
+  return true
 }

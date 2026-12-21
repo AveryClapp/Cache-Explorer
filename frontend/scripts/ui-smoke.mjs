@@ -2080,6 +2080,26 @@ async function verifyInlineSplit(url) {
   await page.getByText('Return to workspace').click()
   assert(!await page.locator('[aria-label="Command palette"]').count() && !analyses, 'pending report blocks shortcuts')
   page.off('request', countRequests)
+  let attempts = 0
+  await page.route('**/api/share/' + savedCode, route => {
+    const request = route.request()
+    assert(request.method() === 'DELETE' && request.headers().authorization === 'Bearer ' + 'b'.repeat(64), 'private revocation header')
+    attempts++
+    return route.fulfill(attempts === 1 ? { status: 302, headers: { Location: '/' } }
+      : { status: attempts === 2 ? 200 : 204 })
+  })
+  for (let i = 1; i <= 3; i++) {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+    await page.locator('.command-input').fill('Revoke shared link')
+    const sent = page.waitForEvent(i === 1 ? 'requestfailed' : 'response', {
+      predicate: event => event.url().endsWith('/api/share/' + savedCode), timeout: 5000,
+    })
+    await page.getByRole('option', { name: /Revoke shared link/ }).click({ timeout: 5000 })
+    await sent
+    if (i === 1) await assertVisible(page.getByText(/Could not confirm revocation/), 'failed redirect')
+    assert(attempts === i, 'failed deletion must allow retry')
+  }
+  await assertVisible(page.getByText(/Shared link …aaaaaa revoked/), 'verified revocation')
   await pair.getByLabel('CPU B').selectOption('amd')
   assert(!await rows.isVisible(), 'changing a CPU must invalidate results')
   for (const [index, pane] of ['original', 'modified'].entries()) {

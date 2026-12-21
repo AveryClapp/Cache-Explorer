@@ -36,8 +36,11 @@ Recommended hosted defaults:
 - Bound database-backed shares with `HARDWARE_EXPLORER_MAX_SHARE_BYTES`,
   `HARDWARE_EXPLORER_MAX_SHARE_ENTRIES`,
   `HARDWARE_EXPLORER_MAX_SHARE_TOTAL_BYTES`, and
-  `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS`; share URLs keep source out of the URL
-  itself but the server still stores that source until retention removes it.
+  `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS` (default 30 days). Quotas can evict
+  links sooner. Workspace links store source on the server. View-only summaries
+  use numbered runs and omit source. Anyone with a link can read its contents.
+  Keep authorization headers and share API bodies out of proxy logs. The
+  creating tab holds the revocation token in memory until reload or closure.
 - Keep stress workloads opt-in. Default verification should not include
   `--include-stress` until those workloads are tuned on a dedicated machine.
 
