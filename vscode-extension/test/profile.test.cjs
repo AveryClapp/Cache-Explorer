@@ -39,13 +39,34 @@ test('line hints belong to this input, omit partial traces, and cover middle rat
   assert.deepEqual(lineHints(result, 'c', 3), [
     { index: 0, severity: 1, title: '85.0% L1 hit rate · 3 misses', suggestions: [] },
   ]);
-  assert.deepEqual(lineHints({ ...result, traceCompleteness: { limitReached: true } }, 'c', 3), []);
+  const alias = { ...row, file: '/workspace/input.c', hits: 13, misses: 7, missRate: 0.35 };
+  for (const hotLines of [[alias, row], [row, alias]]) {
+    assert.equal(lineHints({ ...result, hotLines }, 'c', 3)[0].title, '75.0% L1 hit rate · 10 misses');
+  }
+  result.suggestions = [
+    { location: 'main.c:2', message: 'Check alignment' }, { location: 'main.c:2', fix: 'Pad the row' },
+    { location: '/other/main.c:2', message: 'Unrelated' }, { location: 'main.c:4', message: 'Beyond EOF' },
+  ];
+  assert.deepEqual(lineHints(result, 'c', 3)[1], {
+    index: 1, severity: null, title: 'Cache suggestions', suggestions: ['Check alignment', 'Pad the row'],
+  });
+  for (const traceCompleteness of [{ limitReached: true }, { endMarker: false }, { countMismatch: true }]) {
+    assert.deepEqual(lineHints({ ...result, traceCompleteness }, 'c', 3), []);
+  }
 });
+
+function loadCommands(api, Socket) {
+  const { compileFunction } = require('node:vm');
+  const { readFileSync } = require('node:fs');
+  const imports = { vscode: api, ws: Socket, './profileData': require('../out/profileData') };
+  const code = readFileSync(require.resolve('../out/profileCommand'), 'utf8');
+  const commands = {};
+  compileFunction(code, ['exports', 'require'])(commands, id => imports[id]);
+  return commands;
+}
 
 test('an edit or close while connecting prevents reading or sending source', async () => {
   const { EventEmitter } = require('node:events');
-  const { compileFunction } = require('node:vm');
-  const { readFileSync } = require('node:fs');
   let socket;
   class Socket extends EventEmitter {
     constructor() { super(); socket = this; }
@@ -60,10 +81,7 @@ test('an edit or close while connecting prevents reading or sending source', asy
       withProgress: (_, run) => run({ report() {} }, { onCancellationRequested() {} }),
     },
   };
-  const imports = { vscode: api, ws: Socket, './profileData': require('../out/profileData') };
-  const code = readFileSync(require.resolve('../out/profileCommand'), 'utf8');
-  const commands = {};
-  compileFunction(code, ['exports', 'require'])(commands, id => imports[id]);
+  const commands = loadCommands(api, Socket);
   for (const change of [{ version: 2 }, { isClosed: true }]) {
     const doc = { version: 1, getText() { assert.fail('unexpected read'); } };
     const result = commands.profileCurrentFile(doc);
@@ -71,4 +89,69 @@ test('an edit or close while connecting prevents reading or sending source', asy
     socket.emit('open');
     assert.equal(await result, null);
   }
+});
+
+test('line advice is read-only, scoped to current results, and expires on edit', async () => {
+  const { EventEmitter } = require('node:events');
+  let socket, explain, provider, edit, shown;
+  class Socket extends EventEmitter {
+    constructor() { super(); socket = this; }
+    close() {}
+  }
+  class Emitter { fire() {} }
+  const doc = { version: 1, languageId: 'c', lineCount: 5 };
+  const api = {
+    EventEmitter: Emitter, ThemeColor: class {}, ProgressLocation: {}, CodeActionKind: { QuickFix: 'quickfix' },
+    CodeAction: class { constructor(title) { this.title = title; } },
+    commands: { registerCommand(_, cb) { explain = cb; } },
+    languages: { registerCodeLensProvider() {}, registerCodeActionsProvider(_, p) { provider = p; } },
+    workspace: {
+      getConfiguration: () => ({ get: key => key === 'showInlineAnnotations' || undefined }),
+      onDidChangeTextDocument(fn) { edit = fn; }, onDidCloseTextDocument() {}, onDidChangeConfiguration() {},
+    },
+    window: {
+      visibleTextEditors: [], activeTextEditor: { document: doc },
+      showInformationMessage(_, options) { shown = options.detail; },
+      createTextEditorDecorationType() {}, onDidChangeVisibleTextEditors() {},
+      withProgress: (_, run) => run({ report() {} }, { onCancellationRequested() {} }),
+    },
+  };
+  const commands = loadCommands(api, Socket);
+  commands.registerAnnotations({ subscriptions: [] });
+  const pending = commands.profileCurrentFile(doc);
+  const line = { file: 'main.c', line: 2 };
+  socket.emit('message', JSON.stringify({ type: 'result', data: {
+    levels: { l1d: {}, l2: {} }, hotLines: [{ ...line, hits: 5, misses: 5, missRate: 0.5 }],
+    suggestions: [{ location: 'main.c:2', message: 'Strided access.', fix: 'Inspect loop order.' }],
+  } }));
+  await pending;
+  const actions = line => provider.provideCodeActions(doc, { start: { line } });
+  assert.equal(actions(0).length, 0);
+  const [action] = actions(1);
+  assert.equal(action.edit, undefined);
+  explain(...action.command.arguments);
+  assert.equal(shown, 'Strided access. Inspect loop order.');
+  shown = null;
+  edit({ document: doc, contentChanges: [{}] });
+  assert.equal(actions(1).length, 0);
+  explain(...action.command.arguments);
+  assert.equal(shown, null);
+});
+
+test('sidebar links only suggestions with a source location', () => {
+  const { suggestions } = reportView({
+    levels: { l1d: {}, l2: {} },
+    suggestions: [{ location: 'C:\\src\\main.c:22' }, { message: 'General advice' }],
+  });
+  assert.equal(suggestions[0].file, 'C:\\src\\main.c');
+  assert.equal(suggestions[0].line, 22);
+  assert.equal(suggestions[1].line, undefined);
+});
+
+test('only source suggestions navigate in the active document', () => {
+  const { suggestions } = reportView({
+    levels: { l1d: {}, l2: {} },
+    suggestions: [{ location: 'lib.h:3' }, { location: '/workspace/input.c:8' }],
+  }, 'c');
+  assert.deepEqual(suggestions.map(s => s.line), [undefined, 8]);
 });
