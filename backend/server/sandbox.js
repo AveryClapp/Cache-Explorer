@@ -128,7 +128,29 @@ async function inspectImage(run) {
  * @param {Function} options.onProgress - Progress callback
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
+const shutdown = new AbortController();
+const active = new Set();
+
+export async function stopSandboxes() {
+  shutdown.abort();
+  await Promise.allSettled(active);
+  await Promise.allSettled(removals.values());
+  if (cleanupPending()) throw unavailable('Sandbox shutdown could not confirm cleanup');
+}
+
 export async function runInSandbox(options, run = docker, start = spawn) {
+  if (shutdown.signal.aborted) throw unavailable('Sandbox runner shutting down');
+  const signal = options.signal ? AbortSignal.any([options.signal, shutdown.signal]) : shutdown.signal;
+  const job = executeSandbox({ ...options, signal }, run, start);
+  active.add(job);
+  try {
+    return await job;
+  } finally {
+    active.delete(job);
+  }
+}
+
+async function executeSandbox(options, run, start) {
   const {
     code,
     language = 'c',
@@ -242,6 +264,13 @@ export async function runInSandbox(options, run = docker, start = spawn) {
       if (!/^[0-9a-f]{64}$/.test(stdout.trim())) throw unavailable('Invalid container ID');
       containerId = stdout.trim();
       creating = false;
+    } catch (err) {
+      // Only an OS failure to launch the client proves the daemon never saw create.
+      if (err.syscall === 'spawn docker' && ['ENOENT', 'EACCES'].includes(err.code)) {
+        creating = false;
+        throw unavailable('Sandbox client unavailable');
+      }
+      throw err;
     } finally {
       signal?.removeEventListener('abort', blockAdmission);
     }

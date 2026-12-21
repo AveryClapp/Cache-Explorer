@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import * as yaml from 'js-yaml';
-import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, verifyRunnerIdle } from './sandbox.js';
+import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, stopSandboxes, verifyRunnerIdle } from './sandbox.js';
 import { initDb, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
 import { getCachedResult, cacheResult, startCachePruning } from './cache.js';
 import { incCounter, recordDuration, getPrometheusMetrics, getHealthStatus } from './metrics.js';
@@ -1009,35 +1009,26 @@ startServer().catch(err => {
   process.exit(1);
 });
 
-// Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('Received SIGTERM, shutting down gracefully...');
-
-  // Cleanup all connections
-  for (const [id, tracker] of connectionResources) {
-    await tracker.cleanup();
-  }
+// Drain direct HTTP work, but stop accepting sandbox jobs before cancellation.
+let closing = false;
+async function shutdown(signal) {
+  if (closing) return;
+  closing = true;
+  console.log(`Received ${signal}, shutting down...`);
+  const drained = new Promise(resolve => server.close(resolve));
+  const stopped = stopSandboxes();
+  for (const tracker of connectionResources.values()) tracker.cleanup();
   connectionResources.clear();
-
-  // Close server
-  server.close(() => {
-    console.log('Server closed');
+  for (const ws of wss.clients) ws.terminate();
+  // Allow for a bounded create RPC followed by both removal and inspection attempts.
+  setTimeout(() => process.exit(1), 12000).unref();
+  try {
+    await Promise.all([drained, stopped]);
     process.exit(0);
-  });
-
-  // Force close after 10 seconds
-  setTimeout(() => {
-    console.log('Forcing shutdown');
+  } catch (err) {
+    console.error('Shutdown failed:', err.message);
     process.exit(1);
-  }, 10000);
-});
-
-process.on('SIGINT', async () => {
-  console.log('Received SIGINT, shutting down...');
-
-  for (const [id, tracker] of connectionResources) {
-    await tracker.cleanup();
   }
-
-  process.exit(0);
-});
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

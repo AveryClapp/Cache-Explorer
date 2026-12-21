@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import test from 'node:test';
-import { cleanupPending, runInSandbox } from '../sandbox.js';
+import { cleanupPending, runInSandbox, stopSandboxes } from '../sandbox.js';
 import { runSandboxPlan } from './sandboxPlan.js';
 
 const image = 'sha256:' + 'a'.repeat(64);
@@ -110,3 +110,26 @@ for (const reason of ['timeout', 'cancelled', 'resourceLimit']) {
     assert.equal(cleanupPending(), false);
   });
 }
+
+test('client spawn failure cannot leave a container pending', async () => {
+  const calls = [];
+  const run = async ([cmd]) => {
+    if (cmd === 'image') return { stdout: image };
+    calls.push(cmd);
+    throw Object.assign(new Error('missing client'), { syscall: 'spawn docker', code: 'ENOENT' });
+  };
+  await assert.rejects(runInSandbox({ code }, run), { statusCode: 503 });
+  assert.deepEqual(calls, ['create']);
+  assert.equal(cleanupPending(), false);
+});
+
+test('shutdown waits for attached jobs to clean up and refuses new work', async () => {
+  let stopped;
+  const runner = fixture('setInterval(() => {}, 500)', () => { stopped = stopSandboxes(); });
+  await assert.rejects(runner.execute({ code }), { cancelled: true });
+  await stopped;
+  assert.deepEqual(runner.removed, ['1'.padStart(64, '0')]);
+  assert.equal(existsSync(dirname(runner.sources[0])), false);
+  await assert.rejects(runner.execute({ code }), { statusCode: 503 });
+  assert.equal(runner.created.length, 1);
+});
