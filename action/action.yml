@@ -54,10 +54,10 @@ outputs:
     description: 'L1 data cache hit rate'
     value: ${{ steps.analyze.outputs.l1_hit_rate }}
   l2-hit-rate:
-    description: 'L2 cache hit rate'
+    description: 'L2 cache hit rate or N/A without accesses'
     value: ${{ steps.analyze.outputs.l2_hit_rate }}
   l3-hit-rate:
-    description: 'L3 cache hit rate'
+    description: 'L3 cache hit rate or N/A without accesses'
     value: ${{ steps.analyze.outputs.l3_hit_rate }}
   total-events:
     description: 'Total memory access events'
@@ -137,21 +137,31 @@ runs:
         export PATH="/usr/lib/llvm-18/bin:$PATH"
         CACHE_EXPLORE="${{ github.action_path }}/../backend/scripts/cache-explore"
 
+        umask 077
+        report_dir=$(mktemp -d "$RUNNER_TEMP/hardware-explorer.XXXXXXXX")
+        analyze() {
+          # Diagnostics can include program output, source text and local paths.
+          if ! "$CACHE_EXPLORE" "$1" --config "$INPUT_CONFIG" --sample 1 --json > "$2" 2>/dev/null; then
+            echo "::error::Analysis failed. Run cache-explore locally for diagnostics."
+            exit 1
+          fi
+        }
+
         if [ -n "$BASE_SHA" ]; then
           if ! [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ && "$INPUT_SOURCE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(c|cpp|cc|cxx)$ ]] ||
             [[ "$INPUT_SOURCE" == *../* || -n "$INPUT_BASELINE_FILE" ]]; then
             echo "::error::Expected a full base SHA and one trusted repository-relative standalone source"
             exit 1
           fi
-          BASE_PATH="$RUNNER_TEMP/base.${INPUT_SOURCE##*.}"
+          BASE_PATH="$report_dir/base.${INPUT_SOURCE##*.}"
           git show "$BASE_SHA:$INPUT_SOURCE" > "$BASE_PATH"
-          INPUT_BASELINE_FILE="$RUNNER_TEMP/base-analysis.json"
-          "$CACHE_EXPLORE" "$BASE_PATH" --config "$INPUT_CONFIG" --sample 1 --json > "$INPUT_BASELINE_FILE"
+          INPUT_BASELINE_FILE="$report_dir/base-analysis.json"
+          analyze "$BASE_PATH" "$INPUT_BASELINE_FILE"
         fi
 
         # Run analysis
-        RESULT_FILE="${{ runner.temp }}/cache-result.json"
-        "$CACHE_EXPLORE" "$INPUT_SOURCE" --config "$INPUT_CONFIG" --sample 1 --json > "$RESULT_FILE"
+        RESULT_FILE="$report_dir/cache-result.json"
+        analyze "$INPUT_SOURCE" "$RESULT_FILE"
 
         # Do not score a crashed, empty or cut-off run as a successful build.
         jq -e -f "$GITHUB_ACTION_PATH/complete-trace.jq" "$RESULT_FILE" >/dev/null || {
@@ -165,9 +175,9 @@ runs:
         }
 
         # Parse results
-        jq -e -f "$GITHUB_ACTION_PATH/summary.jq" "$RESULT_FILE" > "$RUNNER_TEMP/cache-summary.json"
+        jq -e -f "$GITHUB_ACTION_PATH/summary.jq" "$RESULT_FILE" > "$report_dir/cache-summary.json"
         read -r L1_HITS L1_MISSES L2_HIT_RATE L3_HIT_RATE EVENTS < <(
-          jq -r '[.levels.l1d.hits // 0, .levels.l1d.misses // 0, .levels.l2.hitRate // 0, .levels.l3.hitRate // 0, .events // 0] | @tsv' "$RUNNER_TEMP/cache-summary.json"
+          jq -r '[.levels.l1d.hits // 0, .levels.l1d.misses // 0, .levels.l2.hitRate // "N/A", .levels.l3.hitRate // "N/A", .events // 0] | @tsv' "$report_dir/cache-summary.json"
         )
 
         # Calculate L1 hit rate
@@ -177,28 +187,28 @@ runs:
           L1_HIT_RATE="0"
         fi
 
-        echo "l1_hit_rate=$L1_HIT_RATE" >> $GITHUB_OUTPUT
-        echo "l2_hit_rate=$L2_HIT_RATE" >> $GITHUB_OUTPUT
-        echo "l3_hit_rate=$L3_HIT_RATE" >> $GITHUB_OUTPUT
-        echo "total_events=$EVENTS" >> $GITHUB_OUTPUT
-        echo "result_json=$RESULT_FILE" >> $GITHUB_OUTPUT
+        echo "l1_hit_rate=$L1_HIT_RATE" >> "$GITHUB_OUTPUT"
+        echo "l2_hit_rate=$L2_HIT_RATE" >> "$GITHUB_OUTPUT"
+        echo "l3_hit_rate=$L3_HIT_RATE" >> "$GITHUB_OUTPUT"
+        echo "total_events=$EVENTS" >> "$GITHUB_OUTPUT"
+        echo "result_json=$RESULT_FILE" >> "$GITHUB_OUTPUT"
 
         case "$ARTIFACT_MODE" in
           full) echo "artifact=$RESULT_FILE" >> "$GITHUB_OUTPUT" ;;
           summary)
-            echo "artifact=$RUNNER_TEMP/cache-summary.json" >> "$GITHUB_OUTPUT"
+            echo "artifact=$report_dir/cache-summary.json" >> "$GITHUB_OUTPUT"
             ;;
         esac
 
         # Print summary
-        echo "## Hardware Explorer CPU Analysis" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
-        echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
-        echo "| L1 Hit Rate | ${L1_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
-        echo "| L2 Hit Rate | ${L2_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
-        echo "| L3 Hit Rate | ${L3_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Total Events | ${EVENTS} |" >> $GITHUB_STEP_SUMMARY
+        echo "## Hardware Explorer CPU Analysis" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Metric | Value |" >> "$GITHUB_STEP_SUMMARY"
+        echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+        echo "| L1 Hit Rate | ${L1_HIT_RATE} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| L2 Hit Rate | ${L2_HIT_RATE} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| L3 Hit Rate | ${L3_HIT_RATE} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Total Events | ${EVENTS} |" >> "$GITHUB_STEP_SUMMARY"
 
         gate=pass
         # Check threshold
@@ -261,9 +271,12 @@ runs:
         EVENTS: ${{ steps.analyze.outputs.total_events }}
       run: |
         # Use the same count-derived rates as the gate.
-        L1_PCT=$(awk -v r="$L1_HIT_RATE" 'BEGIN {printf "%.2f", r*100}')
-        L2_PCT=$(awk -v r="$L2_HIT_RATE" 'BEGIN {printf "%.2f", r*100}')
-        L3_PCT=$(awk -v r="$L3_HIT_RATE" 'BEGIN {printf "%.2f", r*100}')
+        percent() {
+          awk -v r="$1" 'BEGIN {if (r == "N/A") print r; else printf "%.2f%%", r*100}'
+        }
+        L1_PCT=$(percent "$L1_HIT_RATE")
+        L2_PCT=$(percent "$L2_HIT_RATE")
+        L3_PCT=$(percent "$L3_HIT_RATE")
 
         # Determine status emoji
         if (( $(echo "$L1_HIT_RATE >= 0.95" | bc -l) )); then
@@ -299,9 +312,9 @@ runs:
 
         | Level | Hit Rate |
         |-------|----------|
-        | L1 Data | ${L1_PCT}% |
-        | L2 | ${L2_PCT}% |
-        | L3 | ${L3_PCT}% |
+        | L1 Data | ${L1_PCT} |
+        | L2 | ${L2_PCT} |
+        | L3 | ${L3_PCT} |
 
         **Total Events:** ${EVENTS}
 

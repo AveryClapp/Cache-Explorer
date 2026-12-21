@@ -21,6 +21,9 @@ to both runs through `config`. The action compiles the base file from a
 temporary directory. For multi-file builds supply a complete `baseline-file`
 instead. Set `fail-on-regression` to enforce the one-percentage-point
 tolerance after the summary, artifact and optional comment are produced.
+The `l2-hit-rate` and `l3-hit-rate` outputs are `N/A` when no accesses
+were measured at that level. A measured zero is `0`.
+
 Use separate jobs and distinct `artifact-name` values for multiple sources.
 
 Regression checks require two complete unsampled reports with the same profile,
