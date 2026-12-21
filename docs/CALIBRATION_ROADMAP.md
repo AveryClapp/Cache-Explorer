@@ -67,6 +67,13 @@ named CPU profile, repository workload and source digests, declared variants,
 and expected metric relationship. Use the full metric name in both hardware
 and simulator data. A proxy counter alone cannot support a calibrated claim.
 
+To enforce a tolerance independently of the submitted packets, add
+`--max-p95=levels.l1d.hitRate:0.02` to validation. This example allows two
+percentage points of absolute error at p95 in each represented profile.
+Repeat for other normalized metrics. An absent requested metric fails the
+check. Choose tolerances before collecting data and check the observation
+counts. Use `--require-coverage` separately to enforce all six datasets.
+
 Run `backend/scripts/cache-explore calibration --require-coverage --json`
 to check for at least one validated Level 2 or higher calibrated claim
 for each default vendor's cache hierarchy and branch prediction. The

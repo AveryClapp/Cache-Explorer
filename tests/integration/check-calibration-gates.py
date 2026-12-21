@@ -193,6 +193,12 @@ class CalibrationGates(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(proc.returncode, 0, [p["errors"] for p in report["packets"]])
         self.assertEqual(report["missingCoverage"], [])
+        duplicate = subprocess.run([CHECK, "--json", *files, files[0]], capture_output=True)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn(b'Duplicate measurement packet ID', duplicate.stdout)
+        subset = subprocess.run([CHECK, "--json", "--max-p95=levels.l1d.hitRate:0.05", files[0], files[3]], capture_output=True)
+        self.assertNotEqual(subset.returncode, 0)
+        self.assertEqual(json.loads(subset.stdout)["failedLimits"][0]["profileId"], "amd")
         branch = files[-1]
         alias = directory / "alias.json"
         alias.write_text(branch.read_text().replace("synthetic-", "repeated-"))
@@ -251,6 +257,10 @@ class CalibrationGates(unittest.TestCase):
                 return proc.returncode
 
             self.assertEqual(check(), 0)
+            for metric, cap, passes in [('levels.l1d.hitRate', '.02', True), ('levels.l1d.hitRate', '.01', False), ('absent', '.05', False)]:
+                gate = subprocess.run([CHECK, '--json', f'--max-p95={metric}:0{cap}', path], capture_output=True)
+                self.assertEqual(gate.returncode == 0, passes)
+                self.assertEqual(bool(json.loads(gate.stdout)['failedLimits']), not passes)
             self.verify_synthetic_coverage(packet, Path(directory))
             self.verify_prefetch_commands(packet, Path(directory))
             alias = Path(directory) / "alias.json"

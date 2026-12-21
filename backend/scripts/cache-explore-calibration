@@ -12,6 +12,7 @@ Validate calibration evidence packets without running benchmarks.
 Options:
   --validate   Validate packets (default)
   --list       List bundled evidence packets
+  --max-p95=METRIC:VALUE  Cap absolute p95 error per profile for one normalized metric
   --require-coverage  Require measured cache and branch evidence for Intel, AMD and Apple
   --json       Emit JSON summary
   --help       Show this help
@@ -376,8 +377,15 @@ async function main() {
     return
   }
 
+  const limits = new Map()
+  for (const option of args.filter(arg => arg.startsWith('--max-p95='))) {
+    const match = /^--max-p95=([a-zA-Z][a-zA-Z0-9.]*):(\d+(?:\.\d+)?)$/.exec(option)
+    if (list || !match || !Number.isFinite(Number(match[2])) || limits.has(match[1]))
+      throw new Error('Expected one --max-p95=METRIC:VALUE per metric during validation')
+    limits.set(match[1], Number(match[2]))
+  }
   const requireCoverage = args.includes('--require-coverage')
-  const unknown = args.find(arg => arg.startsWith('-') &&
+  const unknown = args.find(arg => arg.startsWith('-') && !arg.startsWith('--max-p95=') &&
     !['--json', '--list', '--validate', '--require-coverage'].includes(arg))
   if (unknown) throw new Error('Unknown option: ' + unknown)
   if (requireCoverage && list) throw new Error('--require-coverage cannot be combined with --list')
@@ -394,6 +402,7 @@ async function main() {
   }
 
   const results = []
+  const measuredIds = new Set()
   let failed = false
   for (const file of selectedFiles) {
     try {
@@ -401,7 +410,11 @@ async function main() {
       const errors = validatePacket(packet)
       const fixture = file.endsWith('.example.json') || String(packet?.packetId).endsWith('-example')
       if (!errors.length && !fixture && packet.subsystems.some(s => s.level >= 2)) {
-        await verifyMeasurement(packet, errors)
+        if (measuredIds.has(packet.packetId)) errors.push('Duplicate measurement packet ID')
+        else {
+          measuredIds.add(packet.packetId)
+          await verifyMeasurement(packet, errors)
+        }
       }
       if (errors.length > 0) failed = true
       results.push({
@@ -440,10 +453,26 @@ async function main() {
       }
     }
   }
-  if (requireCoverage && missingCoverage.length) failed = true
+  const errorsByProfile = errorSummary(results)
+  const failedLimits = []
+  for (const [metric, limit] of limits) {
+    const rows = errorsByProfile.filter(row => row.metric === metric)
+    const profiles = new Set(errorsByProfile.map(row => row.profileId))
+    if (!profiles.size) failedLimits.push({ metric, limit, reason: 'No measured values' })
+    for (const profileId of profiles) {
+      if (!rows.some(row => row.profileId === profileId))
+        failedLimits.push({ profileId, metric, limit, reason: 'No measured values' })
+    }
+    for (const { profileId, p95AbsoluteError } of rows) {
+      if (p95AbsoluteError - limit > (limit ? Number.EPSILON * Math.max(1, limit) : 0))
+        failedLimits.push({ profileId, metric, limit, p95AbsoluteError })
+    }
+  }
+  if ((requireCoverage && missingCoverage.length) || failedLimits.length) failed = true
+  if (!json) for (const failure of failedLimits) console.error('Calibration gate failed', failure)
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, missingCoverage, errorsByProfile: errorSummary(results) }, null, 2))
+    console.log(JSON.stringify({ ok: !failed, packets: results, coverage, missingCoverage, errorsByProfile, failedLimits }, null, 2))
   } else {
     for (const result of results) {
       const status = result.ok ? 'ok  ' : 'fail'
