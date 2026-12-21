@@ -400,6 +400,10 @@ fi
 PREFETCH_ARGS=()
 if [[ -n "$PREFETCH" ]]; then PREFETCH_ARGS+=(--prefetch "$PREFETCH"); fi
 if [[ -n "$PREFETCH_DEGREE" ]]; then PREFETCH_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE"); fi
+if [[ -n "$FUNCTIONS" && ( -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || "$INPUT_FILE" == *.rs || "$INPUT_FILE" == *.zig ) ]]; then
+  echo "--functions requires C/C++ batch JSON" >&2
+  exit 2
+fi
 if (( ${#TIMELINE[@]} )) && [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" ]]; then
   echo "Cycle intervals require --json without streaming" >&2
   exit 2
@@ -451,7 +455,7 @@ case "$EXT" in
     ;;
   zig)
     # Delegate to cache-explore-zig wrapper with reconstructed args
-    ZIG_ARGS=("$INPUT_FILE")
+    ZIG_ARGS=("$INPUT_FILE" "${TIMELINE[@]}")
     [[ -n "$CONFIG" ]] && ZIG_ARGS+=(--config "$CONFIG")
     [[ -n "$JSON_OUTPUT" ]] && ZIG_ARGS+=("$JSON_OUTPUT")
     [[ -n "$STREAM_OUTPUT" ]] && ZIG_ARGS+=("$STREAM_OUTPUT")
@@ -522,10 +526,6 @@ instrumentation_filters() {
 }
 instrumentation_filters
 if [[ -n "$FUNCTIONS" ]]; then
-  if [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || "$LANG" == rust ]]; then
-    echo "--functions requires C/C++ batch JSON" >&2
-    exit 2
-  fi
   PASS_ENV+=("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS=1")
 fi
 

@@ -285,10 +285,13 @@ function mergeAggregateProvenance(payload, resultKind) {
 }
 
 function functionSummary(payload, map) {
-  const rows = payload.subsystems?.cacheEvidence?.lines ?? []
+  const rows = payload.subsystems?.cacheEvidence?.lines
+  const records = map.split('\n').map(line => JSON.parse(line))
+  if (!Array.isArray(rows)) {
+    return { available: false, functions: records.map(({ name, ir }) => ({ name, ir })) }
+  }
   const bySite = new Map()
-  const functions = map.split('\n').map(line => {
-    const { name, ir, sites } = JSON.parse(line)
+  const functions = records.map(({ name, ir, sites }) => {
     const fn = { name, ir, accesses: 0, misses: 0, dramFills: 0, transitions: [0, 0, 0, 0, 0] }
     for (const site of sites) {
       const key = JSON.stringify(site)
@@ -304,7 +307,7 @@ function functionSummary(payload, map) {
     for (const key of ['accesses', 'misses', 'dramFills']) fn[key] += row[key]
     row.transitions?.forEach((n, i) => { fn.transitions[i] += n })
   }
-  return { scope: 'retained unambiguous source rows', unmatched, functions }
+  return { available: true, scope: 'retained unambiguous source rows', unmatched, functions }
 }
 
 function enrichPayload(payload) {

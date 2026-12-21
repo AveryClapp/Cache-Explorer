@@ -124,6 +124,8 @@ source lines by optimized enclosing function. Counts cover only unique
 file and line matches. Multiple callers of an inlined line can make it
 ambiguous. `unmatched` counts those and other unattributed retained accesses.
 Transition totals pool within-line steps, excluding transitions between sites.
+If source evidence is unavailable, `available` is false and the function list
+contains names and fingerprints only. Missing counts are unknown.
 
 `--incremental` also emits these IR fingerprints. Compare `ir` across builds
 with the same toolchain to investigate changes. Debug metadata and inlining

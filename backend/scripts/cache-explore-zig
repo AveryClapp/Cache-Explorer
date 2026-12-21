@@ -47,6 +47,7 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Options:"
             echo "  --config <name>   Hardware config (intel|amd|apple|educational)"
+            echo "  --timeline-cycles N  Sample cycle intervals in JSON"
             echo "  --json            Output JSON format"
             echo "  --verbose         Print detailed output"
             echo "  --keep-temps      Keep temporary files"

@@ -184,6 +184,7 @@ int main(void) {{
             [cli, source, "--incremental", "--json", "-O0"],
             env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp), timeout=30))
         summary = report["functionSummary"]
+        assert summary["available"]
         functions = summary["functions"]
         assert {f["name"] for f in functions} == {"main", "add"}
         lines = report["subsystems"]["cacheEvidence"]["lines"]
@@ -194,3 +195,17 @@ int main(void) {{
     first = functions(1)
     assert functions(1) == first
     assert functions(2)["add"] != first["add"]
+
+    # No per-site evidence means unknown totals, even for an identified function.
+    info = subprocess.run([root / "backend/scripts/cache-explore-enrich-json"],
+        input=json.dumps({"levels": {}, "events": 100, "threads": 2}),
+        env=dict(os.environ, HARDWARE_EXPLORER_FUNCTION_MAP=json.dumps(
+            {"name": "main", "ir": first["main"], "sites": [["a.c", 1]]})),
+        text=True, capture_output=True, check=True)
+    assert json.loads(info.stdout)["functionSummary"] == {
+        "available": False, "functions": [{"name": "main", "ir": first["main"]}]}
+
+    zig = source.with_suffix(".zig")
+    zig.touch()
+    invalid = subprocess.run([cli, zig, "--functions", "--json"], capture_output=True)
+    assert invalid.returncode == 2 and b"requires C/C++" in invalid.stderr
