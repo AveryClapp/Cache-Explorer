@@ -166,3 +166,31 @@ while [ "$#" -gt 1 ] && [ "$1" != "-o" ]; do shift; done
         if hits and profiles == "intel":
             assert report["configs"] == previous
         previous = report["configs"]
+
+# Function fingerprints describe optimized bodies and never license reuse
+# across a different incoming execution history.
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp) / "functions.c"
+
+    def functions(constant):
+        source.write_text(f"""volatile int sink;
+__attribute__((noinline)) int add(int x) {{ return x + {constant}; }}
+int main(void) {{
+    sink = add(3);
+    return 0;
+}}
+""")
+        report = json.loads(subprocess.check_output(
+            [cli, source, "--incremental", "--json", "-O0"],
+            env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=tmp), timeout=30))
+        summary = report["functionSummary"]
+        functions = summary["functions"]
+        assert {f["name"] for f in functions} == {"main", "add"}
+        lines = report["subsystems"]["cacheEvidence"]["lines"]
+        for metric in ("accesses", "misses", "dramFills"):
+            assert sum(r[metric] for r in lines) == sum(f[metric] for f in functions)
+        return {f["name"]: f["ir"] for f in functions}
+
+    first = functions(1)
+    assert functions(1) == first
+    assert functions(2)["add"] != first["add"]

@@ -115,3 +115,19 @@ Streaming, sampling and segment caching are incompatible with this option.
 Incremental mode accepts C/C++ only. Results live under a private
 `hardware-explorer-replay-v1` child of the configured cache directory.
 Files in the parent directory are left untouched.
+
+### Inspect an edit
+
+Run `backend/scripts/cache-explore examples/matrix_col.c --json --functions`
+with a local build of the LLVM plugin. `functionSummary` groups retained
+source lines by optimized enclosing function. Counts cover only unique
+file and line matches. Multiple callers of an inlined line can make it
+ambiguous. `unmatched` counts those and other unattributed retained accesses.
+Transition totals pool within-line steps, excluding transitions between sites.
+
+`--incremental` also emits these IR fingerprints. Compare `ir` across builds
+with the same toolchain to investigate changes. Debug metadata and inlining
+can change a fingerprint. An unchanged body can still see different inputs,
+cache contents or predictor history. Only identical ordered traces with
+matching simulator identity and options can reuse a full report. The
+optional function map is omitted above 48 KiB.

@@ -1,5 +1,9 @@
 #include "CacheExplorerPass.hpp"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/Support/JSON.h"
+#include <set>
 #include <optional>
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
@@ -346,7 +350,29 @@ public:
   void run(Function &F);
 };
 
+// Emit only during opt-in local builds. Group by optimized enclosing
+// function, so a source line inlined into two callers stays ambiguous.
+static void describeFunction(const Function &F) {
+  std::set<std::pair<StringRef, unsigned>> sites;
+  for (const auto &BB : F) for (const auto &I : BB) {
+    const auto &loc = I.getDebugLoc();
+    if (loc && loc->getLine()) sites.emplace(loc->getFilename(), loc->getLine());
+  }
+  if (sites.empty()) return;
+  std::string text;
+  raw_string_ostream stream(text);
+  F.print(stream);
+  const auto hash = SHA256::hash(arrayRefFromStringRef(stream.str()));
+  json::Array locations;
+  for (const auto &[file, line] : sites)
+    locations.emplace_back(json::Array{file, line});
+  errs() << "HE-FUNCTION " << json::Value(json::Object{
+    {"name", F.getName()}, {"ir", toHex(hash, true)}, {"sites", std::move(locations)}
+  }) << '\n';
+}
+
 void Instrumentation::run(Function &F) {
+  if (std::getenv("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS")) describeFunction(F);
   for (auto &BB : F) {
     // Count instructions in this basic block for I-cache simulation
     uint32_t instrCount = 0;

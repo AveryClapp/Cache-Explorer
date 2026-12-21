@@ -1,5 +1,6 @@
 # Shared by the simulator, comparison and experiment launchers after parsing.
 enrich_json_output() (
+  export HARDWARE_EXPLORER_FUNCTION_MAP="${FUNCTION_MAP:-}"
   export CACHE_EXPLORER_RESULT_KIND="$1" CACHE_EXPLORER_EXECUTOR=cli
   export CACHE_EXPLORER_SOURCE="$INPUT_FILE" CACHE_EXPLORER_LANGUAGE="$LANG"
   export CACHE_EXPLORER_PROJECT_ROOT="$PROJECT_ROOT" CACHE_EXPLORER_CLI="$SCRIPT_DIR/${0##*/}"

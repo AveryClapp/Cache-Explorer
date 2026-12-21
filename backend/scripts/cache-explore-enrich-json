@@ -284,10 +284,35 @@ function mergeAggregateProvenance(payload, resultKind) {
   })
 }
 
+function functionSummary(payload, map) {
+  const rows = payload.subsystems?.cacheEvidence?.lines ?? []
+  const bySite = new Map()
+  const functions = map.split('\n').map(line => {
+    const { name, ir, sites } = JSON.parse(line)
+    const fn = { name, ir, accesses: 0, misses: 0, dramFills: 0, transitions: [0, 0, 0, 0, 0] }
+    for (const site of sites) {
+      const key = JSON.stringify(site)
+      bySite.set(key, bySite.has(key) ? null : fn)
+    }
+    return fn
+  })
+  let unmatched = 0
+  for (const row of rows) {
+    const fn = bySite.get(JSON.stringify([row.file, row.line]))
+    if (!fn) { unmatched += row.accesses; continue }
+    row.functionName = fn.name
+    for (const key of ['accesses', 'misses', 'dramFills']) fn[key] += row[key]
+    row.transitions?.forEach((n, i) => { fn.transitions[i] += n })
+  }
+  return { scope: 'retained unambiguous source rows', unmatched, functions }
+}
+
 function enrichPayload(payload) {
   const resultKind = env('CACHE_EXPLORER_RESULT_KIND', 'simulated')
 
   if (payload && typeof payload === 'object' && payload.levels) {
+    const map = env('HARDWARE_EXPLORER_FUNCTION_MAP')
+    if (map) payload.functionSummary = functionSummary(payload, map)
     return mergeRunProvenance(payload, env('CACHE_EXPLORER_CONFIG', payload.config), resultKind)
   }
 

@@ -245,6 +245,9 @@ PREFETCH=""
 PREFETCH_DEGREE=""
 MULTI_FILE=""  # Flag to enable multi-file compilation
 FAST_MODE=""  # Flag to disable 3C miss classification for speed
+FUNCTIONS=""
+FUNCTION_MAP=""
+TIMELINE=()
 CACHE_SEGMENTS=""  # Flag to enable segment caching for repeated loops
 INSTRUMENT_ONLY=()  # Array of patterns to whitelist
 EXCLUDE_PATTERNS=()  # Array of patterns to blacklist
@@ -273,6 +276,8 @@ usage() {
   echo "  --prefetch-degree <N>  How many lines to prefetch ahead (default: 2)"
   echo "  --compiler <path> Path to LLVM bin directory (e.g., /opt/homebrew/opt/llvm@20/bin)"
   echo "  --fast            Fast mode: ~3x speedup, skips 3C miss classification"
+  echo "  --timeline-cycles N  Target interval in estimated cycles for single-thread JSON"
+  echo "  --functions       Include optimized function fingerprints and retained line totals in C/C++ JSON"
   echo "  --incremental     Reuse identical complete CLI traces across --json runs"
   echo "  --cache-segments  Cache repeated loop segments for speedup (experimental)"
   echo "  -O<level>         Optimization level (default: -O0)"
@@ -320,7 +325,11 @@ while [[ $# -gt 0 ]]; do
     --prefetch-degree) PREFETCH_DEGREE="$2"; shift 2 ;;
     --compiler) COMPILER_PATH="$2"; shift 2 ;;
     --fast) FAST_MODE="--fast"; shift ;;
-    --incremental) USE_REPLAY=1; shift ;;
+    --incremental) USE_REPLAY=1; FUNCTIONS=1; shift ;;
+    --functions) FUNCTIONS=1; shift ;;
+    --timeline-cycles)
+      if [[ ! "${2:-}" =~ ^[0-9]+$ ]]; then echo "Expected a cycle interval" >&2; exit 2; fi
+      TIMELINE=(--timeline-cycles "$2"); shift 2 ;;
     --check-stdout)
       if [[ ! -f "$2" || ! -r "$2" ]]; then
         echo "--check-stdout needs a readable regular file" >&2; exit 2
@@ -391,7 +400,11 @@ fi
 PREFETCH_ARGS=()
 if [[ -n "$PREFETCH" ]]; then PREFETCH_ARGS+=(--prefetch "$PREFETCH"); fi
 if [[ -n "$PREFETCH_DEGREE" ]]; then PREFETCH_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE"); fi
-"$CACHE_SIM" --config "$CONFIG" $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" "${PREFETCH_ARGS[@]}" --check-config
+if (( ${#TIMELINE[@]} )) && [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" ]]; then
+  echo "Cycle intervals require --json without streaming" >&2
+  exit 2
+fi
+"$CACHE_SIM" --config "$CONFIG" "${TIMELINE[@]}" $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" "${PREFETCH_ARGS[@]}" --check-config
 
 # Check dependencies - resolve pass (supports local build, cached, or download)
 if ! resolve_pass; then
@@ -508,6 +521,13 @@ instrumentation_filters() {
   if (( ${#EXCLUDE_PATTERNS[@]} )); then PASS_ENV+=("CACHE_EXPLORER_EXCLUDE=${EXCLUDE_PATTERNS[*]}"); fi
 }
 instrumentation_filters
+if [[ -n "$FUNCTIONS" ]]; then
+  if [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || "$LANG" == rust ]]; then
+    echo "--functions requires C/C++ batch JSON" >&2
+    exit 2
+  fi
+  PASS_ENV+=("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS=1")
+fi
 
 # Compile based on language
 # All toolchain stages use the same diagnostics contract. The EXIT trap
@@ -606,6 +626,21 @@ else
     -I"$RUNTIME_INC" "${INCLUDES[@]}" "${DEFINES[@]}" "${SOURCE_FILES[@]}" "$RUNTIME" -o "$BINARY"
 fi
 
+# Copy bounded compiler metadata before executing the program. Never
+# reopen compiler files after execution, or retain a partial function map.
+if [[ -n "$FUNCTIONS" ]]; then
+  FUNCTION_MAP=$(LC_ALL=C awk '/^HE-FUNCTION / {
+    line = substr($0, 13)
+    size += length(line) + 1
+    if (size > 49152) { overflow = 1; exit }
+    map = map line "\n"
+  } END { if (!overflow) printf "%s", map }' "$RUN_DIR/diagnostics")
+  if [[ -z "$FUNCTION_MAP" ]]; then
+    echo "Function map unavailable or over 48 KiB" >&2
+    FUNCTION_MAP=""
+  fi
+fi
+
 # Release IR, objects and diagnostics before running the program. The
 # server can forcibly terminate a long run without triggering the exit trap.
 cleanup_intermediates
@@ -619,7 +654,7 @@ if [[ -n "$STREAM_OUTPUT" ]]; then
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
   PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output simulated
+  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" "${TIMELINE[@]}" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output simulated
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
