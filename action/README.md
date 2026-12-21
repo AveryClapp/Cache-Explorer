@@ -4,6 +4,10 @@ The composite action executes the selected program directly. Use only for
 code you trust, on an ephemeral runner without deployment credentials.
 Do not turn on direct execution for unreviewed pull requests.
 
+A comparison requires matching SHA-256 digests for the simulator, runtime
+and instrumentation pass. Generate both reports with the same installation.
+The reported L1 hit rate must agree with its counts within rounding.
+
 The default `artifact-mode: summary` uploads only numeric event counts and
 per-level hits, misses and rates for one day. Set `artifact-mode: none` to
 skip uploading. Use `artifact-mode: full` only when artifact readers may

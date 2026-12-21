@@ -63,6 +63,14 @@ for trailer in '' '# hardware-explorer-end 1 10' '# hardware-explorer-end 2 2'; 
   fi
 done
 reference='{"profile":{"id":"amd"},"cacheConfig":{"l1d":{"sizeKB":32}},"provenance":{"source":{"language":"c","optLevel":"-O0"},"fidelity":{"sampleRate":1,"trace":"full","cacheSegments":false}}}'
+reference=$(jq '.provenance.toolchain |= (.simulator.sha256="a"*64 | .runtime.sha256="b"*64 | .instrumentationPass.sha256="c"*64)' <<< "$reference")
+rate() {
+  jq -n --argjson rate "$1" '{events:10000,levels:{l1d:{hits:9496,misses:504,hitRate:$rate}},
+    traceCompleteness:{endMarker:true,limitReached:false,eventsObserved:10000,eventsEmitted:10000}}' |
+    jq -e -f action/complete-trace.jq >/dev/null
+}
+rate 0.950
+if rate 0.980; then echo 'Accepted contradictory hit rate' >&2; exit 1; fi
 compare() {
   printf '%s\n%s\n' "$reference" "$1" | jq -es --argjson expected 2 -f action/comparable.jq >/dev/null
 }
@@ -70,6 +78,8 @@ compare "$reference"
 for change in '.profile.id="apple"' '.provenance.fidelity.sampleRate=3' '.cacheConfig.l1d.sizeKB=16' '.provenance.fidelity.trace="limited"' \
     '.multicore=true' '.cores=4' '.subsystems.topology.activeCores=2' \
     '.provenance.source.defines=["-DB=1"]' '.provenance.source.includes=["-Iother"]' \
+    '.provenance.toolchain.simulator.sha256=("f"*64)' '.provenance.toolchain.runtime.sha256=("f"*64)' \
+    '.provenance.toolchain.instrumentationPass.sha256=("f"*64)' 'del(.provenance.toolchain.runtime)' \
     '.provenance.toolchain.compiler.version="different"'; do
   if compare "$(jq "$change" <<< "$reference")"; then
     echo "Accepted inconsistent measurement: $change" >&2
