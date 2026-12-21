@@ -12,8 +12,6 @@
 // while waiting to choose the processor. Segment hashing reads records directly.
 class TraceBatch {
   static constexpr size_t block_size = 4096;
-  struct Record : TraceOperation { uint16_t low_address; };
-  static_assert(sizeof(Record) == 4);
   struct Pattern : TraceOperation {
     uint32_t size, thread_id;
     uint64_t address, src_address;
@@ -52,13 +50,38 @@ class TraceBatch {
   };
 
   struct Block {
-    std::vector<Record> rows;
-    // A block inside one 64 KiB range with a fixed access size only
-    // needs the operation and low address bits per event.
+    // Ordinary aligned loads and stores use the free address bit. Materialize
+    // full operations once per block if any event needs that bit or flags.
+    std::vector<uint16_t> rows;
+    std::vector<TraceOperation> ops;
+    TraceOperation operation(size_t i) const {
+      if (!ops.empty()) return ops[i];
+      TraceOperation op{};
+      op.is_write = rows[i] & 1;
+      return op;
+    }
+    void append(const TraceEvent &e) {
+      if (ops.empty()) {
+        if (!(e.address & 1) && !e.is_icache && !e.is_prefetch && !e.is_vector &&
+            !e.is_atomic && !e.is_rmw && !e.is_cmpxchg && !e.is_memcpy &&
+            !e.is_memset && !e.is_memmove && !e.is_branch && !e.prefetch_hint) {
+          rows.push_back(static_cast<uint16_t>(e.address | e.is_write));
+          return;
+        }
+        ops.reserve(block_size);
+        ops.resize(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i) {
+          ops[i].is_write = rows[i] & 1;
+          rows[i] &= 0xfffe;
+        }
+      }
+      ops.push_back(e);
+      rows.push_back(static_cast<uint16_t>(e.address));
+    }
     Column<uint16_t> file_ids, sizes, middle_address;
     Column<uint32_t> threads, lines, high_address;
     uint64_t address(size_t i) const {
-      return (uint64_t(high_address[i]) << 32) | (uint64_t(middle_address[i]) << 16) | rows[i].low_address;
+      return (uint64_t(high_address[i]) << 32) | (uint64_t(middle_address[i]) << 16) | (rows[i] & (ops.empty() ? 0xfffe : 0xffff));
     }
     uint32_t size(size_t i) const {
       return sizes[i] == UINT16_MAX ? large_sizes[i] : sizes[i];
@@ -107,7 +130,7 @@ public:
     if (e.branch_backward) b.directions.set(i, e.branch_backward);
     if (e.size >= UINT16_MAX) b.large_sizes.set(i, e.size);
     b.sizes.set(i, static_cast<uint16_t>(std::min<uint32_t>(e.size, UINT16_MAX)));
-    b.rows.push_back({e, static_cast<uint16_t>(e.address)});
+    b.append(e);
     ++count;
   }
 
@@ -117,7 +140,7 @@ public:
   Pattern operator[](size_t i) const {
     const auto &b = blocks[i / block_size];
     const auto j = i % block_size;
-    const auto &r = b.rows[j];
+    const auto r = b.operation(j);
     return {r, b.size(j), b.threads[j], b.address(j), b.sources[j]};
   }
 
@@ -130,7 +153,7 @@ public:
       const auto offset = first % block_size;
       const auto length = std::min(end - first, block_size - offset);
       for (size_t j = offset; j < offset + length; ++j) {
-        const auto &row = b.rows[j];
+        const auto row = b.operation(j);
         const auto *name = b.files[b.file_ids[j]];
         if (file != name) {
           file = name;

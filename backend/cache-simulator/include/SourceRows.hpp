@@ -10,6 +10,8 @@ class SourceRows {
   std::unordered_map<uint64_t, Row> rows;
   std::string_view last_file;
   uint32_t last_id = 0;
+  uint64_t last_key = 0;
+  Row *last_row = nullptr;
 
 public:
   // Rows may reference stable map keys. Copying would alias the old table.
@@ -29,6 +31,7 @@ public:
       last_id = it->second;
     }
     const uint64_t key = (uint64_t(last_id) << 32) | event.line;
+    if (key == last_key) return last_row;
     if (rows.size() >= limit) {
       auto it = rows.find(key);
       return it == rows.end() ? nullptr : &it->second;
@@ -38,7 +41,9 @@ public:
       it->second.file = last_file;
       it->second.line = event.line;
     }
-    return &it->second;
+    last_key = key;
+    last_row = &it->second;
+    return last_row;
   }
 
   size_t size() const { return rows.size(); }
@@ -46,5 +51,5 @@ public:
   auto end() { return rows.end(); }
   auto begin() const { return rows.begin(); }
   auto end() const { return rows.end(); }
-  void clear() { rows.clear(); last_file = {}; last_id = 0; files.clear(); }
+  void clear() { rows.clear(); last_file = {}; last_id = 0; last_key = 0; last_row = nullptr; files.clear(); }
 };

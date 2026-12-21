@@ -227,6 +227,25 @@ void test_compact_replay() {
     batch.drain(full);
     assert(batch.empty() && full.rows.size() == events.size());
     for (size_t i = 0; i < events.size(); ++i) assert(full.rows[i].size == events[i].size);
+    // A late odd address or flagged event promotes the packed prefix, even
+    // when the last ordinary store has all its low address bits set.
+    for (size_t i = 0; i < 8192; ++i) {
+        TraceEvent event;
+        event.address = i == 4095 ? 0xffff : 0xfffe;
+        event.is_write = i % 2;
+        event.is_atomic = i == 8191;
+        event.size = 4;
+        batch.append(event);
+    }
+    Recorder promoted;
+    batch.replay(promoted, 0, batch.size());
+    for (size_t i = 0; i < batch.size(); ++i) {
+        const auto &event = promoted.rows[i];
+        assert(event.address == (i == 4095 ? 0xffff : 0xfffe));
+        assert(event.address == batch[i].address && event.is_write == i % 2);
+        assert(event.is_atomic == (i == 8191));
+    }
+    batch.clear();
     batch.append(events.front());
     assert(batch.size() == 1);
 }
