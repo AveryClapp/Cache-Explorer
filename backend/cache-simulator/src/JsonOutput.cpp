@@ -786,7 +786,7 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
     out << "      \"cache\": {\n";
     const auto effective = shared_hierarchy ? InclusionPolicy::NINE : cfg.inclusion_policy;
     out << "        \"effectiveInclusion\": \"" << inclusion_policy_name(effective) << "\",\n";
-    out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.inclusion_policy) << "\",\n";
+    out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.preset_inclusion.value_or(cfg.inclusion_policy)) << "\",\n";
     out << "        \"levels\": {\n";
     write_cache_level_detail(out, "l1d", cfg.l1_data, false);
     write_cache_level_detail(out, "l1i", cfg.l1_inst, false);

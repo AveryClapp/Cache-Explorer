@@ -55,6 +55,10 @@ struct TLBStats {
         misses = 0;
     }
 
+    TLBStats operator-(const TLBStats &before) const {
+        return {hits - before.hits, misses - before.misses};
+    }
+
     TLBStats& operator+=(const TLBStats& other) {
         hits += other.hits;
         misses += other.misses;

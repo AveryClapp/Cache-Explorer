@@ -256,12 +256,12 @@ static cache_explorer::CachedSegmentResult process_batch(
 
     if (cached.has_value()) {
       // Cache HIT - accumulate stats instead of re-simulating
-      cached->l1d.apply(skipped.l1d);
-      cached->l1i.apply(skipped.l1i);
+      skipped.l1d += cached->l1d;
+      skipped.l1i += cached->l1i;
       cached->apply_shared(skipped);
       cached->apply_coherence(skipped);
-      cached->dtlb.apply(skipped.dtlb);
-      cached->itlb.apply(skipped.itlb);
+      skipped.dtlb += cached->dtlb;
+      skipped.itlb += cached->itlb;
       i += cached->segment_length;
     } else {
       // Cache MISS - simulate and cache result
@@ -279,19 +279,19 @@ static cache_explorer::CachedSegmentResult process_batch(
       result.segment_length = segment_end - i;
       if constexpr (std::is_same_v<Processor, MultiCoreTraceProcessor>) {
         for (size_t core = 0; core < stats_before.l1_per_core.size(); ++core) {
-          result.l1d.add_delta(stats_after.l1_per_core[core], stats_before.l1_per_core[core]);
+          result.l1d += stats_after.l1_per_core[core] - stats_before.l1_per_core[core];
         }
         result.coherence_invalidations = stats_after.coherence_invalidations - stats_before.coherence_invalidations;
         result.modified_forwards = stats_after.modified_forwards - stats_before.modified_forwards;
         result.peer_fills = stats_after.peer_fills - stats_before.peer_fills;
       } else {
-        result.l1d.add_delta(stats_after.l1d, stats_before.l1d);
-        result.l1i.add_delta(stats_after.l1i, stats_before.l1i);
+        result.l1d += stats_after.l1d - stats_before.l1d;
+        result.l1i += stats_after.l1i - stats_before.l1i;
       }
-      result.l2.add_delta(stats_after.l2, stats_before.l2);
-      result.l3.add_delta(stats_after.l3, stats_before.l3);
-      result.dtlb.add_delta(tlb_after.dtlb, tlb_before.dtlb);
-      result.itlb.add_delta(tlb_after.itlb, tlb_before.itlb);
+      result.l2 += stats_after.l2 - stats_before.l2;
+      result.l3 += stats_after.l3 - stats_before.l3;
+      result.dtlb += tlb_after.dtlb - tlb_before.dtlb;
+      result.itlb += tlb_after.itlb - tlb_before.itlb;
       cache.store(events, i, cache_state_hash, result);
       i = segment_end;
     }
@@ -308,8 +308,8 @@ static cache_explorer::CachedSegmentResult process_batch(
 
 static TLBHierarchyStats with_skipped_segments(
     TLBHierarchyStats tlb, const cache_explorer::CachedSegmentResult &skipped) {
-  skipped.dtlb.apply(tlb.dtlb);
-  skipped.itlb.apply(tlb.itlb);
+  tlb.dtlb += skipped.dtlb;
+  tlb.itlb += skipped.itlb;
   return tlb;
 }
 
@@ -623,7 +623,7 @@ static int run_simulator(int argc, char *argv[]) {
     const auto skipped = process_batch(processor, events, opts);
     auto stats = processor.get_stats();
 
-    if (!stats.l1_per_core.empty()) skipped.l1d.apply(stats.l1_per_core.front());
+    if (!stats.l1_per_core.empty()) stats.l1_per_core.front() += skipped.l1d;
     skipped.apply_shared(stats);
     skipped.apply_coherence(stats);
 
@@ -742,8 +742,8 @@ static int run_simulator(int argc, char *argv[]) {
     const auto skipped = process_batch(processor, events, opts);
     auto stats = processor.get_stats();
 
-    skipped.l1d.apply(stats.l1d);
-    skipped.l1i.apply(stats.l1i);
+    stats.l1d += skipped.l1d;
+    stats.l1i += skipped.l1i;
     skipped.apply_shared(stats);
     auto hot = processor.get_hot_lines(20);  // Get more for flamegraph
 

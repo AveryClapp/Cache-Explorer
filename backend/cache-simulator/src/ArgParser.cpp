@@ -325,6 +325,7 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
         if ((!arm_buffer && opts.config_name != "custom") || !opts.json_output || opts.stream_mode || opts.flamegraph_output ||
             opts.prefetch_policy != PrefetchPolicy::NONE || opts.cache_segments || !opts.lab.empty() || opts.num_cores > 1)
             throw std::invalid_argument("Use a custom configuration or supported ARM victim preset with single-core --json --prefetch none and no segments or lab overrides");
+        if (arm_buffer) opts.cache_config.preset_inclusion = opts.cache_config.inclusion_policy;
         if (arm_buffer) opts.cache_config.inclusion_policy = InclusionPolicy::NINE;
         if (opts.placement) opts.cache_config.inclusion_policy = *opts.placement;
         if (opts.victim_lines && opts.cache_config.inclusion_policy != InclusionPolicy::NINE)

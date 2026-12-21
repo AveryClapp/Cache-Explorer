@@ -42,13 +42,13 @@ struct CacheStats {
   }
 
   void reset() {
-    hits = 0;
-    misses = 0;
-    writebacks = 0;
-    invalidations = 0;
-    compulsory_misses = 0;
-    capacity_misses = 0;
-    conflict_misses = 0;
+    *this = {};
+  }
+
+  CacheStats operator-(const CacheStats &before) const {
+    return {hits - before.hits, misses - before.misses, writebacks - before.writebacks,
+            invalidations - before.invalidations, compulsory_misses - before.compulsory_misses,
+            capacity_misses - before.capacity_misses, conflict_misses - before.conflict_misses};
   }
 
   CacheStats& operator+=(const CacheStats& other) {
@@ -78,12 +78,7 @@ struct TimingStats {
   }
 
   void reset() {
-    total_cycles = 0;
-    l1_hit_cycles = 0;
-    l2_hit_cycles = 0;
-    l3_hit_cycles = 0;
-    memory_cycles = 0;
-    tlb_miss_cycles = 0;
+    *this = {};
   }
 
   TimingStats& operator+=(const TimingStats& other) {

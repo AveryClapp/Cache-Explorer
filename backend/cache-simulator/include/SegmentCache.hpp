@@ -7,27 +7,15 @@
 #include <optional>
 #include <cstdint>
 #include "TraceEvent.hpp"
+#include "CacheStats.hpp"
+#include "TLB.hpp"
 
 namespace cache_explorer {
 
-// Approximate replay preserves hit/miss counts, never cycle estimates.
-struct SegmentCounts {
-    uint64_t hits = 0, misses = 0;
-
-    template<class Stats>
-    void add_delta(const Stats &after, const Stats &before) {
-        hits += after.hits - before.hits;
-        misses += after.misses - before.misses;
-    }
-    template<class Stats>
-    void apply(Stats &stats) const {
-        stats.hits += hits;
-        stats.misses += misses;
-    }
-};
-
+// Approximate replay carries the complete counter deltas, never timing.
 struct CachedSegmentResult {
-    SegmentCounts l1d, l1i, l2, l3, dtlb, itlb;
+    CacheStats l1d, l1i, l2, l3;
+    TLBStats dtlb, itlb;
     uint64_t coherence_invalidations = 0;
     uint64_t modified_forwards = 0;
     uint64_t peer_fills = 0;
@@ -37,8 +25,8 @@ struct CachedSegmentResult {
 
     template<class Stats>
     void apply_shared(Stats &stats) const {
-        l2.apply(stats.l2);
-        l3.apply(stats.l3);
+        stats.l2 += l2;
+        stats.l3 += l3;
     }
     template<class Stats>
     void apply_coherence(Stats &stats) const {

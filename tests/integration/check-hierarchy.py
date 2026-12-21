@@ -34,6 +34,7 @@ for cpu in ("rpi4", "graviton3"):
     assert not baseline.get("victimCache", {}).get("hits")
     assert report["profile"]["details"]["cache"]["effectiveInclusion"] == nine
     if cpu == "rpi4":
+        assert report["profile"]["details"]["cache"]["inclusion"] == "inclusive"
         assert report["victimCache"]["hits"] == 1 and report["victimCache"]["misses"] == 3
 replay("--l3-size", "1025", error="whole KiB")
 replay("--placement", "exclusive", "--victim-lines", "4", error="Victim cache requires nine")
@@ -50,6 +51,12 @@ for n in (16, 17, 512, 1024):
 for n in (16, 512, 1024):
     tail = replay(config="educational", text=load * n + "P1 0x200 4 a.c:2 T1\nP1 0x400 4 a.c:2 T1\n")
     assert tail["subsystems"]["cacheEvidence"]["windows"][-1]["resident"][0] & 1
+
+stores = "S 0x0 4 a.c:1 T1\nS 0x400 4 a.c:2 T1\n" * 4
+l1 = ("--l1-size", "1024", "--l1-assoc", "1")
+whole = replay(*l1, text=stores)["levels"]
+assert whole["l1d"]["writebacks"] == 7
+assert replay(*l1, "--cache-segments", "--segment-size", "2", text=stores)["levels"] == whole
 
 # The split load has both an unpriced dirty peer fill and a DRAM fill.
 direct = ("--l2-size", "1024", "--l3-size", "1024", "--l2-assoc", "1", "--l3-assoc", "1")
