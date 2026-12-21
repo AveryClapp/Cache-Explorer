@@ -65,12 +65,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Test native x64 simulator
-        run: |
-          cmake -S backend/cache-simulator -B build -A x64
-          cmake --build build --config Release --parallel 3
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error
-          python tests/integration/check-hierarchy.py build/Release/cache-sim.exe
+      - run: cmake -S backend/cache-simulator -B build -A x64
+      - run: cmake --build build --config Release --parallel 3
+      - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - run: python tests/integration/check-hierarchy.py build/Release/cache-sim.exe
   model-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

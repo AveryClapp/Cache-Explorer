@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(CacheSimulator)
 
-set(CMAKE_CXX_STANDARD 17)
+if(MSVC)
+  # MSVC requires C++20 for designated aggregate initialization.
+  set(CMAKE_CXX_STANDARD 20)
+else()
+  set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(CacheSimulator
