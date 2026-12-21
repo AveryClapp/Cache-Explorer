@@ -97,8 +97,9 @@ public:
   bool is_dirty(uint64_t address) const;
   bool get_line_for_writeback(uint64_t address, bool &was_dirty);
   std::vector<uint64_t> get_all_addresses() const;
-  [[nodiscard]] int way(uint64_t address) const {
+  [[nodiscard]] int way(uint64_t address, bool *dirty = nullptr) const {
     const auto *line = lookup(address);
+    if (dirty) *dirty = line && line->dirty;
     return line ? static_cast<int>(line - sets[index_of(address)].data()) : -1;
   }
 

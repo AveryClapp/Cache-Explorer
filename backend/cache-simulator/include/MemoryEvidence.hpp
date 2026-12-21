@@ -59,47 +59,64 @@ public:
         std::array<uint64_t, 16> touches{};
         // L1D, L2, L3. Negative means absent, unprobed rows stay unknown.
         std::array<std::array<int, 3>, 16> ways{};
+        // Borrow stable rows from lines_ until reset. Only retain interval touches.
+        std::array<const LineEvidence*, 16> last_source{};
+        uint16_t dirty = 0;
         size_t probed = 0;
         uint64_t end_cycles = 0;
         void snapshot(const CacheSystem &cache, const std::vector<uint64_t> &lines, uint64_t cycles) {
+            dirty = 0;
             probed = lines.size();
             end_cycles = cycles;
             for (size_t i = 0; i < lines.size(); ++i) {
                 const auto address = lines[i];
-                ways[i] = {cache.get_l1d().way(address), cache.get_l2().way(address),
+                bool modified;
+                ways[i] = {cache.get_l1d().way(address, &modified), cache.get_l2().way(address),
                            cache.get_l3() ? cache.get_l3()->way(address) : -1};
+                if (modified) dirty |= 1u << i;
             }
         }
         void merge(const Window &other) {
             probed = other.probed;
             ways = other.ways;
+            dirty = other.dirty;
             end_cycles = other.end_cycles;
             count += other.count; misses += other.misses; fills += other.fills;
-            for (size_t i = 0; i < touches.size(); ++i) touches[i] += other.touches[i];
+            for (size_t i = 0; i < touches.size(); ++i) {
+                touches[i] += other.touches[i];
+                if (other.touches[i]) last_source[i] = other.last_source[i];
+            }
         }
     };
     mutable std::array<Window, 32> windows{};
     std::vector<uint64_t> addresses;
     uint64_t width = 16;
+    size_t interval = 0;
+    const uint64_t cycle_target;
     uint64_t accesses = 0, dram_fills = 0, store_fills = 0, omitted_accesses = 0;
-    explicit MemoryEvidence(const CacheHierarchyConfig& config) : config_(config) {}
+    explicit MemoryEvidence(const CacheHierarchyConfig& config, unsigned cycles = 0) : config_(config), cycle_target(cycles) {}
     const CacheHierarchyConfig& config() const { return config_; }
-    void reset() { windows = {}; width = 16; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = store_fills = omitted_accesses = 0; }
+    void reset() { windows = {}; width = 16; interval = 0; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = store_fills = omitted_accesses = 0; }
     // Freeze a partial interval before unrelated work or an intermediate read.
     // A later demand invalidates the snapshot until that boundary is known.
     void snapshot_pending(const CacheSystem &cache, const PipelineModel &pipeline) const {
-        if (accesses % width) {
-            auto &w = windows[accesses / width];
+        if (interval < windows.size() && windows[interval].count) {
+            auto &w = windows[interval];
             if (!w.probed) w.snapshot(cache, addresses, pipeline.finish().total_cycles());
         }
     }
     void snapshot_if_full(const CacheSystem &cache, const PipelineModel &pipeline) {
-        if (accesses && (accesses & (width - 1)) == 0)
-            windows[accesses / width - 1].snapshot(cache, addresses, pipeline.finish().total_cycles());
+        auto &w = windows[interval];
+        if (!cycle_target && w.count < width) return;
+        const auto cycles = pipeline.finish().total_cycles();
+        const auto start = interval ? windows[interval - 1].end_cycles : 0;
+        if (cycle_target && cycles - start < cycle_target * (width / 16)) return;
+        w.snapshot(cache, addresses, cycles);
+        ++interval;
     }
     void record(const TraceEvent& event, uint64_t address, const SystemAccessResult& result,
                 const CacheStats& before, const CacheStats& after, bool prefetched, bool is_write) {
-        if (accesses == windows.size() * width) {
+        if (interval == windows.size()) {
             for (size_t i = 0; i < windows.size() / 2; ++i) {
                 windows[i] = windows[2*i];
                 windows[i].merge(windows[2*i + 1]);
@@ -112,8 +129,8 @@ public:
                 std::fill(counts.begin() + counts.size()/2, counts.end(), 0);
             }
             width *= 2;
+            interval /= 2;
         }
-        const auto interval = accesses / width;
         auto &window = windows[interval];
         window.probed = 0;
         ++window.count;
@@ -135,7 +152,9 @@ public:
         auto competitor = sets_.find(set);
         // Only the first observation or latest miss is shown. Hits still
         // advance the global reuse and competition history for future misses.
-        if (auto *row = lines_.get(event, 512)) {
+        auto *row = lines_.get(event, 512);
+        if (seen.row < window.touches.size()) window.last_source[seen.row] = row;
+        if (row) {
             auto& line = *row;
             if (!result.l1_hit || !line.accesses) {
                 auto& sample = line.sample;

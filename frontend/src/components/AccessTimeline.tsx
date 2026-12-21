@@ -24,17 +24,44 @@ function levels(mask?: number, ways?: number[]) {
   return cacheLevels.flatMap((name, i) => mask & (1 << i) ? [ways && ways[i] >= 0 ? name + ' way ' + ways[i] : name] : []).join(' · ') || 'Absent'
 }
 
+type Interval = NonNullable<CacheEvidence['windows']>[number]
+
+// Keep exact counts and the last physical sample. Never interpolate across
+// an observed interval to manufacture a cache state at a requested cycle.
+function groupIntervals(input: Interval[], target: number) {
+  const groups: (Interval & { from: number; to: number })[] = []
+  let boundary = 0
+  input.forEach((w, i) => {
+    const prior = groups.at(-1)
+    if (!prior || !target || (prior.endCycles ?? 0) >= boundary) {
+      boundary = (prior?.endCycles ?? 0) + target
+      groups.push({ ...w, from: i, to: i + 1 })
+    } else {
+      groups[groups.length - 1] = {
+        ...w, from: prior.from, to: i + 1,
+        accesses: prior.accesses + w.accesses, misses: prior.misses + w.misses, fills: prior.fills + w.fills,
+        touches: w.touches.map((count, row) => count + prior.touches[row]),
+        lastSource: w.lastSource?.map((source, row) => w.touches[row] ? source : prior.lastSource?.[row] ?? null),
+      }
+    }
+  })
+  return groups
+}
+
 interface Props extends SourceNavigation { hasL3: boolean; coverage: string; evidence: CacheEvidence; cache?: CoreCacheState }
 export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3 }: Props) {
   const [index, setIndex] = useState(0)
-  const [metric, setMetric] = useState<'misses' | 'fills'>('misses')
+  const [metric, setMetric] = useState('misses')
+  const [target, setTarget] = useState(0)
   const [layer, setLayer] = useState(-1)
   const [cycles, setCycles] = useState(false)
   const [allLines, setAllLines] = useState(false)
   const [zoom, setZoom] = useState(false)
   const [exportError, setExportError] = useState(false)
   const svg = useRef<SVGSVGElement>(null)
-  const { windows = [], addresses = [] } = evidence
+  const { windows: samples = [], addresses = [] } = evidence
+  const timed = samples.every(w => w.endCycles != null)
+  const windows = groupIntervals(samples, timed ? target : 0)
   if (!windows.length) return null
   const selected = Math.min(index, windows.length - 1)
   const active = windows[selected]
@@ -45,7 +72,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   let unattributed = 0
   let unrepresented = active.misses
   const sources = (evidence.lines ?? []).flatMap(row => {
-    const misses = row.intervalMisses?.[selected]
+    const misses = row.intervalMisses?.slice(active.from, active.to).reduce((sum, n) => sum + n, 0)
     if (!misses) return []
     unrepresented -= misses
     if (!row.file || row.file === 'unknown' || !(row.line > 0)) {
@@ -65,8 +92,9 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     rows.unshift(csvRow(['First access', 'Last access', 'L1 misses', 'DRAM fills', ...addresses, 'Trace coverage', 'Estimated cycles through interval']))
     downloadText('access-intervals.csv', rows.join('\n'), 'text/csv')
   }
-  const label = metric === 'misses' ? 'L1 misses' : 'DRAM fills'
-  const rate = (active[metric] * 100 / active.accesses).toFixed(1)
+  const label = metric === 'misses' ? 'L1 misses' : metric === 'hits' ? 'L1 hits' : 'DRAM fills'
+  const count = (w: Interval) => metric === 'hits' ? w.accesses - w.misses : metric === 'fills' ? w.fills : w.misses
+  const rate = (count(active) * 100 / active.accesses).toFixed(1)
   const announcement = `Interval ${selected+1} of ${windows.length}, ${label} ${rate}%`
   const zoomed = zoom && windows.length > 1
   const span = zoomed ? Math.min(8, Math.ceil(windows.length / 2)) : windows.length
@@ -126,11 +154,18 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     <summary>Access timeline · {windows.length} intervals</summary>
     <div className="report-controls">
       <label>Rate per access
-        <select value={metric} onChange={e => setMetric(e.target.value === 'fills' ? 'fills' : 'misses')}>
+        <select value={metric} onChange={e => setMetric(e.target.value)}>
           <option value="misses">L1 misses</option>
+          <option value="hits">L1 hits</option>
           <option value="fills">DRAM fills</option>
         </select>
       </label>
+      {timed && samples.length > 1 && <label>Interval target
+        <select value={target} onChange={e => { setTarget(Number(e.target.value)); setIndex(0); setZoom(false) }}>
+          <option value={0}>Recorded intervals</option>
+          {[1000, 10000, 100000].map(n => <option key={n} value={n}>{n.toLocaleString()} cycles</option>)}
+        </select>
+      </label>}
       {hasCosts && windows.length > 1 && <label>Column width
         <select value={scaled ? 'cycles' : 'equal'} onChange={e => setCycles(e.target.value === 'cycles')}>
           <option value="equal">Equal intervals</option>
@@ -147,6 +182,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
         {zoomed ? 'Show all intervals' : 'Zoom to selection'}
       </button>}
     </div>
+    {timed && target > 0 && <p>Grouped through the first sample at or beyond each target. The last group can be shorter.</p>}
     <p><span aria-live="polite">Intervals {first+1}–{first+span} in demand order.{scaled && ' Width shows estimated cost.'}</span> First {addresses.length} distinct lines.
       {level ? ` Filled cells were present in ${level} at interval end. A dash means unknown.`
         : ' Brighter cells mark more touches.'}</p>
@@ -160,9 +196,9 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
         {addresses.map((a, i) => <text x="2" y={58+i*11} key={a}>{a}</text>)}
       </g>
       {columns.map(({ w, x, width, inner }, i) => <g key={first+i} transform={`translate(${130+x},0)`} onClick={() => setIndex(first+i)}>
-        <title>Interval {first+i+1} · {w[metric]} {label} / {w.accesses} accesses</title>
+        <title>Interval {first+i+1} · {count(w)} {label} / {w.accesses} accesses</title>
         <rect width={width} height={height-16} fill="var(--border)" opacity={first+i === selected ? 1 : 0.25}/>
-        <rect y={42*(1-w[metric]/w.accesses)} width={inner} height={42*w[metric]/w.accesses} fill="var(--signal-warning)" />
+        <rect y={42*(1-count(w)/w.accesses)} width={inner} height={42*count(w)/w.accesses} fill="var(--signal-warning)" />
         {w.touches.map((n, row) => {
           const mask = w.resident?.[row]
           if (level && mask == null) return <line key={row} x1="0" x2={inner}
@@ -174,12 +210,13 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
         {selected === first+i && <rect width={width} height={height-16} stroke="var(--text-secondary)" fill="none"/>}
       </g>)}
     </svg>
-    <input type="range" aria-label="Access interval" aria-valuetext={announcement} min="0" max={windows.length-1} value={selected}
+    <input key={target} type="range" aria-label="Access interval" aria-valuetext={announcement} min="0" max={windows.length-1} value={selected}
       onChange={e => setIndex(e.target.valueAsNumber)} />
     <p aria-live="polite">{announcement}. Accesses {start+1}–{start+active.accesses} · {active.misses} L1 {active.misses === 1 ? 'miss' : 'misses'} · {active.fills} DRAM {active.fills === 1 ? 'fill' : 'fills'}</p>
     {!!evidence.trailingCycles && selected === windows.length - 1 &&
       <p>{evidence.trailingCycles.toLocaleString()} estimated cycles after the last demand are included in the run total.</p>}
     {elapsed != null && <p>Interval cost {elapsed.toLocaleString()} estimated cycles · {active.endCycles?.toLocaleString()} cumulative</p>}
+    {elapsed != null && elapsed > 0 && evidence.lineSize && <p>Demand fills · {(active.fills * evidence.lineSize / elapsed).toFixed(2)} bytes per estimated cycle</p>}
     {sources.length > 0 && <div className="interval-sources">
       <strong>Most misses among retained lines</strong>
       {sources.length > 3 && <button className="text-action" onClick={() => setAllLines(!allLines)}>
@@ -199,12 +236,20 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     <details>
       <summary>Addresses in interval {selected + 1}</summary>
       <div className="report-scroll" tabIndex={0} role="region" aria-label="Line residency">
-      <table><thead><tr><th scope="col">Line base</th><th scope="col">Accesses</th>{active.resident && <th scope="col">At interval end</th>}{cache && <th scope="col">Final L1</th>}</tr></thead>
-        <tbody>{addresses.map((address, row) => <tr key={address}>
+      <table><thead><tr><th scope="col">Line base</th><th scope="col">Accesses</th>{active.resident && <th scope="col">At interval end</th>}{cache && <th scope="col">Final L1</th>}{active.lastSource && <th scope="col">Last touch</th>}</tr></thead>
+        <tbody>{addresses.map((address, row) => {
+          const id = active.lastSource?.[row]
+          const site = id == null ? undefined : evidence.touchSources?.[id]
+          const tab = site && site.line > 0 && files.find(t => matchesEditorFile(site.file, t.name, files.length))
+          const dirty = active.dirtyL1 != null && !!(active.dirtyL1 & (1 << row))
+          return <tr key={address}>
           <th scope="row"><code>{address}</code></th><td>{active.touches[row] ?? 0}</td>
-          {active.resident && <td>{levels(active.resident[row], active.ways?.[row])}</td>}
+          {active.resident && <td>{levels(active.resident[row], active.ways?.[row])}{dirty && ' · L1 dirty'}</td>}
           {cache && <td>{residency(address, evidence.lineSize ?? 0, cache)}</td>}
-        </tr>)}</tbody>
+          {active.lastSource && <td>{site && site.line > 0 && site.file !== 'unknown'
+            ? <button className="text-action" disabled={!tab} onClick={() => tab && onJump(tab.id, site.line)}>
+              {sourceBasename(site.file)}:{site.line}</button> : '—'}</td>}
+        </tr>})}</tbody>
       </table></div>
     </details>
     <p>Images cover visible intervals. CSV covers the full timeline. Both include sampled addresses.</p>

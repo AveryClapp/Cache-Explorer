@@ -349,11 +349,17 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out.flags(saved_flags);
     out.precision(saved_precision);
     out << ",\"cacheEvidence\":{\"available\":true,\"model\":\"modeled-with-heuristics\",\"lineSize\":" << cfg.l1_data.line_size
-        << ",\"omittedSourceAccesses\":" << evidence.omitted_accesses
-        << ",\"addresses\":[";
+        << ",\"omittedSourceAccesses\":" << evidence.omitted_accesses;
+    if (evidence.cycle_target)
+        out << ",\"intervalTargetCycles\":" << evidence.cycle_target * (evidence.width / 16);
+    out << ",\"addresses\":[";
     for (size_t i = 0; i < evidence.addresses.size(); ++i)
         out << (i ? "," : "") << '"' << hex_address(evidence.addresses[i]) << '"';
     out << "],\"windows\":[";
+    // Index only sites sampled by the timeline, independent of miss ranking.
+    std::unordered_map<const LineEvidence *, size_t> ids;
+    std::vector<const LineEvidence *> sites;
+    size_t path_bytes = 0;
     uint64_t last_demand = 0;
     for (const auto &w : evidence.windows) {
         if (!w.count) break;
@@ -361,7 +367,21 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         if (&w != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
         for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
-        out << "],\"resident\":[";
+        out << "],\"lastSource\":[";
+        for (size_t i = 0; i < evidence.addresses.size(); ++i) {
+            if (i) out << ',';
+            const auto *site = w.last_source[i];
+            if (!site) { out << "null"; continue; }
+            if (auto it = ids.find(site); it != ids.end()) out << it->second;
+            else if (path_bytes + site->file.size() > 65536) out << "null";
+            else {
+                path_bytes += site->file.size();
+                ids.emplace(site, sites.size());
+                out << sites.size();
+                sites.push_back(site);
+            }
+        }
+        out << "],\"dirtyL1\":" << w.dirty << ",\"resident\":[";
         for (size_t i = 0; i < w.probed; ++i) {
             const auto &[a, b, c] = w.ways[i];
             out << (i ? "," : "") << ((a >= 0) + 2 * (b >= 0) + 4 * (c >= 0));
@@ -375,6 +395,9 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         if (available) out << ",\"endCycles\":" << w.end_cycles;
         out << '}';
     }
+    out << "],\"touchSources\":[";
+    for (size_t i = 0; i < sites.size(); ++i)
+        out << (i ? "," : "") << "{\"file\":\"" << escape(sites[i]->file) << "\",\"line\":" << sites[i]->line << '}';
     out << "]";
     if (available && evidence.accesses && pipeline.total_cycles() > last_demand)
         out << ",\"trailingCycles\":" << pipeline.total_cycles() - last_demand;

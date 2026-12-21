@@ -299,17 +299,30 @@ same-workload directional comparisons. See [VALIDATION.md](VALIDATION.md) and
 
 Under **Memory behavior → Access timeline**, each column covers a consecutive
 range of demand data accesses. Windows merge in pairs up to 32 columns.
-Select L1 misses or DRAM fills for the upper bars, shown as a fraction of all demand accesses in each
+Select L1 hits, L1 misses or DRAM fills for the upper bars, shown as a fraction of all demand accesses in each
 interval. The heatmap tracks the first 16 distinct cache lines, including
 stack traffic. Brightness uses the square root of the touch count relative
 to the hottest cell. Select a column to read the counts. Choose a cache level from **Map** to
 see which sampled lines were resident at interval boundaries. The axis represents
 trace order. When every interval has a positive cycle estimate, select
 **Estimated cycles** for proportional widths. Each column still covers a
-demand range. Choose a source to jump to its code or expand the top three
+demand range. **Interval target** combines adjacent windows through the first
+recorded boundary at or beyond the requested number of estimated cycles.
+The final interval can be shorter. Counts are summed before computing rates.
+Choose a source to jump to its code or expand the top three
 to see all retained sources with misses in the interval. Each count covers just the selected interval. The addresses
 table shows the occupied way in L1D, L2 and L3 after the last demand in each
-interval. Work after the final demand contributes to the total estimate
+interval. **Last touch** jumps to the last observed demand in that interval
+when its source was retained and the corresponding file is open. A dirty L1
+marker means the sampled line had a pending write. These snapshots do not
+recover intermediate states or per-core coherence history.
+For native sampling use `cache-explore examples/matrix_col.c --json --timeline-cycles 10000`.
+The sampler closes each interval at the first demand that meets the target,
+then restarts its estimate from that boundary. After 32 intervals it folds
+pairs together and doubles the target. `intervalTargetCycles` gives the
+final target. Actual endpoints are in `endCycles`. A program without
+instruction counts cannot use this mode.
+Work after the final demand contributes to the total estimate
 and appears separately as trailing cycles. Victim buffers
 are excluded. Unknown means the line had not been sampled yet. A prefetch
 can install a line before its first demand. Cycles are cumulative model estimates when the trace includes

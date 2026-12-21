@@ -595,6 +595,7 @@ static int run_simulator(int argc, char *argv[]) {
     return 2;
   }
   bool multicore = threads.size() > 1;
+  if (multicore && opts.timeline_cycles) throw std::invalid_argument("Cycle intervals require a single thread");
   if (multicore && (opts.victim_lines || opts.placement)) throw std::invalid_argument("Placement and victim experiments require a single-thread trace");
   if (multicore && !opts.lab.empty()) {
     std::cerr << "Hardware Lab sensitivity does not support multithreaded traces yet; no overrides were silently ignored.\n";
@@ -721,7 +722,7 @@ static int run_simulator(int argc, char *argv[]) {
     }
   } else {
     // Single-core mode (original behavior)
-    TraceProcessor processor(cfg);
+    TraceProcessor processor(cfg, json_output && !opts.cache_segments, opts.timeline_cycles);
     if (fast_mode) {
       processor.set_fast_mode(true);
     }
@@ -732,6 +733,8 @@ static int run_simulator(int argc, char *argv[]) {
     if (verbose && !json_output) processor.set_event_callback(print_access);
 
     const auto skipped = process_batch(processor, events, opts);
+    if (opts.timeline_cycles && !processor.get_pipeline_stats().instructions)
+      throw std::invalid_argument("Cycle intervals require instruction counts");
     auto stats = processor.get_stats();
 
     stats.l1d.hits += skipped.l1d.hits;

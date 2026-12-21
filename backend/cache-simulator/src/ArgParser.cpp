@@ -64,6 +64,7 @@ void ArgParser::print_usage(const char* prog) {
               << "  --expect-trace-end  Trace is from the LLVM runtime; report traceCompleteness\n"
               << "                    (end marker seen, event limit reached) in JSON output\n"
               << "  --parallel [n]    Enable parallel trace parsing with n threads (default: auto)\n"
+              << "  --timeline-cycles N  Sample after N estimated cycles at the next data demand (batch JSON)\n"
               << "  --cache-segments  Reuse repeated all-hit segments (approximate replacement order)\n"
               << "  --segment-size n  Number of events per cached segment (default: 20)\n"
               << "  --help            Show this help\n"
@@ -259,6 +260,8 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.fast_mode = true;
         } else if (arg == "--require-events") {
             opts.require_events = true;
+        } else if (arg == "--timeline-cycles" && i + 1 < argc) {
+            opts.timeline_cycles = parse_int_value(argv[++i], "--timeline-cycles", 1, 1000000000);
         } else if (arg == "--expect-trace-end") {
             opts.expect_trace_end = true;
         } else if (arg == "--l1-size" && i + 1 < argc) {
@@ -310,6 +313,10 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
     if ((opts.line_size & (opts.line_size - 1)) != 0) {
         throw std::invalid_argument("--l1-line must be a power of two");
     }
+
+    if (opts.timeline_cycles && ((!opts.json_output && !opts.check_config) || opts.stream_mode ||
+        opts.cache_segments || opts.flamegraph_output || opts.num_cores > 1))
+        throw std::invalid_argument("Cycle intervals require single-core batch JSON without segment caching");
 
     // Build the cache config from options
     opts.cache_config = build_cache_config(opts);

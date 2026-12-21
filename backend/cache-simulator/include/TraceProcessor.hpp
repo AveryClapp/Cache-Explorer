@@ -72,6 +72,7 @@ private:
   PipelineModel pipeline;
   CodeHotspotTracker code_hotspots;
   MemoryEvidence memory_evidence;
+  bool collect_evidence;
   struct SourceRow : SourceCounters {
     std::string_view file;
   };
@@ -87,7 +88,7 @@ private:
                            uint32_t instructions);
 
 public:
-  explicit TraceProcessor(const CacheHierarchyConfig &cfg);
+  explicit TraceProcessor(const CacheHierarchyConfig &cfg, bool collect_evidence = true, unsigned timeline_cycles = 0);
 
   void set_event_callback(std::function<void(const EventResult &)> cb);
 

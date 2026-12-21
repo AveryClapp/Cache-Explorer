@@ -128,6 +128,28 @@ assert memory["pressureWithoutDramStalls"] >= memory["bandwidthPressure"] > 0
 evidence = report["subsystems"]["cacheEvidence"]
 windows = evidence["windows"]
 assert len(windows) == 17
+replay("--timeline-cycles", "1000", text=load, error="instruction counts")
+replay("--timeline-cycles", "1000", "--cache-segments", error="single-core")
+timed = ("I 0x8 16 a.c:2 T1\n" + load) * 2000
+by_cycle = replay("--timeline-cycles", "20", text=timed)
+sample = by_cycle["subsystems"]["cacheEvidence"]
+assert by_cycle["levels"] == replay(text=timed)["levels"]
+assert sample["intervalTargetCycles"] > 20 and len(sample["windows"]) <= 32
+assert sum(w["accesses"] for w in sample["windows"]) == 2000
+assert sum(w["misses"] for w in sample["windows"]) == 1
+for w in sample["windows"][:-1]:
+    assert w["endCycles"] > 0 and w["accesses"] > 0
+distinct = "".join(f"L {64*i:#x} 4 a.c:{i+1} T1\n" for i in range(24))
+# A hit on the first sampled address from a site outside the miss ranking.
+last = replay(text=distinct + "L 0x0 4 a.c:25 T1\n" * 489)["subsystems"]["cacheEvidence"]
+assert len(last["lines"]) == 24
+assert last["touchSources"][last["windows"][-1]["lastSource"][0]]["line"] == 25
+write = "S 0x0 4 b.c:3 T1\n"
+sampled = replay(text=load * 16 + write * 16 + load * 481)["subsystems"]["cacheEvidence"]
+boundary = sampled["windows"][0]
+assert boundary["dirtyL1"] & 1
+assert sampled["touchSources"][boundary["lastSource"][0]]["line"] == 3
+assert sampled["touchSources"][sampled["windows"][1]["lastSource"][0]]["line"] == 1
 for w in windows:
     assert [sum(1 << i for i, way in enumerate(ways) if way >= 0) for ways in w["ways"]] == w["resident"]
 strided = "".join(f"L {i * 128:#x} 4 a.c:1 T1\n" for i in range(1001))

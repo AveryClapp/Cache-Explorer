@@ -38,7 +38,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
   } else {
     result = cache.read(line_addr);
   }
-  if (!is_icache) memory_evidence.record(event, line_addr, result, before,
+  if (collect_evidence && !is_icache) memory_evidence.record(event, line_addr, result, before,
       cache.get_l1d().get_stats(), cache.get_prefetch_stats().prefetches_useful > useful_before, is_write);
 
   SourceRow *source = event.file.empty() ? nullptr : source_stats.get(event);
@@ -65,7 +65,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
   } else {
     uint64_t stall =
         pipeline.on_data_access(result.l1_hit, result.l2_hit || result.victim_hit, result.l3_hit);
-    memory_evidence.snapshot_if_full(cache, pipeline);
+    if (collect_evidence) memory_evidence.snapshot_if_full(cache, pipeline);
     if (source != nullptr) {
       source->memory_stall_cycles += stall;
     }
@@ -80,7 +80,7 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
   }
 }
 
-TraceProcessor::TraceProcessor(const CacheHierarchyConfig &cfg)
+TraceProcessor::TraceProcessor(const CacheHierarchyConfig &cfg, bool evidence, unsigned timeline_cycles)
     : cache(cfg),
       branch_predictor(1024, cfg.branch_predictor),
       pipeline(PipelineConfig{
@@ -88,7 +88,7 @@ TraceProcessor::TraceProcessor(const CacheHierarchyConfig &cfg)
           .rob_size = cfg.rob_size,
           .branch_mispredict_penalty = cfg.branch_mispredict_penalty,
           .latency = cfg.latency,
-          .assumed_mlp = cfg.assumed_mlp}), memory_evidence(cfg) {}
+          .assumed_mlp = cfg.assumed_mlp}), memory_evidence(cfg, timeline_cycles), collect_evidence(evidence) {}
 
 void TraceProcessor::set_event_callback(
     std::function<void(const EventResult &)> cb) {
@@ -117,7 +117,7 @@ void TraceProcessor::drain(TraceBatch &batch) {
 }
 
 void TraceProcessor::process(const TraceEvent &event) {
-  if (event.is_icache || event.is_branch || event.is_prefetch)
+  if (collect_evidence && (event.is_icache || event.is_branch || event.is_prefetch))
     memory_evidence.snapshot_pending(cache, pipeline);
   process_event(event);
 }

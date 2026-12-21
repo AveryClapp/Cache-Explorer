@@ -235,14 +235,14 @@ function mockResult() {
       { address: '0x2000', accesses: 4, invalidatingWrites: 1, invalidatedCopies: 3, byCore: [1,1,1,1], invalidatedCopiesByWriter: [0,0,0,3] },
       { address: '0x1000', accesses: 3, invalidatingWrites: 2, invalidatedCopies: 2, byCore: [1,1,1,0], invalidatedCopiesByWriter: [0,1,1,0] },
     ] }, cacheEvidence: {
-      available: true, trailingCycles: 37, addresses: ['0x1000'], lineSize: 64,
+      available: true, touchSources: [{ file: 'main.c', line: 6 }], trailingCycles: 37, addresses: ['0x1000'], lineSize: 64,
       lines: [{ file: 'unknown', line: 0, accesses: 20, transitions: [0,19,0,0,0], misses: 4, intervalMisses: [0, 4],
         sample: { address: '0x1000', set: 0, tag: '0x1', hitLevel: 4, strideBytes: null, reuseGapAccesses: null } },
         { file: 'main.c', line: 6, accesses: 45, misses: 5, intervalMisses: [2, 3],
         sample: { address: '0x1000', set: 0, tag: '0x1', hitLevel: 4, strideBytes: null, reuseGapAccesses: null } }],
       windows: [
         { accesses: 32, misses: 2, fills: 1, touches: [2], endCycles: 160 },
-        { accesses: 19, misses: 9, fills: 2, touches: [7], resident: [6], ways: [[-1, 3, 2]], endCycles: 440 },
+        { accesses: 19, misses: 9, fills: 2, touches: [7], lastSource: [0], resident: [6], ways: [[-1, 3, 2]], endCycles: 440 },
       ],
     } },
     cacheState: { l1d: [{ core: 0, sets: 64, ways: 12, lines: [{ s: 17, w: 1, v: 1, t: '0xcafe', st: 'M' }] }] },
@@ -611,6 +611,12 @@ async function runVisualFlow(url, outputDir) {
   await page.getByLabel('Column width').selectOption('cycles')
   const bars = page.locator('svg[aria-label*="per access"] g[transform] > rect:first-of-type')
   assert(Math.abs(Number(await bars.nth(1).getAttribute('width')) / Number(await bars.first().getAttribute('width')) - 1.75) < .001, 'estimated cost width')
+  await page.getByLabel('Interval target').selectOption('1000')
+  await page.getByLabel('Rate per access').selectOption('hits')
+  assert((await page.getByLabel('Access interval').getAttribute('aria-valuetext')).includes('Interval 1 of 1, L1 hits 78.4%'), 'merged hit rate')
+  await page.getByLabel('Interval target').selectOption('0')
+  await page.getByLabel('Access interval').press('ArrowRight')
+  await page.getByText(/Interval cost 280 estimated cycles · 440 cumulative/).waitFor({ timeout: 5000 })
   await page.getByLabel('Rate per access').selectOption('fills')
   const layer = page.getByRole('combobox', { name: 'Map', exact: true })
   await layer.selectOption({ label: 'L2 residency' })
@@ -634,6 +640,7 @@ async function runVisualFlow(url, outputDir) {
   await zoom.waitFor({ state: 'visible', timeout: 5000 })
   assert((await range.textContent()).startsWith('Intervals 1–2 '), 'full range announced')
   await toggle('Addresses in interval 2')
+  assert(await page.getByRole('region', {name: 'Line residency'}).getByRole('button', { name: 'main.c:6' }).isEnabled(), 'last touch navigation')
   await page.getByRole('row', { name: /0x1000 7 L2 way 3 · L3 way 2 Set 0 · absent/ }).waitFor({ state: 'visible', timeout: 5000 })
   await toggle('Memory behavior')
   await toggle('Hardware model')
