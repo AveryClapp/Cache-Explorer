@@ -110,6 +110,24 @@ export function initDb(maxAgeDays = 30) {
       const columns = db.pragma('table_info(short_urls)').map(row => row.name);
       if (!columns.includes('expires_at')) db.exec('ALTER TABLE short_urls ADD COLUMN expires_at INTEGER');
       if (!columns.includes('revocation')) db.exec('ALTER TABLE short_urls ADD COLUMN revocation TEXT');
+      // Account under the same writer lock as the share itself, across
+      // server processes. Reading a link only changes access metadata.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS share_usage (id INTEGER PRIMARY KEY, entries INTEGER, bytes INTEGER);
+        INSERT OR REPLACE INTO share_usage
+          SELECT 1, COUNT(*), COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) FROM short_urls;
+        CREATE TRIGGER IF NOT EXISTS share_insert AFTER INSERT ON short_urls BEGIN
+          UPDATE share_usage SET entries = entries + 1, bytes = bytes + LENGTH(CAST(NEW.data AS BLOB));
+        END;
+        CREATE TRIGGER IF NOT EXISTS share_delete AFTER DELETE ON short_urls BEGIN
+          UPDATE share_usage SET entries = entries - 1, bytes = bytes - LENGTH(CAST(OLD.data AS BLOB));
+        END;
+        CREATE TRIGGER IF NOT EXISTS share_update AFTER UPDATE OF data ON short_urls BEGIN
+          UPDATE share_usage SET bytes = bytes + LENGTH(CAST(NEW.data AS BLOB)) - LENGTH(CAST(OLD.data AS BLOB));
+        END;
+        CREATE INDEX IF NOT EXISTS share_expiry ON short_urls(expires_at);
+        CREATE INDEX IF NOT EXISTS share_created ON short_urls(created_at);
+      `);
       // Pin legacy links on migration and persist any shorter retention on restart.
       db.prepare(`UPDATE short_urls SET expires_at = created_at + ?
         WHERE expires_at IS NULL OR expires_at > created_at + ?`).run(maxAgeDays * DAY, maxAgeDays * DAY);
@@ -198,18 +216,13 @@ export function revokeShortUrl(code, token) {
 
 export function createShortUrl(data, maxAgeDays = 30, entries, bytes) {
   if (!ensureDb()) throw unavailableError();
-  try {
-    return db.transaction(() => {
-      const share = insertShare(data, maxAgeDays);
-      pruneShortUrls(entries, maxAgeDays, bytes);
-      if (!db.prepare('SELECT 1 FROM short_urls WHERE code = ?').get(share.code))
-        throw new Error('Share exceeds available capacity');
-      return share;
-    }).immediate();
-  } catch (error) {
-    shareUsage = null;
-    throw error;
-  }
+  return db.transaction(() => {
+    const share = insertShare(data, maxAgeDays);
+    trimShares(entries, maxAgeDays, bytes);
+    if (!db.prepare('SELECT 1 FROM short_urls WHERE code = ?').get(share.code))
+      throw new Error('Share exceeds available capacity');
+    return share;
+  }).immediate();
 }
 
 function insertShare(data, maxAgeDays) {
@@ -223,73 +236,32 @@ function insertShare(data, maxAgeDays) {
   const dataStr = typeof data === 'string' ? data : JSON.stringify(data);
   db.prepare(`INSERT INTO short_urls (code, data, created_at, last_accessed, expires_at, revocation)
               VALUES (?, ?, ?, ?, ?, ?)`).run(code, dataStr, now, now, expiresAt, digest(revokeToken));
-  if (shareUsage) {
-    shareUsage.entries += 1;
-    shareUsage.bytes += Buffer.byteLength(dataStr);
-  }
   return { code, revokeToken, expiresAt };
 }
 
-// Upper bound on stored shares since the last full prune. Inserts add to it and
-// deletes only shrink the real usage, so while it stays under the caps (and age
-// expiry is recent) the full-table scan below can be skipped safely.
-let shareUsage = null;
-const SHARE_PRUNE_INTERVAL_MS = 60 * 1000;
+export function pruneShortUrls(...limits) {
+  return ensureDb() ? db.transaction(trimShares).immediate(...limits) : { deleted: 0 };
+}
 
-export function pruneShortUrls(maxEntries = 10000, maxAgeDays = 30,
-                               maxTotalBytes = 64 * 1024 * 1024) {
-  if (!ensureDb()) return { deleted: 0 };
-  if (shareUsage && Date.now() - shareUsage.at < SHARE_PRUNE_INTERVAL_MS &&
-      shareUsage.entries <= maxEntries && shareUsage.bytes <= maxTotalBytes) {
-    return { deleted: 0 };
-  }
-
+function trimShares(maxEntries = 10000, maxAgeDays = 30, maxTotalBytes = 64 * 1024 * 1024) {
   const now = Date.now();
-  const expired = db.prepare('DELETE FROM short_urls WHERE expires_at <= ? OR created_at <= ?')
+  let deleted = db.prepare('DELETE FROM short_urls WHERE expires_at <= ? OR created_at <= ?')
     .run(now, now - maxAgeDays * DAY).changes;
-  const count = db.prepare('SELECT COUNT(*) AS count FROM short_urls').get()?.count || 0;
-  const excess = Math.max(0, count - maxEntries);
-  let overflow = 0;
-  if (excess > 0) {
-    overflow = db.prepare(`
-      DELETE FROM short_urls WHERE code IN (
-        SELECT code FROM short_urls
-        ORDER BY COALESCE(last_accessed, created_at) ASC, rowid ASC
-        LIMIT ?
+  const usage = db.prepare('SELECT entries, bytes FROM share_usage WHERE id = 1').get();
+  if (usage.entries > maxEntries || usage.bytes > maxTotalBytes) {
+    // Keep the most recent prefix fitting both limits. Stable rowid order
+    // also handles bursts of inserts within a single millisecond.
+    deleted += db.prepare(`
+      DELETE FROM short_urls WHERE rowid IN (
+        SELECT id FROM (
+          SELECT rowid AS id, ROW_NUMBER() OVER recent AS position,
+            SUM(LENGTH(CAST(data AS BLOB))) OVER recent AS total
+          FROM short_urls WINDOW recent AS (ORDER BY COALESCE(last_accessed, created_at) DESC, rowid DESC)
+        ) WHERE position > ? OR total > ?
       )
-    `).run(excess).changes;
+    `).run(maxEntries, maxTotalBytes).changes;
   }
-
-  const totalBytes = db.prepare(`
-    SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) AS bytes
-    FROM short_urls
-  `).get()?.bytes || 0;
-  let overBudget = 0;
-  let bytesRemoved = 0;
-  if (totalBytes > maxTotalBytes) {
-    let bytesToRemove = totalBytes - maxTotalBytes;
-    const candidates = db.prepare(`
-      SELECT code, LENGTH(CAST(data AS BLOB)) AS bytes
-      FROM short_urls
-      ORDER BY COALESCE(last_accessed, created_at) ASC, rowid ASC
-    `).all();
-    const remove = db.prepare('DELETE FROM short_urls WHERE code = ?');
-    const pruneToBudget = db.transaction(() => {
-      for (const candidate of candidates) {
-        if (bytesToRemove <= 0) break;
-        overBudget += remove.run(candidate.code).changes;
-        bytesToRemove -= candidate.bytes;
-        bytesRemoved += candidate.bytes;
-      }
-    });
-    pruneToBudget();
-  }
-  shareUsage = {
-    at: Date.now(),
-    entries: Math.max(0, count - overflow - overBudget),
-    bytes: Math.max(0, totalBytes - bytesRemoved),
-  };
-  return { deleted: expired + overflow + overBudget };
+  return { deleted };
 }
 
 /**
@@ -362,12 +334,20 @@ export function getDbStats() {
  * Check if database is healthy
  */
 export function isHealthy() {
+  if (dbUnavailableError) return false;
+  // Doctor runs without a server. Never apply migrations or change share
+  // expiry just to check that SQLite can be opened.
+  let probe;
   try {
-    if (!ensureDb()) return false;
-    db.prepare('SELECT 1').get();
+    if (!db) probe = existsSync(DB_PATH)
+      ? new Database(DB_PATH, { readonly: true, fileMustExist: true })
+      : new Database(':memory:');
+    (db ?? probe).prepare('SELECT count(*) FROM sqlite_master').get();
     return true;
   } catch {
     return false;
+  } finally {
+    probe?.close();
   }
 }
 
@@ -379,7 +359,6 @@ export function closeDb() {
     db.close();
     db = null;
   }
-  shareUsage = null;
 }
 
 export default {

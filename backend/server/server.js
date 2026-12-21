@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import * as yaml from 'js-yaml';
-import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, stopSandboxes, verifyRunnerIdle } from './sandbox.js';
+import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, shutdownTimeout, stopSandboxes, verifyRunnerIdle } from './sandbox.js';
 import { initDb, revokeShortUrl, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
 import { getCachedResult, cacheResult, startCachePruning } from './cache.js';
 import { incCounter, recordDuration, getPrometheusMetrics, getHealthStatus } from './metrics.js';
@@ -977,8 +977,7 @@ async function shutdown(signal) {
   for (const tracker of connectionResources.values()) tracker.cleanup();
   connectionResources.clear();
   for (const ws of wss.clients) ws.terminate();
-  // Allow for a bounded create RPC followed by both removal and inspection attempts.
-  setTimeout(() => process.exit(1), 12000).unref();
+  setTimeout(() => process.exit(1), shutdownTimeout).unref();
   try {
     await Promise.all([drained, stopped]);
     process.exit(0);

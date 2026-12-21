@@ -26,7 +26,11 @@ const SANDBOX_CONFIG = {
 };
 
 const exec = promisify(execFile);
-const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
+const dockerTimeout = 2000;
+const removalAttempts = 2;
+// One create, two passes of rm + ps, then a margin for filesystem cleanup.
+export const shutdownTimeout = dockerTimeout * (1 + 2 * 2 * removalAttempts) + 3000;
+const docker = args => exec('docker', args, { timeout: dockerTimeout, killSignal: 'SIGKILL', maxBuffer: 4096 });
 let imageId;
 const pendingCleanup = new Set();
 // Failed directories keep a single in-flight retry. Ordinary successful
@@ -88,7 +92,7 @@ export function checkAdmission() {
 // Refuse further work when the daemon cannot confirm that cancelled runs are gone.
 async function removeContainer(name, run) {
   pendingCleanup.add(name);
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < removalAttempts; attempt++) {
     try {
       await run(['rm', '-f', name]);
     } catch {

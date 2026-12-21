@@ -73,3 +73,35 @@ test('invalid retention fails before migration and failed pruning rolls back the
   assert.throws(() => createShortUrl('second', 30, 1), /prune failed/);
   assert.deepEqual(db.prepare('SELECT code FROM short_urls').all(), [{ code }]);
 });
+
+test('independent writers enforce count and UTF-8 byte budgets, health preserves retention', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'he-writers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const prior = process.env.HARDWARE_EXPLORER_DATA_DIR;
+  delete process.env.HARDWARE_EXPLORER_EPHEMERAL;
+  process.env.HARDWARE_EXPLORER_DATA_DIR = dir;
+  t.after(() => {
+    process.env.HARDWARE_EXPLORER_EPHEMERAL = '1';
+    if (prior === undefined) delete process.env.HARDWARE_EXPLORER_DATA_DIR;
+    else process.env.HARDWARE_EXPLORER_DATA_DIR = prior;
+  });
+  const [one, two, probe] = await Promise.all(['one', 'two', 'probe'].map(key => import('../db.js?' + key)));
+  t.after(() => { one.closeDb(); two.closeDb(); probe.closeDb(); });
+  const db = one.initDb(90);
+  two.initDb(90);
+  const { code, expiresAt } = one.createShortUrl('α', 90);
+  assert.ok(probe.isHealthy());
+  assert.equal(db.prepare('SELECT expires_at FROM short_urls WHERE code=?').get(code).expires_at, expiresAt);
+  for (const writer of [two, one, two, one]) {
+    writer.createShortUrl('α', 90, 2, 8);
+    assert.equal(db.prepare('SELECT COUNT(*) FROM short_urls').pluck().get(), 2);
+  }
+  two.createShortUrl('€', 90, 3, 4);
+  assert.deepEqual(db.prepare('SELECT data FROM short_urls').all(), [{ data: '€' }]);
+  assert.deepEqual(db.prepare('SELECT entries, bytes FROM share_usage').get(), { entries: 1, bytes: 3 });
+  assert.throws(() => one.createShortUrl('oversize', 90, 3, 4), /capacity/);
+  assert.deepEqual(db.prepare('SELECT data FROM short_urls').all(), [{ data: '€' }]);
+});
