@@ -77,6 +77,21 @@ with tempfile.TemporaryDirectory() as tmp:
         run(a+b+end.replace(b"2 2", b"2 3"))
     for item in (Path(tmp) / "hardware-explorer-replay-v1").iterdir():
         assert item.stat().st_mode & 0o077 == 0
+    # Simulate a directory rotation between validation and writing.
+    with tempfile.TemporaryDirectory() as moved:
+        script = """import os, pathlib, runpy, sys
+app = runpy.run_path(sys.argv[1])
+fd = app['private_directory']()
+base = pathlib.Path(os.environ['CACHE_EXPLORER_REPLAY_DIR'])
+active = base / 'hardware-explorer-replay-v1'
+active.rename(base / 'old')
+active.mkdir()
+sys.exit(app['replay'](sys.argv[2:], fd))"""
+        subprocess.run([sys.executable, "-c", script, wrapper, sim, "--json", "--expect-trace-end"],
+                       env=dict(os.environ, CACHE_EXPLORER_REPLAY_DIR=moved),
+                       input=a+b+end, capture_output=True, check=True, timeout=10)
+        assert not list((Path(moved) / cache.name).iterdir())
+        assert len(list((Path(moved) / "old").glob("*.cache"))) == 1
     # An unwritable slot must leave neither partial data nor a staging directory.
     with tempfile.TemporaryDirectory() as blocked:
         root_path = Path(blocked) / "hardware-explorer-replay-v1"

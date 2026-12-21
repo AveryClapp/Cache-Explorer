@@ -15,6 +15,12 @@ MAX_REPORT = 2 << 20
 MAX_TRACE = 256 << 20
 
 
+def checksum(tag, data):
+    digest = hashlib.sha256(tag)
+    digest.update(data)
+    return digest.digest()
+
+
 def complete(data):
     try:
         result = json.loads(data)
@@ -32,22 +38,40 @@ def private_directory():
     path = Path(os.environ.get("CACHE_EXPLORER_REPLAY_DIR",
                                Path.home() / ".cache/cache-explorer/replays"))
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    store = path / "hardware-explorer-replay-v1"
-    for directory in (path, store):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    name = "hardware-explorer-replay-v1"
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def checked(directory, parent=None):
+        fd = os.open(directory, flags, dir_fd=parent)
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            os.close(fd)
             raise PermissionError("replay directory must be private")
-    return store
+        return fd
+
+    parent = checked(path)
+    try:
+        with suppress(FileExistsError):
+            os.mkdir(name, 0o700, dir_fd=parent)
+        return checked(name, parent)
+    finally:
+        os.close(parent)
 
 
 def main(command):
+    command[0] = shutil.which(command[0]) or command[0]
     try:
-        command[0] = shutil.which(command[0]) or command[0]
-        root = private_directory()
+        fd = private_directory()
     except OSError:
         print("Incremental cache unavailable. Running normally.", file=sys.stderr)
         os.execvp(command[0], command)
+    try:
+        return replay(command, fd)
+    finally:
+        os.close(fd)
+
+
+def replay(command, fd):
     digest = hashlib.sha256(json.dumps(command).encode())
     def identity(info):
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -63,11 +87,9 @@ def main(command):
                 trace.seek(0)
                 with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
                     try:
-                        for source in (trace, sys.stdin.buffer):
-                            if source is sys.stdin.buffer:
-                                proc.stdin.write(block)
-                            for part in iter(lambda: source.read(1 << 20), b""):
-                                proc.stdin.write(part)
+                        shutil.copyfileobj(trace, proc.stdin)
+                        proc.stdin.write(block)
+                        shutil.copyfileobj(sys.stdin.buffer, proc.stdin)
                         proc.stdin.close()
                     except BrokenPipeError:
                         pass
@@ -76,17 +98,17 @@ def main(command):
             digest.update(block)
         key = digest.hexdigest()
         # Fixed slots bound disk use, including under concurrent replacement.
-        slot = root / (key[0] + ".cache")
+        slot = key[0] + ".cache"
         try:
-            with os.fdopen(os.open(slot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as saved:
+            with os.fdopen(os.open(slot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as saved:
                 info = os.fstat(saved.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                     raise PermissionError("invalid replay slot")
                 tag = saved.read(64)
-                checksum = saved.read(32)
+                expected = saved.read(32)
                 data = saved.read(MAX_REPORT + 1)
             if (len(data) <= MAX_REPORT and tag == key.encode()
-                    and hashlib.sha256(key.encode() + data).digest() == checksum and complete(data)
+                    and checksum(tag, data) == expected and complete(data)
                     and identity(os.stat(command[0])) == original):
                 print("Incremental replay hit", file=sys.stderr)
                 sys.stdout.buffer.write(data)
@@ -105,22 +127,18 @@ def main(command):
                 return status
             # One staging file even across crashes. Readers only see atomic
             # replacements. A competing writer skips storage without waiting.
-            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            pending = '.pending'
+            with suppress(FileNotFoundError):
+                os.unlink(pending, dir_fd=fd)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                pending = '.pending'
+                with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                       0o600, dir_fd=fd), 'wb') as output:
+                    output.writelines((key.encode(), checksum(key.encode(), data), data))
+                os.replace(pending, slot, src_dir_fd=fd, dst_dir_fd=fd)
+            finally:
                 with suppress(FileNotFoundError):
                     os.unlink(pending, dir_fd=fd)
-                try:
-                    with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                                           0o600, dir_fd=fd), 'wb') as output:
-                        output.write(key.encode() + hashlib.sha256(key.encode() + data).digest() + data)
-                    os.replace(pending, slot.name, src_dir_fd=fd, dst_dir_fd=fd)
-                finally:
-                    with suppress(FileNotFoundError):
-                        os.unlink(pending, dir_fd=fd)
-            finally:
-                os.close(fd)
         except OSError:
             print("Could not save incremental result", file=sys.stderr)
     return status
