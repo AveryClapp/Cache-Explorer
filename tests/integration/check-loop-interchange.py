@@ -52,6 +52,10 @@ void unused(void) {
     source.write_text(source.read_text().replace("b[x][y] = x + y;", "b[x][y] = x + y; /* ; */"))
     ambiguous = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
     assert ambiguous.returncode and "separate source line" in ambiguous.stderr, ambiguous.stderr
+    source.write_text(example.replace("  // Column-major:", "  if (sum) {\n  // Column-major:")
+                      .replace("matrix[i][j] = i + j;\n    }\n  }", "matrix[i][j] = i + j; } } } if (sum) {}"))
+    ambiguous = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
+    assert ambiguous.returncode and "separate source line" in ambiguous.stderr, ambiguous.stderr
     expected = source.with_suffix(".stdout")
     for code, output, status in [(0, "ok", True), (200, "ok", False), (0, "wrong", False)]:
         expected.write_text(output + "\n")

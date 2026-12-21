@@ -222,7 +222,8 @@ function compareValues(left, operator, right) {
 
 function validateTrace(data, limit) {
   const trace = data?.traceCompleteness
-  if ((data.provenance?.fidelity?.sampleRate ?? 1) !== 1) throw new Error('Cannot verify a sampled trace')
+  if (data.capture?.truncated) throw new Error('Cannot verify a truncated capture')
+  if ((data.capture?.sampleRate ?? 1) !== 1 || (data.provenance?.fidelity?.sampleRate ?? 1) !== 1) throw new Error('Cannot verify a sampled trace')
   if (trace?.endMarker !== true || trace.countMismatch ||
       !Number.isSafeInteger(data.events) || data.events < 1 || trace.eventsEmitted !== data.events ||
       !Number.isSafeInteger(trace.eventsObserved) || trace.eventsObserved < data.events ||

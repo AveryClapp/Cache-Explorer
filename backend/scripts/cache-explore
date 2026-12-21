@@ -29,8 +29,6 @@ select_latest_existing() {
 LOCAL_PASSES=("$PROJECT_ROOT/build/backend/llvm-pass/CacheProfiler.so"
               "$BACKEND_DIR/llvm-pass/build/CacheProfiler.so")
 if [[ -n "$CACHE_EXPLORER_PASS" ]]; then LOCAL_PASSES=("$CACHE_EXPLORER_PASS"); fi
-PASS="${LOCAL_PASSES[0]}"
-if [[ ${#LOCAL_PASSES[@]} -gt 1 ]]; then PASS=$(select_latest_existing "${LOCAL_PASSES[@]}"); fi
 RUNTIME="${CACHE_EXPLORER_RUNTIME:-$(select_latest_existing \
   "$PROJECT_ROOT/build/backend/runtime/libcache-explorer-rt.a" \
   "$BACKEND_DIR/runtime/build/libcache-explorer-rt.a")}"
@@ -45,7 +43,6 @@ CMAKE_MODULE="$BACKEND_DIR/integration/cmake"
 
 # Export for subcommands (don't override if already set externally, e.g. from a git worktree)
 export CACHE_EXPLORER_PATH="${CACHE_EXPLORER_PATH:-$BACKEND_DIR}"
-export CACHE_EXPLORER_PASS="$PASS"
 export CACHE_EXPLORER_RUNTIME="$RUNTIME"
 export CACHE_EXPLORER_SIM="$CACHE_SIM"
 
@@ -183,7 +180,11 @@ fi
 COMPILER_PATH=""
 # Compiler wrappers and comparisons dispatch before single-file parsing.
 case "$1" in
-  doctor) select_toolchain || unset CACHE_EXPLORER_CC ;;
+  doctor)
+    select_toolchain || unset CACHE_EXPLORER_CC
+    # Only doctor needs an unresolved path to diagnose a missing build.
+    export CACHE_EXPLORER_PASS="${CACHE_EXPLORER_PASS:-$(select_latest_existing "${LOCAL_PASSES[@]}")}"
+    ;;
   optimize)
     if [[ "$2" != --help && "$2" != -h ]]; then
       select_toolchain

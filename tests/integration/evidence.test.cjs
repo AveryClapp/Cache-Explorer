@@ -11,6 +11,8 @@ test('only complete traces and explicitly bounded prefixes can satisfy workload 
   const limited = { ...complete, eventsObserved: 25, limitReached: true }
   const verify = (traceCompleteness, limit) => validateTrace({ events: 20, traceCompleteness }, limit)
   verify(complete)
+  for (const capture of [{ truncated: true }, { sampleRate: 4 }])
+    assert.throws(() => validateTrace({ events: 20, traceCompleteness: complete, capture }))
   verify(limited, 20)
   for (const invalid of [undefined, limited, { ...complete, countMismatch: true }, { ...complete, eventsEmitted: 19 },
     { ...complete, endMarker: false }, { ...complete, eventsObserved: 25 }, { ...complete, eventsObserved: null }]) {

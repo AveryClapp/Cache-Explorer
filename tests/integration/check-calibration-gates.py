@@ -27,6 +27,9 @@ class CalibrationGates(unittest.TestCase):
                       provenance=dict(toolchain=tools, fidelity=fidelity), levels=dict(l1d=dict(hits=1, misses=2)),
                       summary=dict(estimatedCycles=12), execution=dict(branchPrediction=dict(mispredictions=0)))
         self.assertEqual(validate(result, sys.executable, "intel", flags)["l1DataAccesses"], 3)
+        for capture in (dict(truncated=True), dict(sampleRate=2)):
+            with self.assertRaisesRegex(ValueError, "inconsistent"):
+                validate(dict(result, capture=capture), sys.executable, "intel", flags)
         for obj, key, wrong in ((tools["compiler"], "defines", []), (tools["runtime"], "sha256", None),
                                 (trace, "eventsObserved", 3), (fidelity, "sampleRate", 2)):
             original, obj[key] = obj[key], wrong
@@ -79,8 +82,12 @@ class CalibrationGates(unittest.TestCase):
                 path.touch()
                 os.utime(path, (100-version, 100-version))
                 Path(str(path) + ".llvm-major").write_text(str(version))
-            env = dict(os.environ, HARDWARE_EXPLORER_PASS="", HARDWARE_EXPLORER_LOCAL_PASS_ONLY="1")
-            result = subprocess.check_output([scripts / "cache-explore", "compare", "--compiler", root],
+            workloads = scripts / "cache-explore-workloads"
+            workloads.write_text('#!/bin/sh\nexec "$(dirname "$0")/cache-explore" compare "$@"\n')
+            workloads.chmod(0o700)
+            env = {k: v for k, v in os.environ.items() if not k.endswith("_EXPLORER_PASS")}
+            env["HARDWARE_EXPLORER_LOCAL_PASS_ONLY"] = "1"
+            result = subprocess.check_output([scripts / "cache-explore", "workloads", "--compiler", root],
                                              text=True, env=env)
             self.assertEqual(Path(result.strip()).resolve(), (root / "build/backend/llvm-pass/CacheProfiler.so").resolve())
 
@@ -183,8 +190,11 @@ class CalibrationGates(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, [p["errors"] for p in report["packets"]])
         self.assertEqual(report["missingCoverage"], [])
         branch = files[-1]
+        alias = directory / "alias.json"
+        alias.write_text(branch.read_text().replace("synthetic-", "repeated-"))
         branch.write_text(branch.read_text().replace("execution.branchPrediction.", "levels.execution.branchPrediction."))
-        subprocess.run([CHECK, branch], check=True, capture_output=True)
+        combined = json.loads(subprocess.check_output([CHECK, "--json", branch, alias]))
+        self.assertEqual([(d["metric"], d["count"]) for d in combined["errorsByProfile"]], [(metric, 4)])
         for scope in ({}, {"levels.execution.branchPrediction.mispredictions": "loads-only"}):
             invalid = json.loads(branch.read_text())
             invalid["counterSource"]["metricScope"] = scope

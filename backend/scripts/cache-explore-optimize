@@ -91,7 +91,14 @@ def match(outer, source, *, interchanged=False):
         return
     offset = assign["range"]["begin"].get("offset")
     if offset is not None:
-        return spans, (rows, cols, source.count(b"\n", 0, offset) + 1)
+        end = assign["range"]["end"]
+        if "offset" not in end or "tokLen" not in end:
+            return
+        finish = end["offset"] + end["tokLen"]
+        prefix = source[source.rfind(b"\n", 0, offset)+1:offset]
+        suffix = source[finish:].split(b"\n", 1)[0]
+        isolated = not prefix.strip() and suffix.strip() == b";" and b"\n" not in source[offset:finish]
+        return spans, (rows, cols, source.count(b"\n", 0, offset) + 1 if isolated else None)
 
 
 def loops(path, source, *, interchanged=False):
@@ -189,8 +196,7 @@ def main():
             files[0].write_bytes(source)
             files[1].write_bytes(patched)
             changed_lines = {edit[2][2] for edit in edits.values()}
-            lines = source.split(b"\n")
-            if len(changed_lines) != len(edits) or any(lines[n-1].count(b";") != 1 for n in changed_lines):
+            if None in changed_lines or len(changed_lines) != len(edits):
                 raise ValueError("verification requires a separate source line for each assignment")
             verify(files, args.config, changed_lines)
 

@@ -415,7 +415,7 @@ async function main() {
         deviations: errors.length || fixture || !packet.subsystems.some(s => s.level >= 2) ? [] : packet.measurements.flatMap(m => {
           const metric = m.relationship.metric
           const delta = m.simulator[metric] - m.hardwareCounters[metric]
-          const name = metric.replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
+          const name = metric.replace(/^levels\.execution\./, 'execution.').replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
           return Number.isFinite(delta) ? [{ metric: name, variant: m.variant, delta }] : []
         }),
         measurements: Array.isArray(packet.measurements) ? packet.measurements.length : 0,

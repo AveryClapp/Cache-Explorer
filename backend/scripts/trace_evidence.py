@@ -19,6 +19,8 @@ def trace_environment():
 def full_trace(result):
     end = result["traceCompleteness"]
     fidelity = result["provenance"]["fidelity"]
-    return (end["endMarker"] is True and end["limitReached"] is False and not end.get("countMismatch")
+    capture = result.get("capture", {})
+    return (capture.get("truncated", False) is False and capture.get("sampleRate", 1) == 1
+            and end["endMarker"] is True and end["limitReached"] is False and not end.get("countMismatch")
             and result["events"] == end["eventsEmitted"] == end["eventsObserved"] > 0
             and fidelity["trace"] == "full" and fidelity["sampleRate"] == 1 and fidelity["cacheSegments"] is False)
