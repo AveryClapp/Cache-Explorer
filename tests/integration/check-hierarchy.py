@@ -78,6 +78,13 @@ for operations in (dirty, capacity):
     else:
         assert whole["l1d"]["conflict"] == 2 and whole["l1d"]["capacity"] == 4
 
+for opcode in ("V", "U", "A", "X", "C", "Z", "M 0x100", "O 0x100", "P1"):
+    text = load * 4 + (opcode + load[1:]) * 4 + load * 4
+    whole = replay(*l1, text=text)
+    cached = replay(*l1, "--cache-segments", "--segment-size", "1", text=text)
+    assert cached["advancedStats"] == whole["advancedStats"], opcode
+    assert cached["levels"] == whole["levels"], opcode
+
 # The split load has both an unpriced dirty peer fill and a DRAM fill.
 direct = ("--l2-size", "1024", "--l3-size", "1024", "--l2-assoc", "1", "--l3-assoc", "1")
 peer = replay(*direct,

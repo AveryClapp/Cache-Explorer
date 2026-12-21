@@ -258,6 +258,15 @@ static cache_explorer::CachedSegmentResult process_batch(
       counts.l1d = stats.l1d;
       counts.l1i = stats.l1i;
     }
+    // These counters describe the actual operations, not just cache hits.
+    // In particular a plain load can consume an earlier software prefetch.
+    const auto &sw = processor.get_software_prefetch_stats();
+    const auto &vec = processor.get_vector_stats();
+    const auto &atom = processor.get_atomic_stats();
+    const auto &mem = processor.get_memory_intrinsic_stats();
+    changes += sw.issued + sw.useful + vec.loads + vec.stores
+             + atom.load_count + atom.store_count + atom.rmw_count + atom.cmpxchg_count
+             + mem.memcpy_count + mem.memmove_count + mem.memset_count;
     changes += counts.l1d.misses + counts.l1i.misses + counts.dtlb.misses + counts.itlb.misses;
     return Snapshot{changes, counts};
   };
