@@ -29,13 +29,24 @@ const exec = promisify(execFile);
 const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
 let imageId;
 const pendingCleanup = new Set();
+const pendingSources = new Set();
+
+async function removeSource(dir) {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    pendingSources.delete(dir);
+  } catch {
+    pendingSources.add(dir);
+    throw unavailable('Sandbox source cleanup failed');
+  }
+}
 const stopping = new Set();
 // An empty listing alone cannot disprove a delayed, unacknowledged create.
 const unconfirmedCreates = new Set();
 const runnerId = process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default';
 const ownerLabel = 'org.hardware-explorer.sandbox=' + runnerId;
 export const sandboxImageId = () => imageId;
-export const cleanupPending = () => stopping.size > 0 || pendingCleanup.size > 0;
+export const cleanupPending = () => pendingSources.size > 0 || stopping.size > 0 || pendingCleanup.size > 0;
 const unavailable = message => Object.assign(new Error(message), { statusCode: 503, type: 'sandbox_unavailable' });
 
 // Fail closed on a previous instance's live containers. Never remove a sibling
@@ -131,10 +142,13 @@ async function inspectImage(run) {
 const shutdown = new AbortController();
 const active = new Set();
 
-export async function stopSandboxes() {
+export async function stopSandboxes(run = docker) {
   shutdown.abort();
   await Promise.allSettled(active);
-  await Promise.allSettled(removals.values());
+  await Promise.allSettled([
+    ...Array.from(pendingCleanup, name => confirmRemoval(name, run)),
+    ...Array.from(pendingSources, dir => removeSource(dir)),
+  ]);
   if (cleanupPending()) throw unavailable('Sandbox shutdown could not confirm cleanup');
 }
 
@@ -187,6 +201,7 @@ async function executeSandbox(options, run, start) {
   let interrupted = false;
   let containerId;
   let creating = false;
+  let createdDir = false;
   // Create temp directory for this execution
   const execId = randomUUID();
   const containerName = `hardware-explorer-${execId}`;
@@ -200,6 +215,7 @@ async function executeSandbox(options, run, start) {
   try {
     // Create temp directory and write source file
     await mkdir(tempDir, { mode: 0o700 });
+    createdDir = true;
     await writeFile(inputFile, code, { flag: 'wx', mode: 0o600 });
     // Only the bind-mounted file is readable by the container UID. Its parent stays private.
     await chmod(inputFile, 0o444);
@@ -394,7 +410,7 @@ async function executeSandbox(options, run, start) {
     try {
       if (creating || containerId) await confirmRemoval(containerId ?? containerName, run);
     } finally {
-      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      if (createdDir) await removeSource(tempDir);
     }
   }
 }
