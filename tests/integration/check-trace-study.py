@@ -163,6 +163,19 @@ learned = study(history + cold, *infer)
 assert learned["inferredCandidates"] == learned["cores"][0]["savedDemandMisses"] == 1
 assert study(history + cold.replace("T1", "T2"), *infer)["inferredCandidates"] == 0
 study(trace, *infer, error=True)
+empty = "L 0x0 0 a.c:2 T4\n"
+assert study(empty + trace, "--layout", "P,E") == study(trace, "--layout", "P,E")
+assert study(history.replace("0x0 4", "0x0 0") + cold, *infer)["inferredCandidates"] == 1
+assert study(history.splitlines(True)[0] + empty.replace("T4", "T1") + cold, *infer)["inferredCandidates"] == 0
+for cap in (0, 4, 5, 6):
+    study(header.replace("2000000", str(cap)) + closed, *opts, error=cap == 4)
+burst = "".join(f"L {64*i:#x} 8 a.c:1 T1\n" for i in range(100))
+for ns in (6399999, 6400000, 6400001):
+    t = study(header + burst + "# hardware-explorer-end 100 100\n", "--elapsed-ns", str(ns), "--peak-mbps", "1")
+    ratio = t["traffic"]["utilization"]
+    assert (ratio > 1) == (ns < 6400000) and (ratio < 1) == (ns > 6400000)
+for n in (1, 8, 32):
+    assert study(burst, "--layout", "P"*n)["cores"][0] == study(burst, "--layout", "P")["cores"][0]
 normalizer = exe.with_name("hardware-explorer-normalize-pin" + exe.suffix)
 if normalizer.exists():
     with TemporaryDirectory() as temp:

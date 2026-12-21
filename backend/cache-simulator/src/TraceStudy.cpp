@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <charconv>
 #include <iostream>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <optional>
@@ -174,6 +176,10 @@ struct Socket {
 class Study {
   const Options &opt;
   std::vector<Core> cores;
+  // Once used, a core remains a possible owner even after migration.
+  // Construction finishes before observation, so addresses stay stable.
+  std::vector<Core *> owners;
+  uint32_t visited = 0;
   std::vector<Socket> sockets;
   // A trace thread's immediately following candidate fills belong to its branch.
   BranchPredictor predictor;
@@ -230,6 +236,7 @@ public:
   }
 
   void observe(const TraceEvent &event, unsigned sequence) {
+    if (!event.size && !event.is_branch && !event.is_prefetch) return;
     auto &thread = threads[event.thread_id];
     if (threads.size() > 65536) throw std::length_error("too many threads");
     if (auto move = opt.moves.find(sequence); move != opt.moves.end()) {
@@ -292,6 +299,11 @@ public:
 
 private:
   void visit(const TraceEvent &event, Core &core) {
+    const auto bit = uint32_t{1} << (&core - cores.data());
+    if (!(visited & bit)) {
+      visited |= bit;
+      owners.push_back(&core);
+    }
     auto access = [&](uint64_t address, bool write) {
       // The trace size is a hint for prefetch records, not a demand byte range.
       MemoryAccess range{address, event.is_prefetch ? 1u : event.size, write};
@@ -307,7 +319,7 @@ private:
         };
         if (event.is_prefetch) {
           if (!core.l1.is_present(base)) {
-            for (auto &other : cores) if (&other != &core) publish(other);
+            for (auto *other : owners) if (other != &core) publish(*other);
             auto fill = core.l1.install(base);
             core.dirty_evictions += fill.had_eviction && fill.was_dirty;
             if (fill.had_eviction && !core.outstanding.erase(fill.evicted_address)) ++core.displaced;
@@ -318,7 +330,7 @@ private:
           return;
         }
         // Peer demand makes pending bytes visible before a later store can combine.
-        if (opt.buffers) for (auto &other : cores) if (&other != &core) other.stores.flush_line(base);
+        if (opt.buffers) for (auto *other : owners) if (other != &core) other->stores.flush_line(base);
         const bool atomic = event.is_atomic || event.is_rmw;
         if (opt.buffers && write && !atomic) {
           const auto offset = unsigned(part.access_address - base);
@@ -329,9 +341,9 @@ private:
         ++core.accesses;
         auto info = core.l1.access(base, write);
         if (write || info.result != AccessResult::Hit) {
-          for (auto &other : cores) if (&other != &core) {
-            publish(other);
-            if (write) other.discard(base);
+          for (auto *other : owners) if (other != &core) {
+            publish(*other);
+            if (write) other->discard(base);
           }
         }
         if (core.demand_only) {
@@ -480,10 +492,13 @@ int main(int argc, char **argv) {
       study.observe(*row->event, count);
     }
     const auto &end = parser.manifest().end;
+    const auto &capture = parser.manifest().capture;
     if (!count || (end && (end->events_emitted != count || end->events_observed != count)) ||
-        (parser.manifest().capture && (parser.manifest().capture->truncated || parser.manifest().capture->sample_rate != 1)))
+        (capture && (capture->truncated || capture->sample_rate != 1 ||
+                     (capture->event_limit && count > capture->event_limit))))
       throw std::invalid_argument("expected a nonempty, untruncated trace");
-    study.report(end.has_value(), parser.manifest().capture.has_value());
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
+    study.report(end.has_value(), capture.has_value());
   } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << '\n';
     return 2;
