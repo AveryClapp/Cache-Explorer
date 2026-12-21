@@ -319,6 +319,7 @@ export interface MemorySystemEvidence {
 }
 export interface CacheEvidenceLine {
   transitions?: number[]
+  recentTransitions?: number[]
   intervalMisses?: number[]
   file: string; line: number; accesses: number; misses: number; dramFills: number; tlbMisses: number
   compulsory: number; capacity: number; conflict: number; unclassified: number
@@ -327,7 +328,7 @@ export interface CacheEvidenceLine {
     competitor: { address: string; file: string; line: number } | null }
 }
 export interface CacheEvidence {
-  windows?: { accesses: number; misses: number; fills: number; touches: number[]; resident?: number[]; endCycles?: number }[]
+  windows?: { accesses: number; misses: number; fills: number; touches: number[]; resident?: number[]; ways?: number[][]; endCycles?: number }[]
   addresses?: string[]
   available: boolean; reason?: string; model?: string; lineSize?: number
   omittedSourceAccesses?: number; coverage?: string; caveats?: string[]; lines?: CacheEvidenceLine[]

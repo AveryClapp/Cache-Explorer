@@ -299,9 +299,11 @@ interval. The heatmap tracks the first 16 distinct cache lines, including
 stack traffic. Brightness uses the square root of the touch count relative
 to the hottest cell. Select a column to read the counts. Choose a cache level from **Map** to
 see which sampled lines were resident at interval boundaries. The axis represents
-trace order. Select one of the three leading retained source lines to go
-to its code. Each count covers just the selected interval. The addresses
-table shows residency in L1D, L2 and L3 after the last demand of each full
+trace order. When every interval has a positive cycle estimate, select
+**Estimated cycles** for proportional widths. Each column still covers a
+demand range. Choose a source to jump to its code or expand the top three
+to see all retained sources with misses in the interval. Each count covers just the selected interval. The addresses
+table shows the occupied way in L1D, L2 and L3 after the last demand of each full
 interval, or at the end of replay for a partial interval. Victim buffers
 are excluded. Unknown means the line had not been sampled yet. A prefetch
 can install a line before its first demand. Cycles are cumulative model estimates when the trace includes
@@ -311,7 +313,14 @@ single-core snapshot is available. A line may have been evicted since the
 selected interval. SVG, PNG and CSV exports include addresses. The CSV records
 inclusive access ranges, misses, fills and per-address touch counts.
 
+Segment replay skips repeated work, so access totals remain available
+but latency is omitted. A binary hotspot with one or more peer fills
+has no stall estimate. Its `peerFills` count explains the missing value,
+including when other accesses at the same site went to DRAM.
+
 Per-source transitions compare successive cache-line bases for that source.
+For longer runs, **Last 1,000 accesses here** shows the 999 most recent
+transitions at that location. Advice follows the selected range.
 Forward and reverse move exactly one line. Repeated stride requires two
 matching non-unit strides. Other changes do not establish random access.
 Advice requires a full, unsampled trace without cached segments and at

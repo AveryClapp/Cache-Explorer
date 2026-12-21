@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { AccessTimeline, type SourceNavigation } from './AccessTimeline'
 import { coverageIssue } from '../utils/resultQuality'
 import type { CacheResult, CacheEvidenceLine } from '../types'
@@ -10,18 +11,21 @@ const patterns = [
   ['forward', 'Mostly contiguous forward reads or writes. Inspect prefetch coverage before changing the traversal.'],
   ['reverse', 'Mostly contiguous reverse steps. Compare against a forward traversal if dependencies permit.'],
   ['repeated stride', 'Repeated strides dominate. Try making the contiguous dimension the inner loop and check misses in Split.'],
-  ['other', 'Irregular steps dominate. Inspect indexing and indirection before attributing misses to random access.'],
+  ['other', ''],
 ]
 
 function AccessPattern({ row, fullTrace }: { row: CacheEvidenceLine; fullTrace: boolean }) {
-  const counts = row.transitions
-  const total = row.accesses - 1
+  const [recent, setRecent] = useState(false)
+  const limited = recent && row.recentTransitions?.length === patterns.length
+  const counts = limited ? row.recentTransitions : row.transitions
+  const total = limited ? 999 : row.accesses - 1
   if (!counts || total < 1 || counts.length !== patterns.length || counts.reduce((a, b) => a+b, 0) !== total) return null
   const dominant = counts.findIndex(n => n > total / 2)
   return <>
+    {row.recentTransitions && <label><input type="checkbox" checked={recent} onChange={e => setRecent(e.target.checked)} /> Last 1,000 accesses here</label>}
     <p>Successive cache lines here · {counts.flatMap((n, i) =>
       n ? [patterns[i][0] + ' ' + (n * 100 / total).toFixed(1) + '%'] : []).join(' · ')}</p>
-    {fullTrace && row.accesses >= 16 && dominant >= 0 && <p>{patterns[dominant][1]}</p>}
+    {fullTrace && row.accesses >= 16 && dominant >= 0 && patterns[dominant][1] && <p>{patterns[dominant][1]}</p>}
   </>
 }
 

@@ -19,9 +19,9 @@ function residency(address: string, size: number, cache: CoreCacheState) {
 
 const cacheLevels = ['L1D', 'L2', 'L3']
 
-function levels(mask?: number) {
+function levels(mask?: number, ways?: number[]) {
   if (mask == null) return 'Unknown'
-  return cacheLevels.filter((_, i) => mask & (1 << i)).join(' · ') || 'Absent'
+  return cacheLevels.flatMap((name, i) => mask & (1 << i) ? [ways && ways[i] >= 0 ? name + ' way ' + ways[i] : name] : []).join(' · ') || 'Absent'
 }
 
 interface Props extends SourceNavigation { hasL3: boolean; coverage: string; evidence: CacheEvidence; cache?: CoreCacheState }
@@ -29,6 +29,8 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   const [index, setIndex] = useState(0)
   const [metric, setMetric] = useState<'misses' | 'fills'>('misses')
   const [layer, setLayer] = useState(-1)
+  const [cycles, setCycles] = useState(false)
+  const [allLines, setAllLines] = useState(false)
   const [zoom, setZoom] = useState(false)
   const [exportError, setExportError] = useState(false)
   const svg = useRef<SVGSVGElement>(null)
@@ -51,16 +53,16 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
       return []
     }
     return [{ file: row.file, line: row.line, misses }]
-  }).sort((a, b) => b.misses - a.misses).slice(0, 3)
+  }).sort((a, b) => b.misses - a.misses)
   const missCount = (n: number) => n === 1 ? '1 miss' : n.toLocaleString() + ' misses'
   function saveCounts() {
     let offset = 0
     const rows = windows.map(w => {
       const first = offset + 1
       offset += w.accesses
-      return csvRow([first, offset, w.misses, w.fills, ...w.touches, coverage])
+      return csvRow([first, offset, w.misses, w.fills, ...w.touches, coverage, w.endCycles ?? ''])
     })
-    rows.unshift(csvRow(['First access', 'Last access', 'L1 misses', 'DRAM fills', ...addresses, 'Trace coverage']))
+    rows.unshift(csvRow(['First access', 'Last access', 'L1 misses', 'DRAM fills', ...addresses, 'Trace coverage', 'Estimated cycles through interval']))
     downloadText('access-intervals.csv', rows.join('\n'), 'text/csv')
   }
   const label = metric === 'misses' ? 'L1 misses' : 'DRAM fills'
@@ -70,7 +72,18 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   const span = zoomed ? Math.min(8, Math.ceil(windows.length / 2)) : windows.length
   const first = Math.max(0, Math.min(selected - Math.floor(span / 2), windows.length - span))
   const shown = windows.slice(first, first + span)
-  const width = 224 / span
+  const costs = windows.map((w, i) => (w.endCycles ?? NaN) - (i ? windows[i-1].endCycles ?? NaN : 0))
+  const hasCosts = costs.every(n => Number.isFinite(n) && n > 0)
+  const scaled = cycles && hasCosts
+  const weights = scaled ? costs.slice(first, first + span) : shown.map(() => 1)
+  const unit = 224 / weights.reduce((sum, n) => sum + n, 0)
+  let edge = 0
+  const columns = shown.map((w, i) => {
+    const x = edge
+    const width = weights[i] * unit
+    edge += width
+    return { w, x, width, inner: width - Math.min(width / 4, 1) }
+  })
   const layers = windows.some(w => w.resident) ? cacheLevels.slice(0, hasL3 ? 3 : 2) : []
   const level = layers[layer]
   const mapLabel = level ? level + ' residency' : 'Touches'
@@ -118,6 +131,12 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
           <option value="fills">DRAM fills</option>
         </select>
       </label>
+      {hasCosts && windows.length > 1 && <label>Column width
+        <select value={scaled ? 'cycles' : 'equal'} onChange={e => setCycles(e.target.value === 'cycles')}>
+          <option value="equal">Equal intervals</option>
+          <option value="cycles">Estimated cycles</option>
+        </select>
+      </label>}
       {!!layers.length && <label>Map
         <select value={level ? layer : -1} onChange={e => setLayer(Number(e.target.value))}>
           <option value={-1}>Touches</option>
@@ -128,7 +147,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
         {zoomed ? 'Show all intervals' : 'Zoom to selection'}
       </button>}
     </div>
-    <p><span aria-live="polite">Intervals {first+1}–{first+span} in demand order.</span> First {addresses.length} distinct lines.
+    <p><span aria-live="polite">Intervals {first+1}–{first+span} in demand order.{scaled && ' Width shows estimated cost.'}</span> First {addresses.length} distinct lines.
       {level ? ` Filled cells were present in ${level} at interval end. A dash means unknown.`
         : ' Brighter cells mark more touches.'}</p>
     <svg ref={svg} viewBox={`0 0 360 ${height}`} width="100%" aria-label={`${label} per access and ${mapLabel} by line address`}>
@@ -137,19 +156,20 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
         <text x="2" y={height-4}>{mapLabel} · {coverage}</text>
         <text x="2" y="16">{label} %</text>
         <text x="2" y="32">Intervals {first+1}–{first+span}</text>
+        {scaled && <text x="2" y="44">Width by cycles</text>}
         {addresses.map((a, i) => <text x="2" y={58+i*11} key={a}>{a}</text>)}
       </g>
-      {shown.map((w, i) => <g key={first+i} transform={`translate(${130+i*width},0)`} onClick={() => setIndex(first+i)}>
+      {columns.map(({ w, x, width, inner }, i) => <g key={first+i} transform={`translate(${130+x},0)`} onClick={() => setIndex(first+i)}>
         <title>Interval {first+i+1} · {w[metric]} {label} / {w.accesses} accesses</title>
         <rect width={width} height={height-16} fill="var(--border)" opacity={first+i === selected ? 1 : 0.25}/>
-        <rect y={42*(1-w[metric]/w.accesses)} width={width-1} height={42*w[metric]/w.accesses} fill="var(--signal-warning)" />
+        <rect y={42*(1-w[metric]/w.accesses)} width={inner} height={42*w[metric]/w.accesses} fill="var(--signal-warning)" />
         {w.touches.map((n, row) => {
           const mask = w.resident?.[row]
-          if (level && mask == null) return <line key={row} x1="1" x2={width-2}
+          if (level && mask == null) return <line key={row} x1="0" x2={inner}
             y1={54+row*11} y2={54+row*11} stroke="var(--text-secondary)"><title>Unknown</title></line>
           const intensity = level ? Number(Boolean((mask ?? 0) & (1 << layer))) : Math.sqrt(n/peak)
-          return <rect key={row} y={49+row*11} width={width-1} height={10}
-            fill="var(--accent)" opacity={intensity}><title>{addresses[row]} · {level ? levels(mask) : `${n} accesses`}</title></rect>
+          return <rect key={row} y={49+row*11} width={inner} height={10}
+            fill="var(--accent)" opacity={intensity}><title>{addresses[row]} · {level ? levels(mask, w.ways?.[row]) : `${n} accesses`}</title></rect>
         })}
         {selected === first+i && <rect width={width} height={height-16} stroke="var(--text-secondary)" fill="none"/>}
       </g>)}
@@ -160,7 +180,10 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     {elapsed != null && <p>Interval cost {elapsed.toLocaleString()} estimated cycles · {active.endCycles?.toLocaleString()} cumulative</p>}
     {sources.length > 0 && <div className="interval-sources">
       <strong>Most misses among retained lines</strong>
-      {sources.map(({ file, line, misses }) => {
+      {sources.length > 3 && <button className="text-action" onClick={() => setAllLines(!allLines)}>
+        {allLines ? 'Show top three' : 'Show all ' + sources.length + ' in this interval'}
+      </button>}
+      {sources.slice(0, allLines ? undefined : 3).map(({ file, line, misses }) => {
         const tab = files.find(t => matchesEditorFile(file, t.name, files.length))
         return <button key={file + ':' + line} className="text-action" disabled={!tab || !line}
           onClick={() => tab && onJump(tab.id, line)}>
@@ -177,7 +200,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
       <table><thead><tr><th scope="col">Line base</th><th scope="col">Accesses</th>{active.resident && <th scope="col">At interval end</th>}{cache && <th scope="col">Final L1</th>}</tr></thead>
         <tbody>{addresses.map((address, row) => <tr key={address}>
           <th scope="row"><code>{address}</code></th><td>{active.touches[row] ?? 0}</td>
-          {active.resident && <td>{levels(active.resident[row])}</td>}
+          {active.resident && <td>{levels(active.resident[row], active.ways?.[row])}</td>}
           {cache && <td>{residency(address, evidence.lineSize ?? 0, cache)}</td>}
         </tr>)}</tbody>
       </table></div>
