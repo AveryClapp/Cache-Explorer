@@ -64,7 +64,7 @@ void ArgParser::print_usage(const char* prog) {
               << "  --expect-trace-end  Trace is from the LLVM runtime; report traceCompleteness\n"
               << "                    (end marker seen, event limit reached) in JSON output\n"
               << "  --parallel [n]    Enable parallel trace parsing with n threads (default: auto)\n"
-              << "  --cache-segments  Enable segment caching for repetitive code (10-100x speedup)\n"
+              << "  --cache-segments  Reuse repeated all-hit segments (approximate replacement order)\n"
               << "  --segment-size n  Number of events per cached segment (default: 20)\n"
               << "  --help            Show this help\n"
               << "\nCustom cache config (use with --config custom):\n"

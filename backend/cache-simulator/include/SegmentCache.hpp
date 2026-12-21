@@ -11,28 +11,12 @@
 
 namespace cache_explorer {
 
-// Approximate replay carries the complete counter deltas, never timing.
+// Only segments that leave residency unchanged can be reused. Dirty
+// evictions and history-dependent miss classes are always simulated.
 struct CachedSegmentResult {
-    CacheStats l1d, l1i, l2, l3;
-    AccessCounts dtlb, itlb;
-    uint64_t coherence_invalidations = 0;
-    uint64_t modified_forwards = 0;
-    uint64_t peer_fills = 0;
-
-    size_t segment_length = 0;  // Number of events in segment
+    AccessCounts l1d, l1i, dtlb, itlb;
+    size_t segment_length = 0;
     uint64_t times_used = 0;
-
-    template<class Stats>
-    void apply_shared(Stats &stats) const {
-        stats.l2 += l2;
-        stats.l3 += l3;
-    }
-    template<class Stats>
-    void apply_coherence(Stats &stats) const {
-        stats.coherence_invalidations += coherence_invalidations;
-        stats.modified_forwards += modified_forwards;
-        stats.peer_fills += peer_fills;
-    }
 };
 
 /**
@@ -62,8 +46,8 @@ namespace std {
 
 namespace cache_explorer {
 
-// Approximate replay for repeated access patterns. Prior segments are a
-// proxy for cache state, so this mode cannot support timing comparisons.
+// Approximate replay for repeated access patterns. Hits do not refresh
+// replacement order, so this mode cannot support timing comparisons.
 class SegmentCache {
 public:
     /**

@@ -67,6 +67,17 @@ for step in (64, 1024):
     assert whole["l1d"]["conflict"] == (3 if step == 1024 else 0)
     assert replay(*l1, "--cache-segments", "--segment-size", "1", text=abc)["levels"] == whole
 
+dirty = "L0 S400 L40 L80 L0 L400 L40 L80 L0".split()
+capacity = ["L0", "L400"] * 2 + [f"L{a:x}" for a in range(64, 1024, 64)] + ["L0", "L400"] * 2
+for operations in (dirty, capacity):
+    text = "".join(f"{op[0]} 0x{op[1:]} 4 a.c:1 T1\n" for op in operations)
+    whole = replay(*l1, text=text)["levels"]
+    assert replay(*l1, "--cache-segments", "--segment-size", "1", text=text)["levels"] == whole
+    if operations is dirty:
+        assert whole["l1d"]["writebacks"] == 1
+    else:
+        assert whole["l1d"]["conflict"] == 2 and whole["l1d"]["capacity"] == 4
+
 # The split load has both an unpriced dirty peer fill and a DRAM fill.
 direct = ("--l2-size", "1024", "--l3-size", "1024", "--l2-assoc", "1", "--l3-assoc", "1")
 peer = replay(*direct,

@@ -3,6 +3,11 @@
 This guide explains how to interpret Hardware Explorer Preview results without
 confusing modeled evidence with hardware measurement.
 
+With `--cache-segments`, replay can reuse a repeated segment that hit in
+L1 and the TLB throughout. A fill, translation miss or coherence transfer
+invalidates prior matches. Skipped hits do not update replacement order
+or per-source history, so use full replay for attribution and timing.
+
 ## The Summary Panel
 
 When you run code, you'll see a summary like this:

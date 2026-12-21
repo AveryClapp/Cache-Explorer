@@ -38,12 +38,6 @@ struct CacheStats : AccessCounts {
 
   void reset() { *this = {}; }
 
-  CacheStats operator-(const CacheStats &before) const {
-    return {AccessCounts::operator-(before), writebacks - before.writebacks,
-            invalidations - before.invalidations, compulsory_misses - before.compulsory_misses,
-            capacity_misses - before.capacity_misses, conflict_misses - before.conflict_misses};
-  }
-
   CacheStats& operator+=(const CacheStats& other) {
     AccessCounts::operator+=(other);
     writebacks += other.writebacks;

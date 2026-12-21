@@ -239,66 +239,47 @@ static cache_explorer::CachedSegmentResult process_batch(
     return skipped;
   }
 
-  const auto &events = batch;
   SegmentCache cache(opts.segment_size, 10000);
-
-  size_t i = 0;
-  while (i < events.size()) {
-    // Cache state hash: hash of the previous TWO segments' events.
-    // Two segments of history avoids false hits in alternating patterns (ABABAB...)
-    // where a 1-segment history would match B-cold with B-warm contexts.
-    // During warmup (i < 2*seg), use i as a unique sentinel to prevent false matches.
-    size_t history_len = 2 * opts.segment_size;
-    uint64_t cache_state_hash = (i < history_len)
-        ? static_cast<uint64_t>(i)
-        : SegmentCache::hash_pattern(events, i - history_len, history_len);
-
-    auto cached = cache.lookup(events, i, cache_state_hash);
-
-    if (cached.has_value()) {
-      // Cache HIT - accumulate stats instead of re-simulating
-      skipped.l1d += cached->l1d;
-      skipped.l1i += cached->l1i;
-      cached->apply_shared(skipped);
-      cached->apply_coherence(skipped);
-      skipped.dtlb += cached->dtlb;
-      skipped.itlb += cached->itlb;
-      i += cached->segment_length;
+  // Any fill, translation miss or coherence transfer ends the period
+  // in which a previously all-hit pattern can be reused. Using a generation
+  // avoids clearing a large hash table on every cold or streaming access.
+  struct Snapshot { uint64_t generation; CachedSegmentResult counts; };
+  auto snapshot = [&]() {
+    const auto stats = processor.get_stats();
+    const auto tlb = processor.get_cache_system().get_tlb_stats();
+    CachedSegmentResult counts;
+    counts.dtlb = tlb.dtlb;
+    counts.itlb = tlb.itlb;
+    uint64_t changes = stats.l2.total_accesses() + stats.l3.total_accesses();
+    if constexpr (std::is_same_v<Processor, MultiCoreTraceProcessor>) {
+      for (const auto &l1 : stats.l1_per_core) counts.l1d += l1;
+      changes += stats.coherence_invalidations + stats.modified_forwards + stats.peer_fills;
     } else {
-      // Cache MISS - simulate and cache result
-      auto stats_before    = processor.get_stats();
-      auto tlb_before      = processor.get_cache_system().get_tlb_stats();
-
-      size_t segment_end = std::min(i + opts.segment_size, events.size());
-      batch.replay(processor, i, segment_end);
-
-      auto stats_after = processor.get_stats();
-      auto tlb_after   = processor.get_cache_system().get_tlb_stats();
-
-      // Compute per-segment deltas
-      CachedSegmentResult result;
-      result.segment_length = segment_end - i;
-      if constexpr (std::is_same_v<Processor, MultiCoreTraceProcessor>) {
-        for (size_t core = 0; core < stats_before.l1_per_core.size(); ++core) {
-          result.l1d += stats_after.l1_per_core[core] - stats_before.l1_per_core[core];
-        }
-        result.coherence_invalidations = stats_after.coherence_invalidations - stats_before.coherence_invalidations;
-        result.modified_forwards = stats_after.modified_forwards - stats_before.modified_forwards;
-        result.peer_fills = stats_after.peer_fills - stats_before.peer_fills;
-      } else {
-        result.l1d += stats_after.l1d - stats_before.l1d;
-        result.l1i += stats_after.l1i - stats_before.l1i;
-      }
-      result.l2 += stats_after.l2 - stats_before.l2;
-      result.l3 += stats_after.l3 - stats_before.l3;
-      result.dtlb += tlb_after.dtlb - tlb_before.dtlb;
-      result.itlb += tlb_after.itlb - tlb_before.itlb;
-      // A first touch cannot recur. Learn the segment only on a warm pass.
-      if (!(result.l1d.compulsory_misses || result.l1i.compulsory_misses ||
-            result.l2.compulsory_misses || result.l3.compulsory_misses))
-        cache.store(events, i, cache_state_hash, result);
-      i = segment_end;
+      counts.l1d = stats.l1d;
+      counts.l1i = stats.l1i;
     }
+    changes += counts.l1d.misses + counts.l1i.misses + counts.dtlb.misses + counts.itlb.misses;
+    return Snapshot{changes, counts};
+  };
+
+  auto previous = snapshot();
+  for (size_t i = 0; i < batch.size(); i += opts.segment_size) {
+    if (auto hit = cache.lookup(batch, i, previous.generation)) {
+      skipped.l1d += hit->l1d;
+      skipped.l1i += hit->l1i;
+      skipped.dtlb += hit->dtlb;
+      skipped.itlb += hit->itlb;
+      continue;
+    }
+    const auto end = std::min(i + opts.segment_size, batch.size());
+    batch.replay(processor, i, end);
+    const auto next = snapshot();
+    if (previous.generation == next.generation) {
+      const auto &a = previous.counts, &b = next.counts;
+      cache.store(batch, i, previous.generation,
+                  {b.l1d - a.l1d, b.l1i - a.l1i, b.dtlb - a.dtlb, b.itlb - a.itlb, end - i});
+    }
+    previous = next;
   }
 
   if (opts.verbose && !opts.json_output) {
@@ -627,9 +608,7 @@ static int run_simulator(int argc, char *argv[]) {
     const auto skipped = process_batch(processor, events, opts);
     auto stats = processor.get_stats();
 
-    if (!stats.l1_per_core.empty()) stats.l1_per_core.front() += skipped.l1d;
-    skipped.apply_shared(stats);
-    skipped.apply_coherence(stats);
+    if (!stats.l1_per_core.empty()) stats.l1_per_core.front().hits += skipped.l1d.hits;
 
     auto hot = processor.get_hot_lines(flamegraph_output ? 20 : 10);  // More lines for flamegraph
     auto false_sharing = processor.get_cache_system().get_false_sharing_reports(json_output);
@@ -746,9 +725,8 @@ static int run_simulator(int argc, char *argv[]) {
     const auto skipped = process_batch(processor, events, opts);
     auto stats = processor.get_stats();
 
-    stats.l1d += skipped.l1d;
-    stats.l1i += skipped.l1i;
-    skipped.apply_shared(stats);
+    stats.l1d.hits += skipped.l1d.hits;
+    stats.l1i.hits += skipped.l1i.hits;
     auto hot = processor.get_hot_lines(20);  // Get more for flamegraph
 
     if (flamegraph_output) {
