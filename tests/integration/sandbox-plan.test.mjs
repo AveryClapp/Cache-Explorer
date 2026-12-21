@@ -55,6 +55,30 @@ test('real containers honor variant defines and provide complete traces', async 
   }
 })
 
+test('the program sees effective cgroup v2 limits inside the sandbox', async () => {
+  const result = await runInSandbox({ code: `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void require_limit(const char *path, const char *expected) {
+  char line[64];
+  FILE *f = fopen(path, "r");
+  if (!f || !fgets(line, sizeof line, f) || strcmp(line, expected)) abort();
+  fclose(f);
+}
+
+int main(void) {
+  require_limit("/sys/fs/cgroup/memory.max", "536870912\\n");
+  require_limit("/sys/fs/cgroup/memory.swap.max", "0\\n");
+  require_limit("/sys/fs/cgroup/pids.max", "50\\n");
+  require_limit("/sys/fs/cgroup/cpu.max", "100000 100000\\n");
+  return 0;
+}` })
+  assert.equal(JSON.parse(result.stdout).traceCompleteness.endMarker, true)
+  await verifyRunnerIdle()
+})
+
 test('output budget terminates a real sandbox and skips pending profiles', async () => {
   const report = await runSandboxPlan({ code }, ['educational', 'intel'], ['one:COUNT=8'],
     null, decorate, options => runInSandbox({ ...options, maxOutputBytes: 128 }))
