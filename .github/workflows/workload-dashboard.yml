@@ -3,6 +3,8 @@ name: Workload Dashboard
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '23 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -89,6 +91,9 @@ jobs:
           export CACHE_EXPLORER_WORKLOAD_HISTORY="$PWD/reports/workloads/history-cache/workload-history-${GITHUB_RUN_ID}.json"
           ./tests/integration/test-workload-snapshots.sh
 
+      - name: Check complete case studies
+        run: python3 tests/integration/check-case-studies.py > "$RUNNER_TEMP/cases.jsonl"
+
       - name: Prune retained workload history
         run: |
           find reports/workloads/history-cache -type f -name 'workload-history-[0-9]*.json' \
@@ -101,6 +106,7 @@ jobs:
       - name: Render dashboard
         run: |
           mkdir -p site
+          cp "$RUNNER_TEMP/cases.jsonl" site/case-studies.jsonl
           backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history-[0-9]*.json \
             | tee site/workload-history-summary.txt
           backend/scripts/cache-explore workloads --history-summary reports/workloads/history-cache/workload-history-[0-9]*.json --json \

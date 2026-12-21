@@ -18,7 +18,12 @@ CLANG = selected_clang()
 def measure(name, layout, expected, binary):
     source = ROOT / f"examples/case-studies/{name}.c"
     flags = ["-D", "LOCAL_LAYOUT=1"] if layout == "local" else []
-    subprocess.run([CLANG, "-O1", "-pthread", *flags, source, "-o", binary],
+    opt, config = "-O1", "educational"
+    if name == "blur":
+        source = ROOT / "examples/image_blur.c"
+        flags = [] if layout == "local" else ["-D", "RUN_COLUMN_MAJOR=1"]
+        opt, config = "-O2", "intel"
+    subprocess.run([CLANG, opt, "-pthread", *flags, source, "-o", binary],
                    check=True, timeout=30)
     stdout = subprocess.check_output([binary], timeout=10)
     if stdout.strip() != str(expected).encode():
@@ -26,11 +31,11 @@ def measure(name, layout, expected, binary):
     reference = binary.with_suffix(".stdout")
     reference.write_bytes(stdout)
     result = json.loads(subprocess.check_output([
-        CLI, source, "-O1", "--config", "educational", "--json", "--sample", "1",
+        CLI, source, opt, "--config", config, "--json", "--sample", "1",
         "--check-stdout", reference, *flags,
     ], timeout=60, env=dict(trace_environment(), HARDWARE_EXPLORER_CC=CLANG)))
     compiler = result["provenance"]["toolchain"]["compiler"]
-    if compiler["optLevel"] != "-O1" or not Path(compiler["path"]).samefile(CLANG):
+    if compiler["optLevel"] != opt or not Path(compiler["path"]).samefile(CLANG):
         raise ValueError(f"{name}/{layout}: compiler mismatch")
     if not full_trace(result):
         raise ValueError(f"{name}/{layout}: incomplete or sampled trace")
@@ -48,7 +53,7 @@ def measure(name, layout, expected, binary):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         layouts = ("original", "local")
-        for name, checksum in (("bvh", 524800), ("particles", 1048336), ("join", 8192)):
+        for name, checksum in (("bvh", 524800), ("particles", 1048336), ("join", 8192), ("blur", "Checksum: 33160856")):
             pair = {key: measure(name, key, checksum, Path(directory) / key) for key in layouts}
             for trial in range(7):
                 for key in (layouts if trial % 2 == 0 else reversed(layouts)):
@@ -60,7 +65,7 @@ if __name__ == "__main__":
                     pair[key].setdefault("processWallNs", []).append(elapsed)
             for result in pair.values():
                 result["medianProcessWallNs"] = median(result["processWallNs"])
-            metric = {"bvh": "l3Misses", "particles": "l1Misses"}.get(name)
+            metric = {"bvh": "l3Misses", "particles": "l1Misses", "blur": "l1Misses"}.get(name)
             if metric and pair["local"][metric] >= pair["original"][metric]:
                 raise ValueError(f"{name}: expected fewer {metric} with local layout")
             print(json.dumps({"name": name, "checksum": checksum, **pair}))

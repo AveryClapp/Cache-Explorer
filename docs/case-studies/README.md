@@ -5,7 +5,7 @@ Numbers are observations from complete traces. They do not measure wall-clock
 speedups. Absolute counts can vary across toolchains, layout and scheduling.
 
 Run `python3 tests/integration/check-case-studies.py` to verify the BVH,
-particle and join kernels below. The script also alternates seven native
+particle, join and blur kernels below. The script also alternates seven native
 trials per layout and checks every checksum. `medianProcessWallNs` includes
 startup and output. Small kernels can spend most of that time launching.
 Use the raw samples to judge noise before interpreting any difference.
