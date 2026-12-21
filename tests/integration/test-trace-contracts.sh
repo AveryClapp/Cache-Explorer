@@ -2,6 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 sim=backend/cache-simulator/build/cache-sim
+
+# Exercise the actual composite step with a diagnostic-only local stand-in.
+action_step() {
+  CACHE_EXPLORE=fixture INPUT_CONFIG=educational bash -e -c "
+    fixture() { echo private-diagnostic >&2; return $1; }
+    $(sed -n '/^        analyze() {$/,/^        }$/p' action/action.yml)
+    analyze input.c /dev/null"
+}
+[[ -z "$(action_step 0 2>&1)" ]]
+log=$(action_step 1 2>&1) && exit 1
+[[ "$log" == *'Analysis failed'* && "$log" != *private-diagnostic* ]]
 legacy='L 0x1000 4 main.c:1 T1\n'
 capture=(backend/scripts/cache-explore run --json)
 if "${capture[@]}" /usr/bin/printf "$legacy" 2>&1; then
@@ -65,4 +76,42 @@ for change in '.profile.id="apple"' '.provenance.fidelity.sampleRate=3' '.cacheC
     exit 1
   fi
 done
+printf '%s' '{"events":4,"source":"private","levels":{"l1d":{"hits":3,"misses":1,"hitRate":0.75,"address":"private"},"l2":{"hits":{"private":1}}}}' |
+  jq -e -f action/summary.jq |
+  jq -e '.events == 4 and .levels.l1d.hits == 3 and .levels.l2.hits == null and (tostring | contains("private") | not)' >/dev/null
+for level in l1 l1d; do
+  printf '{"events":10000,"levels":{"%s":{"hits":9496,"misses":504,"hitRate":0.950},"l2":{"hits":0,"misses":0}}}' "$level" |
+    jq -e -f action/summary.jq |
+    jq -e '.levels.l1d.hitRate == 0.9496 and .levels.l1d.hitRate < 0.95 and .levels.l2.hitRate == null' >/dev/null
+done
+# Two analyses in a single job must not overwrite the first baseline.
+python3 - "$reference" <<'PYTEST'
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+step = Path('action/action.yml').read_text().split('        umask 077', 1)[1].split('    - name:', 1)[0]
+script = 'fixture() { cat "$1"; }\numask 077' + step
+with tempfile.TemporaryDirectory(prefix="runner temp ") as tmp:
+    source = Path(tmp) / 'result.json'
+    output = Path(tmp) / 'outputs'
+    result = dict(json.loads(sys.argv[1]), events=100, traceCompleteness=dict(
+        endMarker=True, limitReached=False, eventsObserved=100, eventsEmitted=100))
+    baseline = ''
+    for hits, gate in [(98, 'pass'), (75, 'fail')]:
+        result['levels'] = dict(l1d=dict(hits=hits, misses=100-hits, hitRate=hits/100),
+                                l2=dict(hits=0, misses=4), l3=dict(hits=0, misses=0))
+        source.write_text(json.dumps(result))
+        output.write_text('')
+        env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=os.devnull, RUNNER_TEMP=tmp,
+                   GITHUB_ACTION_PATH=str(Path("action").resolve()), INPUT_SOURCE=str(source), BASE_SHA="",
+                   ARTIFACT_MODE="summary", INPUT_FAIL_ON_REGRESSION=str(bool(baseline)).lower(),
+                   INPUT_BASELINE_FILE=baseline, INPUT_THRESHOLD="", CACHE_EXPLORE="fixture")
+        subprocess.run(['bash', '-eo', 'pipefail', '-c', script], env=env, check=True, capture_output=True)
+        fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert fields['gate'] == gate
+        assert fields['l2_hit_rate'] == '0' and fields['l3_hit_rate'] == 'N/A'
+        assert fields['result_json'] != baseline
+        baseline = baseline or fields['result_json']
+        assert json.loads(Path(baseline).read_text())["levels"]["l1d"]["hits"] == 98
+PYTEST
 echo 'Trace contracts passed.'
