@@ -51,9 +51,7 @@ PASS_CACHE_DIR="${CACHE_EXPLORER_CACHE_DIR:-$HOME/.cache/cache-explorer/passes}"
 
 source "$SCRIPT_DIR/llvm-toolchain.sh"
 
-# Prefer a matching local build, then a cached or verified downloaded plugin.
-resolve_pass() {
-  select_toolchain || return 1
+select_local_pass() {
   local llvm_version="$LLVM_MAJOR"
   # Older builds lack sidecars. Collectors require a matching LLVM major
   # and must stop before any cache lookup or download fallback.
@@ -69,8 +67,15 @@ resolve_pass() {
     fi
   done
   RESOLVED_PASS="${matched:-$legacy}"
-  if [[ -n "$RESOLVED_PASS" ]]; then return 0; fi
-  if [[ "$local_only" == 1 ]]; then
+  [[ -n "$RESOLVED_PASS" ]]
+}
+
+# Prefer a matching local build, then a cached or verified downloaded plugin.
+resolve_pass() {
+  select_toolchain || return 1
+  select_local_pass && return 0
+  local llvm_version="$LLVM_MAJOR"
+  if [[ "${CACHE_EXPLORER_LOCAL_PASS_ONLY:-0}" == 1 ]]; then
     echo "A local CacheProfiler build with LLVM $llvm_version metadata is required" >&2
     return 1
   fi
@@ -182,8 +187,9 @@ COMPILER_PATH=""
 case "$1" in
   doctor)
     select_toolchain || unset CACHE_EXPLORER_CC
-    # Only doctor needs an unresolved path to diagnose a missing build.
-    export CACHE_EXPLORER_PASS="${CACHE_EXPLORER_PASS:-$(select_latest_existing "${LOCAL_PASSES[@]}")}"
+    # Diagnose missing or incompatible builds without a download.
+    select_local_pass || RESOLVED_PASS="${LOCAL_PASSES[0]}"
+    export CACHE_EXPLORER_PASS="$RESOLVED_PASS"
     ;;
   optimize)
     if [[ "$2" != --help && "$2" != -h ]]; then

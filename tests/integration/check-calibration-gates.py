@@ -90,6 +90,10 @@ class CalibrationGates(unittest.TestCase):
             result = subprocess.check_output([scripts / "cache-explore", "workloads", "--compiler", root],
                                              text=True, env=env)
             self.assertEqual(Path(result.strip()).resolve(), (root / "build/backend/llvm-pass/CacheProfiler.so").resolve())
+            shutil.copy(compare, scripts / "cache-explore-doctor")
+            diagnosis = subprocess.check_output([scripts / "cache-explore", "doctor"], text=True,
+                                                env=dict(env, HARDWARE_EXPLORER_CC=str(compiler)))
+            self.assertEqual(diagnosis, result)
 
     def test_examples_are_not_measurements(self):
         fixtures = sorted((ROOT / "benchmarks/calibration/evidence").glob("*.example.json"))

@@ -56,6 +56,10 @@ void unused(void) {
                       .replace("matrix[i][j] = i + j;\n    }\n  }", "matrix[i][j] = i + j; } } } if (sum) {}"))
     ambiguous = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
     assert ambiguous.returncode and "separate source line" in ambiguous.stderr, ambiguous.stderr
+    dead = example.replace("  // Column-major:", "  if (sum) {\n  // Column-major:")
+    source.write_text(dead.replace("  printf", "  }\n#line 16\n  printf"))
+    remapped = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
+    assert remapped.returncode and "unmapped source" in remapped.stderr, remapped.stderr
     expected = source.with_suffix(".stdout")
     for code, output, status in [(0, "ok", True), (200, "ok", False), (0, "wrong", False)]:
         expected.write_text(output + "\n")

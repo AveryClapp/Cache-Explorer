@@ -159,6 +159,11 @@ def main():
     if path.suffix != ".c":
         parser.error("expected a standalone C file")
     source = path.read_bytes()
+    if args.verify_trusted:
+        # Debug locations have to refer to the same physical source lines.
+        joined = re.sub(rb"\\[ \t]*\r?\n", b"", source)
+        if re.search(rb"(?:#|%:|\?\?=)\s*(?:line\b|\d)", re.sub(rb"/\*.*?\*/", b" ", joined, flags=re.S)):
+            raise ValueError("verification requires unmapped source lines")
     edits = {}
     for ((a, b), (c, d)), bounds in loops(path, source):
         edits[a] = (d, source[c:d] + source[b:c] + source[a:b], bounds)
