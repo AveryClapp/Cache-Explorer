@@ -121,7 +121,7 @@ test('line advice is read-only, scoped to current results, and expires on edit',
     },
   };
   const commands = loadCommands(api, Socket);
-  commands.registerAnnotations({ subscriptions: [] });
+  commands.registerAnnotations({ subscriptions: [] }, () => {});
   const pending = commands.profileCurrentFile(doc);
   const line = { file: 'main.c', line: 2 };
   socket.emit('message', JSON.stringify({ type: 'result', data: {
@@ -162,7 +162,7 @@ test('only source suggestions navigate in the active document', () => {
 
 test('only the newest document owns the sidebar and accepts its navigation', async () => {
   const { compileFunction } = require('node:vm');
-  let receive, selected;
+  let receive, selected, dispose;
   const api = { window: { async showTextDocument(doc) { selected = doc; return { revealRange() {} }; } },
     Position: class {}, Selection: class {}, Range: class {} };
   const code = require('node:fs').readFileSync(require.resolve('../out/cacheExplorerProvider'), 'utf8');
@@ -171,10 +171,10 @@ test('only the newest document owns the sidebar and accepts its navigation', asy
     id === './profileData' ? require('../out/profileData') : require(id));
   const provider = new exports.CacheExplorerProvider({});
   const sent = [];
-  provider.resolveWebviewView({ webview: {
+  provider.resolveWebviewView({ onDidDispose(fn) { dispose = fn; }, webview: {
     onDidReceiveMessage(fn) { receive = fn; }, postMessage(message) { sent.push(message); },
   } });
-  const a = { languageId: 'c', version: 1, lineCount: 3 }, b = { ...a };
+  const a = { languageId: 'c', version: 1, lineCount: 3, fileName: '/src/a.c' }, b = { ...a, fileName: '/src/b.c' };
   const result = { levels: { l1d: { hits: 0, misses: 10, hitRate: 0 }, l2: { hits: 0, misses: 0, hitRate: 0 } } };
   await provider.profile(a, async () => result);
   let finish;
@@ -190,4 +190,15 @@ test('only the newest document owns the sidebar and accepts its navigation', asy
   assert.equal(selected, undefined);
   click(sent[1]);
   assert.equal(selected, b);
+  assert.equal(sent[1].source, 'b.c');
+  provider.invalidate(a);
+  assert.equal(sent.length, 2);
+  provider.invalidate(b);
+  assert.equal(sent[2].results, undefined);
+  selected = undefined;
+  click(sent[1]);
+  assert.equal(selected, undefined);
+  dispose();
+  await provider.profile(a, async () => result);
+  assert.equal(sent.length, 3);
 });

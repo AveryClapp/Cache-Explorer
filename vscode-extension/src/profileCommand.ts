@@ -88,7 +88,7 @@ export async function profileCurrentFile(
             progress.report({ message: 'Sending code...' });
 
             const code = document.getText();
-            const language = document.languageId === 'cpp' ? 'cpp' : document.languageId;
+            const language = document.languageId;
 
             ws!.send(
               JSON.stringify({
@@ -218,9 +218,10 @@ function applyDecorations(document: vscode.TextDocument, results: CacheResult) {
   changed.fire();
 }
 
-export function registerAnnotations(context: vscode.ExtensionContext) {
+export function registerAnnotations(context: vscode.ExtensionContext, invalidate: (document: vscode.TextDocument) => void) {
   function forget(document: vscode.TextDocument) {
     pending.delete(document);
+    invalidate(document);
     if (!hints.delete(document)) return;
     vscode.window.visibleTextEditors.filter(e => e.document === document).forEach(paint);
     changed.fire();

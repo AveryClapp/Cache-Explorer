@@ -5,10 +5,9 @@ import { profileCurrentFile, registerAnnotations } from './profileCommand';
 export function activate(context: vscode.ExtensionContext) {
   console.log('Hardware Explorer extension is now active');
 
-  registerAnnotations(context);
-
   // Create the provider for the results panel
   const cacheExplorerProvider = new CacheExplorerProvider(context.extensionUri);
+  registerAnnotations(context, document => cacheExplorerProvider.invalidate(document));
 
   // Register the webview provider
   context.subscriptions.push(

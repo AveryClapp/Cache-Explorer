@@ -51,6 +51,7 @@ people's code.
 | What changed between two versions or CPU models? | [Compare](docs/USER_GUIDE.md#compare-runs) |
 | Would a different cache size help? | [Hardware Lab](docs/HARDWARE_LAB.md) |
 | Did measured tail latency regress? | [Paired replay and CI budgets](docs/LATENCY.md) |
+| Can I profile my current file in VS Code? | [Install and use the local extension](vscode-extension/README.md) |
 | Can I use this from an existing project? | [CMake integration](docs/CMAKE_INTEGRATION.md) or the [CLI](docs/QUICK_START.md#cli-only) |
 | Can I inspect an existing Windows binary? | [Experimental IA-32 Pin capture](backend/pin-tool/README.md) and [binary integrations](integrations/README.md) |
 

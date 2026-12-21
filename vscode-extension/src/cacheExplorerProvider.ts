@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { CacheResult, isInputFile, reportView } from './profileData';
 
@@ -21,6 +22,9 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   ) {
     this._view = webviewView;
 
+    webviewView.onDidDispose(() => {
+      if (this._view === webviewView) this._view = undefined;
+    });
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [this._extensionUri],
@@ -28,12 +32,13 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
 
     // Handle messages from the webview
     webviewView.webview.onDidReceiveMessage((data) => {
-      switch (data.type) {
+      if (webviewView !== this._view) return;
+      switch (data?.type) {
         case 'ready':
-          if (this._results) webviewView.webview.postMessage({ type: 'updateResults', results: this._results, reportId: this.displayed });
+          if (this._results) this.publish();
           break;
         case 'goToLine':
-          if (webviewView === this._view && data.reportId === this.displayed) void this._goToLine(data.file, data.line);
+          if (this._document && data.reportId === this.displayed) void this._goToLine(data.file, data.line);
           break;
       }
     });
@@ -51,7 +56,20 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
     this._document = document;
     this._version = document.version;
     this._results = reportView(result, document.languageId, document.lineCount);
-    this._view?.webview.postMessage({ type: 'updateResults', results: this._results, reportId: this.displayed });
+    this.publish();
+  }
+
+  public invalidate(document: vscode.TextDocument) {
+    if (this._document !== document) return;
+    this._document = this._version = this._results = undefined;
+    this.publish();
+  }
+
+  private publish() {
+    this._view?.webview.postMessage({
+      type: 'updateResults', results: this._results, reportId: this.displayed,
+      source: this._document && basename(this._document.fileName),
+    });
   }
 
   private async _goToLine(file: string, line: number) {
@@ -210,22 +228,23 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
     window.addEventListener('message', event => {
       const message = event.data;
       if (message.type === 'updateResults') {
-        renderResults(message.results, message.reportId);
+        renderResults(message.results, message.reportId, message.source);
       }
     });
 
     vscode.postMessage({ type: 'ready' });
 
-    function renderResults(results, reportId) {
+    function renderResults(results, reportId, source) {
       const goToLine = (file, line) => vscode.postMessage({ type: 'goToLine', file, line, reportId });
       const content = document.getElementById('content');
       content.replaceChildren();
 
       if (!results) {
-        content.append(element('div', 'no-results', 'No results available'));
+        content.append(element('div', 'no-results', 'Source or settings changed. Profile the file again to see updated results.'));
         return;
       }
 
+      if (source) content.append(element('strong', '', source));
       if (results.warning) content.append(element('p', 'warning', results.warning));
 
       const statsSection = section('Cache Statistics');
