@@ -30,9 +30,10 @@ def main():
 <table><thead><tr><th>UTC<th>Commit<th>Events/s<th>Peak RSS (bytes)<th>Binary (bytes)<th>Build (s)</thead><tbody>''', file=page)
         for row in series:
             speed = int(row["events_per_second"])
+            rss = int(row["peak_rss_bytes"]) if row["peak_rss_bytes"] else "Unavailable"
             print("<tr><td>", escape(row["timestamp"]), "<td>", escape(row["commit"][:10]),
                   f'<td><meter value="{speed}" max="{peak}"></meter> {speed:,}',
-                  "<td>", int(row["peak_rss_bytes"]), "<td>", int(row["binary_bytes"]),
+                  "<td>", rss, "<td>", int(row["binary_bytes"]),
                   "<td>", escape(str(row["build_seconds"] or "—")), file=page)
         print("</tbody></table>", file=page)
 
