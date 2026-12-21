@@ -24,7 +24,7 @@ L 0x2000 8 a.c:1 T3
 """
 result = study(trace, "--layout", "P,E", "--combine-stores", "4", "--speculative-prefetches", "--remote", "333")
 a, b = result["cores"]
-assert result["threads"] == [{"id": 2, "core": 0}, {"id": 3, "core": 1}]
+assert result["threads"] == [{"id": 2, "core": 0, "initialCore": 0}, {"id": 3, "core": 1, "initialCore": 1}]
 assert (a["fullLines"], a["mergedFragments"], a["flushes"]) == (1, 1, 1)
 assert (b["useful"], b["remoteFills"], b["summedServiceCycles"]) == (1, 1, 333)
 assert result["sockets"][0] == {"localBytes": 64, "crossSocketBytes": 64}
@@ -95,7 +95,7 @@ study(too_many, "--interleave", error=True)
 assert b["savedDemandMisses"] == 1
 swapped = study(trace, "--layout", "P,E", "--pin", "2:1", "--pin", "3:0", "--interleave")
 assert swapped["pagePolicy"] == "interleaved"
-assert swapped["threads"] == [{"id": 2, "core": 1}, {"id": 3, "core": 0}]
+assert swapped["threads"] == [{"id": 2, "core": 1, "initialCore": 1}, {"id": 3, "core": 0, "initialCore": 0}]
 assert swapped["sockets"][1]["crossSocketBytes"] == 64
 for pin in ("2:2", "2:-1", "99:1", "2", "2:1:0"):
     study(trace, "--layout", "PE", "--pin", pin, error=True)
@@ -116,6 +116,13 @@ for taken in (0, 1):
     row = study(branch + candidate + demand, "--wrong-path-prefetches")["cores"][0]
     assert row["savedDemandMisses"] == taken and row["misses"] == 1 - taken
 move = study(one_page * 3, "--layout", "P,E", "--move", "2:1")
+later = study(one_page * 3, "--layout", "P,E", "--move", "3:1")
+assert later["threads"] == move["threads"] == [dict(id=2, initialCore=0, core=1)]
+assert move["migrationHistory"] == [dict(event=2, thread=2, core=1)]
+assert later["migrationHistory"] == [dict(event=3, thread=2, core=1)]
+branches = "".join(f"B 0x80 1 a.c:1 T{i}\n" for i in range(1, 65537))
+study(branches + one_page, "--wrong-path-prefetches")
+study(branches + one_page.replace("T2", "T65537"), "--wrong-path-prefetches", error=True)
 assert move["migrations"] == 1 and move["cores"][1]["remoteFills"] == 1
 assert [c["accesses"] for c in move["cores"]] == [1, 2]
 for invalid in ("0:1", "1:1", "2:0", "2:2", "4:1"):

@@ -17,7 +17,9 @@ Duplicate thread bindings, missing threads and unknown cores are rejected.
 To migrate the thread issuing event 20 to core 1, use `--move 20:1`.
 Events are one-based and include instructions and branches. The thread must
 already have a placement. Each move drains pending stores on its old core.
-A move squashes unissued wrong-path candidates for that thread.
+A move squashes unissued wrong-path candidates for that thread. Each placed
+thread reports its initial and final core. The ordered `migrationHistory`
+lists each triggering event, thread ID and destination core.
 Private caches stay with their cores and pages keep their homes.
 Override private L1 capacities with `--p-l1-kib` and `--e-l1-kib`.
 Each accepts powers of two between 1 and 256 KiB.

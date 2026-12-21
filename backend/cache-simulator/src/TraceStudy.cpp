@@ -167,20 +167,25 @@ class Study {
   std::vector<Socket> sockets;
   // A trace thread's immediately following candidate fills belong to its branch.
   BranchPredictor predictor;
-  std::map<uint32_t, unsigned> remaining;
-  size_t migrations = 0;
-  std::map<uint32_t, size_t> placement;
+  struct Thread {
+    std::optional<unsigned> core, remaining;
+    unsigned initial = 0;
+  };
+  struct Migration { unsigned event, thread, destination; };
+  std::map<uint32_t, Thread> threads;
+  std::vector<Migration> migrations;
+  unsigned placed = 0;
   std::unordered_map<uint64_t, unsigned> page_home;
   uint64_t lines = 0;
 
-  Core &core_for(uint32_t thread) {
-    auto [entry, inserted] = placement.try_emplace(thread, placement.size() % cores.size());
-    if (inserted) {
-      const auto pin = opt.pins.find(thread);
-      if (pin != opt.pins.end()) entry->second = pin->second;
+  Core &core_for(uint32_t id, Thread &thread) {
+    if (!thread.core) {
+      const auto pin = opt.pins.find(id);
+      thread.initial = pin == opt.pins.end() ? placed % cores.size() : pin->second;
+      thread.core = thread.initial;
+      ++placed;
     }
-    if (inserted && placement.size() > 65536) throw std::length_error("too many threads");
-    return cores[entry->second];
+    return cores[*thread.core];
   }
 
   unsigned page_owner(uint64_t address, unsigned socket) {
@@ -200,36 +205,35 @@ public:
   }
 
   void observe(const TraceEvent &event, unsigned sequence) {
+    auto &thread = threads[event.thread_id];
+    if (threads.size() > 65536) throw std::length_error("too many threads");
     if (auto move = opt.moves.find(sequence); move != opt.moves.end()) {
-      auto thread = placement.find(event.thread_id);
-      if (thread == placement.end() || thread->second == move->second)
+      if (!thread.core || thread.core == move->second)
         throw std::invalid_argument("move requires a previously placed thread and a different core");
-      cores[thread->second].stores.flush();
-      // Preserve the branch association but squash its pending speculation.
-      if (auto it = remaining.find(event.thread_id); it != remaining.end()) it->second = 0;
-      thread->second = move->second;
-      ++migrations;
+      cores[*thread.core].stores.flush();
+      // Preserve the branch association but squash pending speculation.
+      if (thread.remaining) thread.remaining = 0;
+      thread.core = move->second;
+      migrations.push_back({sequence, event.thread_id, move->second});
     }
     if (event.is_icache) return;
     if (opt.wrong_path) {
       if (event.is_branch) {
         if (event.size > 1) throw std::invalid_argument("branch outcome must be zero or one");
         const bool wrong = predictor.predict_and_update(event.branch_id, event.branch_taken, event.branch_backward);
-        remaining[event.thread_id] = wrong ? (opt.window ? opt.window : 2000000) : 0;
-        if (remaining.size() > 65536) throw std::length_error("too many branch threads");
+        thread.remaining = wrong ? (opt.window ? opt.window : 2000000) : 0;
         return;
       }
       if (event.is_prefetch) {
-        const auto found = remaining.find(event.thread_id);
-        if (found == remaining.end()) throw std::invalid_argument("candidate fill requires a preceding branch");
+        if (!thread.remaining) throw std::invalid_argument("candidate fill requires a preceding branch");
         // Keep thread placement identical regardless of branch outcome.
-        if (!found->second) { core_for(event.thread_id); return; }
-        --found->second;
-      } else remaining.erase(event.thread_id);
+        if (!*thread.remaining) { core_for(event.thread_id, thread); return; }
+        --*thread.remaining;
+      } else thread.remaining.reset();
     }
     if (event.is_branch) return;
     if (event.is_cmpxchg) throw std::invalid_argument("compare-exchange outcome is absent from this trace");
-    auto &core = core_for(event.thread_id);
+    auto &core = core_for(event.thread_id, thread);
     if (event.is_prefetch && !opt.speculative) return;
     auto access = [&](uint64_t address, bool write) {
       // The trace size is a hint for prefetch records, not a demand byte range.
@@ -302,16 +306,16 @@ public:
   }
 
   void report(bool matched_end, bool unsampled) {
-    if (migrations != opt.moves.size()) throw std::invalid_argument("move beyond end of trace");
+    if (migrations.size() != opt.moves.size()) throw std::invalid_argument("move beyond end of trace");
     if (!lines) throw std::invalid_argument("expected data accesses or explicit fills");
     for (const auto &[tid, core] : opt.pins)
-      if (!placement.count(tid)) throw std::invalid_argument("pinned thread absent from trace");
+      if (!threads.count(tid) || !threads.at(tid).core) throw std::invalid_argument("pinned thread absent from trace");
     std::cout << "{\"experimental\":true,\"model\":\"private L1 to memory\","
               << "\"pagePolicy\":\"" << (opt.interleave ? "interleaved" : "first-touch") << "\","
               << "\"completeTrailer\":" << (matched_end ? "true" : "false")
               << ",\"samplingCoverage\":\"" << (unsampled ? "unsampled" : "unknown") << "\""
               << ",\"localLatency\":" << opt.local << ",\"remoteLatency\":" << opt.remote
-              << ",\"migrations\":" << migrations
+              << ",\"migrations\":" << migrations.size()
               << ",\"combineEntries\":" << opt.buffers
               << ",\"wrongPathOnly\":" << (opt.wrong_path ? "true" : "false")
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
@@ -372,9 +376,18 @@ public:
       std::cout << '}';
     }
     std::cout << "],\"threads\":[";
-    for (const auto &pair : placement) {
-      if (pair.first != placement.begin()->first) std::cout << ',';
-      std::cout << "{\"id\":" << pair.first << ",\"core\":" << pair.second << '}';
+    bool first = true;
+    for (const auto &[id, state] : threads) {
+      if (!state.core) continue;
+      std::cout << (first ? "" : ",") << "{\"id\":" << id << ",\"initialCore\":" << state.initial
+                << ",\"core\":" << *state.core << '}';
+      first = false;
+    }
+    std::cout << "],\"migrationHistory\":[";
+    for (const auto &move : migrations) {
+      if (&move != migrations.data()) std::cout << ',';
+      std::cout << "{\"event\":" << move.event << ",\"thread\":" << move.thread
+                << ",\"core\":" << move.destination << '}';
     }
     std::cout << "]}\n";
   }
