@@ -3,7 +3,13 @@ on:
   pull_request:
     paths:
       - backend/cache-simulator/**
+      - backend/runtime/**
+      - backend/llvm-pass/**
+      - backend/scripts/build-passes.sh
+      - tests/integration/check-built-pass.sh
+      - tests/integration/check-model-sanitizers.sh
       - benchmarks/regression.py
+      - benchmarks/continuous.cpp
       - benchmarks/replay_history.py
       - tests/integration/check-replay-gates.py
       - .github/workflows/replay.yml
@@ -32,6 +38,48 @@ jobs:
           ctest --test-dir build --output-on-failure
           python3 tests/integration/check-replay-gates.py
           python3 benchmarks/regression.py build/cache-sim --runs 1 --seed "$GITHUB_RUN_NUMBER"
+      - name: Test native trace runtime
+        run: |
+          cmake -S backend/runtime -B rt -DCMAKE_BUILD_TYPE=Release
+          cmake --build rt --parallel 3
+          ctest --test-dir rt --output-on-failure --no-tests=error
+      - name: Load a native plugin on the additional architectures
+        if: matrix.os != 'ubuntu-22.04'
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            brew install llvm@21 ninja
+            prefix=$(brew --prefix llvm@21)
+            major=21
+          else
+            sudo apt-get update
+            sudo apt-get install -y llvm-18-dev clang-18 ninja-build
+            prefix=/usr/lib/llvm-18
+            major=18
+          fi
+          backend/scripts/build-passes.sh "$major" passes
+          bash tests/integration/check-built-pass.sh "$prefix/bin/clang" passes/*.so rt/libcache-explorer-rt.a
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test native x64 simulator
+        run: |
+          cmake -S backend/cache-simulator -B build -A x64
+          cmake --build build --config Release --parallel 3
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          python tests/integration/check-hierarchy.py build/Release/cache-sim.exe
+  model-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check generated reference traces under ASan and UBSan
+        run: bash tests/integration/check-model-sanitizers.sh "$GITHUB_RUN_NUMBER"
   performance:
     permissions:
       contents: read
@@ -60,6 +108,8 @@ jobs:
           fi
           cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
           /usr/bin/time -f %e -o build-seconds.txt cmake --build build --parallel 3 --target cache-sim
+          cmake --build build --parallel 3 --target continuous-replay
+          python3 tests/integration/check-replay-gates.py build/continuous-replay
           REPLAY_BUILD_SECONDS="$(cat build-seconds.txt)" python3 benchmarks/regression.py build/cache-sim "${args[@]}" > replay.json
       - name: Chart the last ten successful scheduled replays
         if: github.event_name == 'schedule'

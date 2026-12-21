@@ -52,6 +52,12 @@ jobs:
             platform: linux-x64
           - os: macos-15
             platform: darwin-arm64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            llvm-version: 18
+          - os: macos-15-intel
+            platform: darwin-x64
+            llvm-version: 21
 
     steps:
       - name: Checkout code
@@ -61,13 +67,19 @@ jobs:
           persist-credentials: false
 
       - name: Install LLVM (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSLo llvm.sh https://apt.llvm.org/llvm.sh
           echo '03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae  llvm.sh' | sha256sum -c -
           chmod +x llvm.sh
           sudo ./llvm.sh ${{ matrix.llvm-version }}
           sudo apt-get install -y llvm-${{ matrix.llvm-version }}-dev ninja-build
+
+      - name: Install distribution LLVM (Linux ARM64)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18-dev clang-18 ninja-build
 
       - name: Install LLVM (macOS)
         if: runner.os == 'macOS'
@@ -78,6 +90,16 @@ jobs:
         run: |
           chmod +x ./backend/scripts/build-passes.sh
           ./backend/scripts/build-passes.sh ${{ matrix.llvm-version }} ./passes
+
+      - name: Verify packaged architecture and instrument a trusted fixture
+        run: |
+          major=${{ matrix.llvm-version }}
+          prefix=/usr/lib/llvm-$major
+          if [[ $RUNNER_OS == macOS ]]; then prefix=$(brew --prefix "llvm@$major"); fi
+          cmake -S backend/runtime -B rt -DCMAKE_BUILD_TYPE=Release
+          cmake --build rt --target cache-explorer-rt --parallel 2
+          bash tests/integration/check-built-pass.sh "$prefix/bin/clang" \
+            "passes/CacheProfiler-llvm$major-${{ matrix.platform }}.so" rt/libcache-explorer-rt.a
 
       - name: Upload artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -119,7 +141,10 @@ jobs:
           find ./artifacts -name "*.so" -exec cp {} ./release-assets/ \;
           cd release-assets
           git rev-parse HEAD > SOURCE_COMMIT
+          test -s CacheProfiler-llvm18-linux-arm64.so
+          test -s CacheProfiler-llvm21-darwin-x64.so
           sha256sum SOURCE_COMMIT *.so | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
           cat SHA256SUMS
           cd ..
           ls -la ./release-assets/
