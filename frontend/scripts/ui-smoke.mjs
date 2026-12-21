@@ -1942,7 +1942,7 @@ async function verifyInlineSplit(url) {
   const download = page.waitForEvent('download', { timeout: 5000 })
   await report.getByRole('button', { name: 'CSV', exact: true }).click()
   const numbered = report.getByLabel(/Replace run names/)
-  await numbered.check()
+  assert(await numbered.isChecked(), "Shared summaries should hide saved names by default")
   for (const action of ['Copy report link', 'Copy Markdown']) {
     await report.getByText(action).click()
     const copied = await page.evaluate(() => window.__copiedText)
@@ -1968,6 +1968,8 @@ async function verifyInlineSplit(url) {
   await pair.locator('.export-menu summary').click()
   await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
   assert(!await choice.isChecked(), 'persisted summary needs new consent')
+  assert(await numbered.isChecked(), 'reopening restores private names')
+  await numbered.uncheck()
   await choice.check()
   await ref.selectOption('First trial')
   await report.getByText('Copy report link').click()

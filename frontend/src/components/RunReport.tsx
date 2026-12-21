@@ -137,7 +137,7 @@ export function RunReport({ current, selected, close, sources, baseline }: {
   const { saved, choices, visible, runs, trend, setReference, pin, toggle, remove, message, setMessage } = useReportRuns(current, baseline)
   const base = runs[0].label
   const [includeSource, setIncludeSource] = useState(false)
-  const [numbered, setNumbered] = useState(false)
+  const [numbered, setNumbered] = useState(true)
   const sheet = useRef<HTMLDivElement>(null)
   async function copy(markdown: boolean) {
     const shared = saved.length && numbered ? runs.map((r, i) => ({ ...r, label: 'Run ' + (i + 1) })) : runs
