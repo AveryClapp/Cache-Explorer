@@ -695,6 +695,28 @@ async function runVisualFlow(url, outputDir) {
   await page.getByRole('button', { name: 'Results', exact: true }).click()
   await assertVisible('.empty-state', 'mobile launch surface')
   await capture(outputDir, 'mobile-results-launch')
+
+  const result = mockResult()
+  const windows = result.subsystems.cacheEvidence.windows
+  windows[1].endCycles = windows[0].endCycles
+  windows.push({ ...windows[0], endCycles: windows[1].endCycles + 100000 })
+  await page.route('**/compile', route => route.fulfill({ json: result }), { times: 1 })
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: 'Run analysis', exact: true }).click()
+  await toggle('Memory behavior')
+  await toggle('Access timeline')
+  await timeline.selectOption('bandwidth')
+  const interval = page.getByLabel('Access interval')
+  await interval.press('ArrowRight')
+  assert((await interval.getAttribute('aria-valuetext')).includes('unavailable'), 'zero-duration rate')
+  await interval.press('ArrowRight')
+  assert((await interval.getAttribute('aria-valuetext')).includes('0.00064 bytes'), 'tiny positive rate')
+  const download = page.waitForEvent('download', { timeout: 5000 })
+  await page.getByRole('button', { name: 'Interval CSV' }).click()
+  const rates = readFileSync(await (await download).path(), 'utf8').split('\n').slice(1).map(row => row.split(',').at(-1))
+  assert(rates.length === 3 && Number(rates[0]) === 0.4 && rates[1] === '' && Number(rates[2]) === 0.00064,
+    'only the undefined bandwidth should be blank in CSV')
 }
 
 async function cleanup() {
