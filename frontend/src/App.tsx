@@ -1,3 +1,4 @@
+import { activeShares, rememberShare, revokeShare } from './utils/shares'
 import { useProjectModels, useVim } from './hooks/useProjectModels'
 import { useComparison, compareProfiles, postAnalysis, readApiFailureMessage, type ComparisonRow } from './hooks/useComparison'
 import { lazy, Suspense, useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react'
@@ -714,7 +715,7 @@ function App() {
 
   // Capture the exact shortcuts before Monaco consumes them as editor commands.
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (document.querySelector('.shared-report, dialog.run-report[open]')) return
+    if (new URLSearchParams(location.hash.slice(1)).has('report') || document.querySelector('dialog.run-report[open]')) return
     const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     if (!primary || e.isComposing || e.altKey || e.shiftKey) return
     if (!isEmbedMode && e.code === 'KeyK') {
@@ -843,7 +844,7 @@ function App() {
   }, [addEnvironmentNotice])
 
   const handleShare = useCallback(async () => {
-    if (!window.confirm('Save all source files, variants and settings on this server? Anyone with the link and server access can read them.')) return
+    if (!window.confirm('Save all source files, variants and settings on this server? Anyone with the link and server access can read them. Revoke from the command palette before reloading this page.')) return
     try {
       const response = await fetch(`${API_BASE}/shorten`, {
         method: 'POST',
@@ -855,6 +856,7 @@ function App() {
         throw new Error(readApiFailureMessage(data, 'Share service unavailable'))
       }
 
+      rememberShare(data)
       const url = `${window.location.origin}${window.location.pathname}?s=${data.id}`
       await navigator.clipboard.writeText(url)
       setCopied(true)
@@ -1263,6 +1265,18 @@ function App() {
       { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
       { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
     ] as CommandItem[]),
+    ...activeShares().map(({ id, expiresAt }): CommandItem => ({
+      id: 'revoke-' + id, icon: '@', category: 'actions',
+      label: `Revoke shared link …${id.slice(-6)} · expires ${new Date(expiresAt).toLocaleDateString()}`,
+      action: async () => {
+        try {
+          if (!await revokeShare(id)) throw new Error()
+          addEnvironmentNotice('Shared link …' + id.slice(-6) + ' revoked.')
+        } catch {
+          addEnvironmentNotice('Could not confirm revocation. The link may have expired.')
+        }
+      },
+    })),
     { id: 'export-json', icon: '@', label: 'Export results as JSON', action: () => result && exportAsJSON(result), category: 'actions' },
     { id: 'export-csv', icon: '@', label: 'Export results as CSV', action: () => result && exportAsCSV(result), category: 'actions' },
     { id: 'batch-analyze', icon: '@', label: copy ? 'Run A across CPUs' : 'Run this code across CPUs', action: runBatchAnalysis, category: 'actions' },

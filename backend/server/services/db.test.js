@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 process.env.HARDWARE_EXPLORER_EPHEMERAL = '1';
-const { initDb, closeDb, getCache, setCache, pruneCache } = await import('../db.js');
+const { initDb, closeDb, createShortUrl, getShortUrl, revokeShortUrl, pruneShortUrls, getCache, setCache, pruneCache } = await import('../db.js');
 
 test('cache enforces its byte budget when storing, replacing and pruning', t => {
   t.after(closeDb);
@@ -42,4 +42,34 @@ test('expiration precedes LRU eviction even with a recent hit', t => {
   assert.equal(getCache('valid'), 'a');
   assert.equal(getCache('new'), 'c');
   assert.deepEqual(pruneCache(), { deleted: 0, freedBytes: 0 });
+});
+
+test('share expiry cannot be extended and revocation requires the original secret', t => {
+  t.after(closeDb);
+  const db = initDb();
+  const value = { code: 'private' };
+  const { code, expiresAt, revokeToken } = createShortUrl(value, 1);
+  assert.deepEqual(getShortUrl(code), value);
+  const row = db.prepare('SELECT * FROM short_urls WHERE code = ?').get(code);
+  assert.equal(expiresAt - row.created_at, 86400000);
+  assert.notEqual(row.revocation, revokeToken);
+  assert.equal(revokeShortUrl(code, 'wrong'), false);
+  assert.equal(revokeShortUrl(code, revokeToken), true);
+  assert.equal(getShortUrl(code), null);
+  const expired = createShortUrl(value).code;
+  createShortUrl(value);
+  db.exec('UPDATE short_urls SET expires_at = 1');
+  assert.equal(getShortUrl(expired, 365), null);
+  assert.equal(pruneShortUrls(0).deleted, 1);
+});
+
+test('invalid retention fails before migration and failed pruning rolls back the insert', t => {
+  t.after(closeDb);
+  for (const days of [-1, 0, NaN, 1.5, 36501]) assert.throws(() => initDb(days), /retention/);
+  const db = initDb();
+  const { code } = createShortUrl('first');
+  db.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON short_urls BEGIN
+    SELECT RAISE(ABORT, 'prune failed'); END;`);
+  assert.throws(() => createShortUrl('second', 30, 1), /prune failed/);
+  assert.deepEqual(db.prepare('SELECT code FROM short_urls').all(), [{ code }]);
 });

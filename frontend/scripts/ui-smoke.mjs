@@ -1977,6 +1977,23 @@ async function verifyInlineSplit(url) {
   assert(link.includes('#report=') && !decodeURIComponent(link).includes('main.c'), 'share summary without program text')
   const viewer = await browser.newPage()
   try {
+    const code = 'a'.repeat(32)
+    let uploaded
+    await page.route('**/api/share', async route => {
+      uploaded = route.request().postDataJSON().data
+      await route.fulfill({ json: { code, expiresAt: Date.now() + 86400000, revokeToken: 'b'.repeat(64) } })
+    })
+    page.once('dialog', d => d.accept())
+    await report.getByText('Upload expiring summary').click()
+    await page.waitForFunction(() => window.__copiedText.includes('#report=stored-'))
+    const stored = await page.evaluate(() => window.__copiedText)
+    assert(stored.endsWith('#report=stored-' + code), 'link contains only the public id')
+    assert(uploaded.summary[0].label === 'Run 1' && !/First trial|main\.c/.test(JSON.stringify(uploaded)), 'numbered server summary')
+    await viewer.route('**/api/s/' + code, route => route.fulfill({ json: { data: uploaded } }))
+    await viewer.goto(stored)
+    await assertVisible(viewer.getByText('Run 1', { exact: true }), 'stored view-only summary')
+    assert(!await viewer.locator('.monaco-editor').count(), 'stored summary never starts workspace')
+    await page.unroute('**/api/share')
     await viewer.goto(link)
     await assertVisible(viewer.getByText('First trial', { exact: true }), 'read-only report link')
     assert(!await viewer.locator('.monaco-editor').count(), 'summary never loads an editor')
@@ -2045,6 +2062,24 @@ async function verifyInlineSplit(url) {
   }
   assert(await page.evaluate(() => localStorage.getItem('hardware-explorer-summaries-v1')) === '[]', 'temporary changes stay private')
   await report.getByText('Done').click()
+  const savedCode = 'a'.repeat(32)
+  let release, analyses = 0
+  const pending = new Promise(resolve => { release = resolve })
+  await page.route('**/api/s/' + savedCode, async route => {
+    await pending
+    await route.fulfill({ status: 404, json: {} }).catch(() => {})
+  })
+  const countRequests = request => { if (request.url().endsWith('/compile')) analyses++ }
+  page.on('request', countRequests)
+  await page.evaluate(id => { location.hash = 'report=stored-' + id }, savedCode)
+  await assertVisible(page.getByText('Opening report…'), 'pending report')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  release()
+  await assertVisible(page.getByText('Invalid or expired report format.'), 'expired server link')
+  await page.getByText('Return to workspace').click()
+  assert(!await page.locator('[aria-label="Command palette"]').count() && !analyses, 'pending report blocks shortcuts')
+  page.off('request', countRequests)
   await pair.getByLabel('CPU B').selectOption('amd')
   assert(!await rows.isVisible(), 'changing a CPU must invalidate results')
   for (const [index, pane] of ['original', 'modified'].entries()) {

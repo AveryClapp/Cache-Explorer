@@ -8,7 +8,7 @@ import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import * as yaml from 'js-yaml';
 import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, stopSandboxes, verifyRunnerIdle } from './sandbox.js';
-import { initDb, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
+import { initDb, revokeShortUrl, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
 import { getCachedResult, cacheResult, startCachePruning } from './cache.js';
 import { incCounter, recordDuration, getPrometheusMetrics, getHealthStatus } from './metrics.js';
 import { discoverCompilers, getDefaultCompiler } from './compilers.js';
@@ -198,6 +198,7 @@ function isExecutionHttpRequest(req) {
 
 function isRateLimitedHttpRequest(req) {
   return isExecutionHttpRequest(req)
+    || (req.method === 'DELETE' && routePath(req).startsWith('/api/share/'))
     || (req.method === 'POST' && ['/shorten', '/api/share'].includes(routePath(req)));
 }
 
@@ -708,102 +709,59 @@ function logShareError(action, err) {
   console.error(`${action}:`, err);
 }
 
-// Create short link
-app.post('/shorten', (req, res) => {
-  incCounter('requests', { type: 'share' });
-  const { state } = req.body;
-  if (!state) {
-    return res.status(400).json({ error: 'No state provided' });
-  }
-  const payloadError = validateSharePayload(state);
-  if (payloadError) {
-    return res.status(413).json({ error: payloadError, type: 'payload_too_large' });
-  }
+function pruneShares() {
+  const { maxShareEntries, shareMaxAgeDays, maxShareTotalBytes } = CONFIG.persistence;
+  pruneShortUrls(maxShareEntries, shareMaxAgeDays, maxShareTotalBytes);
+}
 
-  try {
-    const code = createShortUrl(state);
-    pruneShortUrls(
-      CONFIG.persistence.maxShareEntries,
-      CONFIG.persistence.shareMaxAgeDays,
-      CONFIG.persistence.maxShareTotalBytes,
-    );
-    res.json({ id: code, url: `/s/${code}` });
-  } catch (err) {
-    logShareError('Failed to create short URL', err);
-    incCounter('errors', { type: 'share' });
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
+// Both wire formats share retention, revocation and response cache policy.
+for (const [post, get, field, key] of [
+  ['/shorten', '/s/:code', 'state', 'id'],
+  ['/api/share', '/api/s/:code', 'data', 'code'],
+]) {
+  app.post(post, (req, res) => {
+    incCounter('requests', { type: 'share' });
+    const value = req.body?.[field];
+    if (!value) return res.status(400).json({ error: `No ${field} provided` });
+    const error = validateSharePayload(value);
+    if (error) return res.status(413).json({ error, type: 'payload_too_large' });
+    try {
+      const { maxShareEntries, shareMaxAgeDays, maxShareTotalBytes } = CONFIG.persistence;
+      const { code, ...management } = createShortUrl(value, shareMaxAgeDays, maxShareEntries, maxShareTotalBytes);
+      res.set('Cache-Control', 'no-store').json({ [key]: code, url: `/s/${code}`, ...management });
+    } catch (err) {
+      shareFailure(res, err);
     }
-    res.status(500).json({ error: 'Failed to create short URL' });
+  });
+
+  app.get(get, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const value = getShortUrl(req.params.code, CONFIG.persistence.shareMaxAgeDays);
+      if (!value) return res.status(404).json({ error: 'Link not found' });
+      res.json({ [field]: value });
+    } catch (err) {
+      shareFailure(res, err);
+    }
+  });
+}
+
+app.delete('/api/share/:code', (req, res) => {
+  const token = /^Bearer ([0-9a-f]{64})$/.exec(req.get('authorization') || '')?.[1];
+  try {
+    if (!token || !revokeShortUrl(req.params.code, token)) return res.sendStatus(404);
+    res.sendStatus(204);
+  } catch (err) {
+    shareFailure(res, err);
   }
 });
 
-// Retrieve short link
-app.get('/s/:id', (req, res) => {
-  const { id } = req.params;
-
-  try {
-    const data = getShortUrl(id, CONFIG.persistence.shareMaxAgeDays);
-    if (!data) {
-      return res.status(404).json({ error: 'Link not found' });
-    }
-    res.json({ state: data });
-  } catch (err) {
-    logShareError('Failed to retrieve short URL', err);
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
-    }
-    res.status(500).json({ error: 'Failed to retrieve link' });
-  }
-});
-
-// API endpoint for sharing (alternative route)
-app.post('/api/share', (req, res) => {
-  incCounter('requests', { type: 'share' });
-  const { data } = req.body;
-  if (!data) {
-    return res.status(400).json({ error: 'No data provided' });
-  }
-  const payloadError = validateSharePayload(data);
-  if (payloadError) {
-    return res.status(413).json({ error: payloadError, type: 'payload_too_large' });
-  }
-
-  try {
-    const code = createShortUrl(data);
-    pruneShortUrls(
-      CONFIG.persistence.maxShareEntries,
-      CONFIG.persistence.shareMaxAgeDays,
-      CONFIG.persistence.maxShareTotalBytes,
-    );
-    res.json({ code, url: `/s/${code}` });
-  } catch (err) {
-    logShareError('Failed to create short URL', err);
-    incCounter('errors', { type: 'share' });
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
-    }
-    res.status(500).json({ error: 'Failed to create short URL' });
-  }
-});
-
-app.get('/api/s/:code', (req, res) => {
-  const { code } = req.params;
-
-  try {
-    const data = getShortUrl(code, CONFIG.persistence.shareMaxAgeDays);
-    if (!data) {
-      return res.status(404).json({ error: 'Not found' });
-    }
-    res.json({ data });
-  } catch (err) {
-    logShareError('Failed to retrieve short URL', err);
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
-    }
-    res.status(500).json({ error: 'Failed to retrieve' });
-  }
-});
+function shareFailure(res, err) {
+  logShareError('Share request failed', err);
+  incCounter('errors', { type: 'share' });
+  if (err.code === 'DB_UNAVAILABLE') return dbUnavailableResponse(res);
+  res.status(500).json({ error: 'Share request failed' });
+}
 
 // ============================================================================
 // OpenAPI Documentation Endpoints
@@ -985,12 +943,11 @@ async function startServer() {
   await initializeExecutionMode();
 
   try {
-    initDb();
-    pruneShortUrls(
-      CONFIG.persistence.maxShareEntries,
-      CONFIG.persistence.shareMaxAgeDays,
-      CONFIG.persistence.maxShareTotalBytes,
-    );
+    initDb(CONFIG.persistence.shareMaxAgeDays);
+    pruneShares();
+    setInterval(() => {
+      try { pruneShares(); } catch (err) { logShareError('Share expiry failed', err); }
+    }, 60000).unref();
     startCachePruning();
     console.log('Database and cache initialized');
   } catch (err) {

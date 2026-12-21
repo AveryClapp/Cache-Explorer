@@ -453,6 +453,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /api/share/{code}:
+    delete:
+      tags: [sharing]
+      summary: Revoke a share with its private creation token
+      security:
+        - shareToken: []
+      parameters:
+        - in: path
+          name: code
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Revoked
+        '404':
+          description: Unknown link or invalid credential
+
   /shorten:
     post:
       tags:
@@ -654,6 +672,10 @@ paths:
                 type: object
 
 components:
+  securitySchemes:
+    shareToken:
+      type: http
+      scheme: bearer
   responses:
     UnsupportedOrFailedPlan:
       description: Unsupported inputs or no successful sandbox runs
@@ -2186,6 +2208,13 @@ components:
     ShortenResponse:
       type: object
       properties:
+        expiresAt:
+          type: integer
+          format: int64
+          description: Expiry in Unix milliseconds. Quotas can evict earlier.
+        revokeToken:
+          type: string
+          description: One-time disclosure of the deletion credential. Keep private.
         id:
           type: string
           description: The short URL identifier
@@ -2216,6 +2245,13 @@ components:
     ShareResponse:
       type: object
       properties:
+        expiresAt:
+          type: integer
+          format: int64
+          description: Expiry in Unix milliseconds. Quotas can evict earlier.
+        revokeToken:
+          type: string
+          description: One-time disclosure of the deletion credential. Keep private.
         code:
           type: string
           description: The share code identifier

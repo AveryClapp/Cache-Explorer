@@ -54,7 +54,8 @@ function unavailableError() {
 /**
  * Initialize database and create tables
  */
-export function initDb() {
+export function initDb(maxAgeDays = 30) {
+  if (!Number.isSafeInteger(maxAgeDays) || maxAgeDays < 1 || maxAgeDays > 36500) throw new Error('Invalid retention');
   if (db) return db;
   if (dbUnavailableError) throw dbUnavailableError;
 
@@ -104,6 +105,15 @@ export function initDb() {
         last_accessed INTEGER
       )
     `);
+
+    db.transaction(() => {
+      const columns = db.pragma('table_info(short_urls)').map(row => row.name);
+      if (!columns.includes('expires_at')) db.exec('ALTER TABLE short_urls ADD COLUMN expires_at INTEGER');
+      if (!columns.includes('revocation')) db.exec('ALTER TABLE short_urls ADD COLUMN revocation TEXT');
+      // Pin legacy links on migration and persist any shorter retention on restart.
+      db.prepare(`UPDATE short_urls SET expires_at = created_at + ?
+        WHERE expires_at IS NULL OR expires_at > created_at + ?`).run(maxAgeDays * DAY, maxAgeDays * DAY);
+    }).immediate();
 
     console.log('Database initialized', DB_PATH === ':memory:' ? '(ephemeral)' : '(persistent)');
     return db;
@@ -177,48 +187,47 @@ export function pruneCache(maxSizeBytes = MAX_CACHE_BYTES, maxAgeDays = CACHE_AG
   return db.transaction(() => trimCache(maxSizeBytes, maxAgeDays)).immediate();
 }
 
-/**
- * Generate short URL code
- */
-function generateCode() {
-  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  const bytes = crypto.randomBytes(8);
-  let code = '';
-  for (let i = 0; i < 8; i++) {
-    code += chars[bytes[i] % chars.length];
-  }
-  return code;
+const DAY = 86400000;
+const digest = token => crypto.createHash('sha256').update(token).digest('hex');
+
+export function revokeShortUrl(code, token) {
+  if (!ensureDb()) throw unavailableError();
+  return db.prepare('DELETE FROM short_urls WHERE code = ? AND revocation = ?')
+    .run(code, digest(token)).changes === 1;
 }
 
-/**
- * Create a short URL
- */
-export function createShortUrl(data) {
+export function createShortUrl(data, maxAgeDays = 30, entries, bytes) {
   if (!ensureDb()) throw unavailableError();
-
-  const code = generateCode();
-  const now = Date.now();
-  const dataStr = typeof data === 'string' ? data : JSON.stringify(data);
-
-  const stmt = db.prepare(`
-    INSERT INTO short_urls (code, data, created_at, last_accessed)
-    VALUES (?, ?, ?, ?)
-  `);
-
   try {
-    stmt.run(code, dataStr, now, now);
-    if (shareUsage) {
-      shareUsage.entries += 1;
-      shareUsage.bytes += Buffer.byteLength(dataStr);
-    }
-    return code;
-  } catch (e) {
-    // Collision - try again (extremely rare)
-    if (e.code === 'SQLITE_CONSTRAINT') {
-      return createShortUrl(data);
-    }
-    throw e;
+    return db.transaction(() => {
+      const share = insertShare(data, maxAgeDays);
+      pruneShortUrls(entries, maxAgeDays, bytes);
+      if (!db.prepare('SELECT 1 FROM short_urls WHERE code = ?').get(share.code))
+        throw new Error('Share exceeds available capacity');
+      return share;
+    }).immediate();
+  } catch (error) {
+    shareUsage = null;
+    throw error;
   }
+}
+
+function insertShare(data, maxAgeDays) {
+  if (!Number.isSafeInteger(maxAgeDays) || maxAgeDays < 1) throw new Error('Invalid retention');
+
+  const code = crypto.randomBytes(16).toString('hex');
+  const revokeToken = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  const expiresAt = now + maxAgeDays * DAY;
+  if (!Number.isSafeInteger(expiresAt)) throw new Error('Invalid retention');
+  const dataStr = typeof data === 'string' ? data : JSON.stringify(data);
+  db.prepare(`INSERT INTO short_urls (code, data, created_at, last_accessed, expires_at, revocation)
+              VALUES (?, ?, ?, ?, ?, ?)`).run(code, dataStr, now, now, expiresAt, digest(revokeToken));
+  if (shareUsage) {
+    shareUsage.entries += 1;
+    shareUsage.bytes += Buffer.byteLength(dataStr);
+  }
+  return { code, revokeToken, expiresAt };
 }
 
 // Upper bound on stored shares since the last full prune. Inserts add to it and
@@ -235,8 +244,9 @@ export function pruneShortUrls(maxEntries = 10000, maxAgeDays = 30,
     return { deleted: 0 };
   }
 
-  const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
-  const expired = db.prepare('DELETE FROM short_urls WHERE created_at < ?').run(cutoff).changes;
+  const now = Date.now();
+  const expired = db.prepare('DELETE FROM short_urls WHERE expires_at <= ? OR created_at <= ?')
+    .run(now, now - maxAgeDays * DAY).changes;
   const count = db.prepare('SELECT COUNT(*) AS count FROM short_urls').get()?.count || 0;
   const excess = Math.max(0, count - maxEntries);
   let overflow = 0;
@@ -244,7 +254,7 @@ export function pruneShortUrls(maxEntries = 10000, maxAgeDays = 30,
     overflow = db.prepare(`
       DELETE FROM short_urls WHERE code IN (
         SELECT code FROM short_urls
-        ORDER BY COALESCE(last_accessed, created_at) ASC
+        ORDER BY COALESCE(last_accessed, created_at) ASC, rowid ASC
         LIMIT ?
       )
     `).run(excess).changes;
@@ -261,7 +271,7 @@ export function pruneShortUrls(maxEntries = 10000, maxAgeDays = 30,
     const candidates = db.prepare(`
       SELECT code, LENGTH(CAST(data AS BLOB)) AS bytes
       FROM short_urls
-      ORDER BY COALESCE(last_accessed, created_at) ASC
+      ORDER BY COALESCE(last_accessed, created_at) ASC, rowid ASC
     `).all();
     const remove = db.prepare('DELETE FROM short_urls WHERE code = ?');
     const pruneToBudget = db.transaction(() => {
@@ -289,13 +299,13 @@ export function getShortUrl(code, maxAgeDays = null) {
   if (!ensureDb()) throw unavailableError();
 
   const stmt = db.prepare(`
-    SELECT data, created_at FROM short_urls WHERE code = ?
+    SELECT data, created_at, expires_at FROM short_urls WHERE code = ?
   `);
   const row = stmt.get(code);
 
   if (row) {
-    const maxAgeMs = Number(maxAgeDays) * 24 * 60 * 60 * 1000;
-    if (Number.isFinite(maxAgeMs) && maxAgeMs > 0 && row.created_at < Date.now() - maxAgeMs) {
+    const now = Date.now();
+    if (row.expires_at <= now || (maxAgeDays !== null && row.created_at <= now - maxAgeDays * DAY)) {
       db.prepare('DELETE FROM short_urls WHERE code = ?').run(code);
       return null;
     }

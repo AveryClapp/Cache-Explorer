@@ -81,6 +81,12 @@ compared. A trace that ends early cannot establish a full-program improvement.
 Use **Export** for local JSON or CSV. Review files for private paths and source
 before distributing them. A shared workspace sends source and settings to the
 configured server. Anyone with the link may be able to read them.
+**Upload expiring summary** sends numbered metrics and settings only. The
+server defaults to 30 days, configurable with `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS`.
+Storage quotas can evict links sooner. To delete a server link, open the
+command palette on the creating page before refreshing and search for
+**Revoke shared link**. Check the last six characters. Only that page has
+the deletion token. Existing copies and embedded report links remain readable.
 
 For interpretation and examples see [How to read results](HOW_TO_READ_RESULTS.md),
 [optimization patterns](OPTIMIZATION_PATTERNS.md) and the

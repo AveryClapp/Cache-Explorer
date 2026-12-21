@@ -1,4 +1,6 @@
-import { Fragment, useRef, useState } from 'react'
+import { API_BASE } from '../constants/config'
+import { rememberShare } from '../utils/shares'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMonaco, type Monaco } from '@monaco-editor/react'
 import type { FileTab } from '../types'
 import { metrics, read, useReportRuns } from '../hooks/useReportRuns'
@@ -67,7 +69,20 @@ function Sheet({ runs }: { runs: Snapshot[] }) {
 }
 
 export function SharedReport({ encoded, returnToWorkspace }: { encoded: string; returnToWorkspace: boolean }) {
-  const runs = read(encoded)
+  const stored = /^stored-([0-9a-f]{32})$/.exec(encoded)?.[1]
+  const [remote, setRemote] = useState<string>()
+  useEffect(() => {
+    if (!stored) return
+    const controller = new AbortController()
+    fetch(`${API_BASE}/api/s/${stored}`, { signal: controller.signal }).then(async response => {
+      if (!response.ok) throw new Error()
+      const { data } = await response.json()
+      setRemote(JSON.stringify(data?.summary ?? []))
+    }).catch(() => { if (!controller.signal.aborted) setRemote('') })
+    return () => controller.abort()
+  }, [stored])
+  if (stored && remote === undefined) return <p>Opening report…</p>
+  const runs = read(stored ? remote ?? '' : encoded)
   return <main className="run-report shared-report">
     <p>Shared snapshot · Unverified values supplied by the link author</p>
     {runs.length ? <Sheet runs={runs} /> : <p>Invalid or expired report format.</p>}
@@ -151,6 +166,30 @@ export function RunReport({ current, selected, close, sources, baseline }: {
       setMessage(markdown ? 'Markdown copied.' : 'View-only link copied. Anyone with it can read the summary.')
     } catch { setMessage('Clipboard unavailable. Download a report instead.') }
   }
+  const [uploading, setUploading] = useState(false)
+  async function upload() {
+    if (!window.confirm('Upload numbered summaries, settings and metrics to this server? Anyone with the link can read them. Revoke from the command palette before reloading.')) return
+    setUploading(true)
+    try {
+      const summary = runs.map(({ setup, quality, values }, i) => ({ label: 'Run ' + (i + 1), setup, quality, values }))
+      if (!read(JSON.stringify(summary)).length) throw new Error()
+      const response = await fetch(API_BASE + '/api/share', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { summary } }),
+      })
+      const { code, expiresAt, revokeToken } = await response.json()
+      if (!response.ok || !/^[0-9a-f]{32}$/.test(code) || !revokeToken || !Number.isFinite(expiresAt)) throw new Error()
+      rememberShare({ id: code, expiresAt, revokeToken })
+      const link = location.origin + location.pathname + '#report=stored-' + code
+      try {
+        await navigator.clipboard.writeText(link)
+        setMessage('View-only link copied. Expires ' + new Date(expiresAt).toLocaleString() + '.')
+      } catch {
+        setMessage('Clipboard unavailable. Revoke …' + code.slice(-6) + ' in the command palette.')
+      }
+    } catch { setMessage('Could not confirm an expiring link. Check server availability.') }
+    finally { setUploading(false) }
+  }
   function html() {
     const content = sheet.current!.innerHTML
     return `<!doctype html><html lang="en"><meta charset="utf-8">
@@ -214,7 +253,8 @@ th,td{text-align:right;padding:.6em;border-bottom:1px solid;overflow-wrap:anywhe
       <button className="btn" onClick={() => downloadText('comparison.csv', table(runs).map(csvRow).join('\n'), 'text/csv')}>CSV</button>
       <button className="btn" onClick={() => copy(true)}>Copy Markdown</button>
       <button className="btn" onClick={() => copy(false)}>Copy report link</button>
+      <button className="btn" disabled={uploading} onClick={upload}>Upload expiring summary</button>
     </div>
-    <p role="status">{message || 'Up to six saved summaries. Links contain summary labels, settings and metrics only. They do not expire.'}</p>
+    <p role="status">{message || 'Up to six saved summaries. Copied links embed the summary permanently. Upload stores numbered summaries on this server.'}</p>
   </dialog>
 }

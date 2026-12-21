@@ -10,6 +10,11 @@ function firstEnv(...names) {
   return undefined;
 }
 
+const shareAge = firstEnv('HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS', 'CACHE_EXPLORER_SHARE_MAX_AGE_DAYS') ?? '30';
+if (!/^\d+$/.test(shareAge) || Number(shareAge) < 1 || Number(shareAge) > 36500) {
+  throw new Error('Share retention must be a whole number of days between 1 and 36500');
+}
+
 export const CONFIG = {
   // Timeout settings (in milliseconds)
   timeouts: {
@@ -85,7 +90,7 @@ export const CONFIG = {
     maxShareBytes: parseInt(firstEnv('HARDWARE_EXPLORER_MAX_SHARE_BYTES', 'CACHE_EXPLORER_MAX_SHARE_BYTES')) || 256 * 1024,
     maxShareEntries: parseInt(firstEnv('HARDWARE_EXPLORER_MAX_SHARE_ENTRIES', 'CACHE_EXPLORER_MAX_SHARE_ENTRIES')) || 10000,
     maxShareTotalBytes: parseInt(firstEnv('HARDWARE_EXPLORER_MAX_SHARE_TOTAL_BYTES', 'CACHE_EXPLORER_MAX_SHARE_TOTAL_BYTES')) || 64 * 1024 * 1024,
-    shareMaxAgeDays: parseInt(firstEnv('HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS', 'CACHE_EXPLORER_SHARE_MAX_AGE_DAYS')) || 30,
+    shareMaxAgeDays: Number(shareAge),
   },
 };
 
