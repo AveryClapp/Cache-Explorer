@@ -37,7 +37,8 @@ def render(video, cues, folder, narrate):
                 factor = max(1, duration(voice) / (end - start - .25))
                 audio.extend(["-i", voice])
                 filters.append(f"[{i+1}:a]atempo={factor},apad,atrim=duration={end-start}[a{i}]")
-        track.write_text("\n".join(captions), encoding="utf-8")
+        with track.open("x", encoding="utf-8") as output:
+            output.write("\n".join(captions))
         if narrate:
             labels = "".join(f"[a{i}]" for i in range(len(cues)))
             filters.append(f"{labels}concat=n={len(cues)}:v=0:a=1[voice]")
@@ -55,7 +56,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--narrate", action="store_true")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
+    args.output.mkdir(mode=0o700)
     chapters = (ROOT / "README.md").read_text(encoding="utf-8")
     for video in sorted(ROOT.glob("*.mp4")):
         marks = re.findall(r"\]\(" + re.escape(video.name) + r"#t=(\d+)\) (.+)", chapters)

@@ -1,10 +1,10 @@
 # Captioned walkthroughs
 
 The five 24-second clips have four chapters each. Create WebVTT tracks
-locally with `python3 docs/videos/render-local.py /tmp/explorer-clips`
+locally with `python3 docs/videos/render-local.py ./explorer-clips`
 using FFprobe. On macOS, add `--narrate` to preview each cut with
 synthesized speech, timed captions and the original video. This uses
-`say` and FFmpeg. Choose a fresh output directory for each preview.
+`say` and FFmpeg. Use a new directory in a trusted existing folder for each preview. The renderer refuses to overwrite a previous export.
 
 ## [Getting started](start.mp4)
 
