@@ -847,16 +847,16 @@ function App() {
     if (!window.confirm('Save all source files, variants and settings on this server? Anyone with the link and server access can read them. Revoke from the command palette before reloading this page.')) return
     try {
       const response = await fetch(`${API_BASE}/shorten`, {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ state: shareState }),
       })
       const data = await response.json()
-      if (!response.ok || !data.id) {
+      if (!response.ok) {
         throw new Error(readApiFailureMessage(data, 'Share service unavailable'))
       }
 
-      rememberShare(data)
+      rememberShare(data ?? {})
       const url = `${window.location.origin}${window.location.pathname}?s=${data.id}`
       await navigator.clipboard.writeText(url)
       setCopied(true)

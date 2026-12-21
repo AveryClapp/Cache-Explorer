@@ -421,6 +421,7 @@ async function verifyShareFailurePrivacy(url) {
   let requests = 0
   await page.route('**/shorten', async route => {
     requests++
+    if (requests > 1) return route.fulfill({ json: { id: 'a'.repeat(32), expiresAt: Date.now() + 60000 } })
     await route.fulfill({
       status: 503,
       contentType: 'application/json',
@@ -444,6 +445,11 @@ async function verifyShareFailurePrivacy(url) {
   )
   assert(await page.evaluate(() => window.__copiedText) === '', 'failed share should not copy source-bearing URL state')
   assert(new URL(page.url()).hash === '', 'failed share should not put source into the URL fragment')
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Share', exact: true }).click()
+  await assertVisible(page.getByText(/revocation is unavailable/), 'missing token')
+  assert(await page.evaluate(() => window.__copiedText) === '', 'no unmanaged workspace link')
 
   await page.unroute('**/shorten')
 }
@@ -1373,10 +1379,10 @@ async function verifyEditRunCompareShareReopen(url) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'smoke-edit-run' }),
+      body: JSON.stringify({ id: 'cccccccccccccccccccccccccccccccc', expiresAt: Date.now() + 60000, revokeToken: 'b'.repeat(64) }),
     })
   })
-  await page.route('**/s/smoke-edit-run', async route => {
+  await page.route('**/s/cccccccccccccccccccccccccccccccc', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -1415,14 +1421,14 @@ async function verifyEditRunCompareShareReopen(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'edited run share toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-edit-run'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=cccccccccccccccccccccccccccccccc'), null, { timeout: 5000 })
   assert(shortenedState?.files?.[0]?.code?.includes('EDIT_RUN_MARKER'), 'shortened edited state should include edited source')
 
   const copiedUrl = await page.evaluate(() => window.__copiedText)
   await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.locator('.view-line').filter({ hasText: 'EDIT_RUN_MARKER' }).first(), 'reopened edited source marker')
 
-  await page.unroute('**/s/smoke-edit-run')
+  await page.unroute('**/s/cccccccccccccccccccccccccccccccc')
   await page.unroute('**/shorten')
   await page.unroute('**/compare')
   await page.unroute('**/compile')
@@ -1544,10 +1550,10 @@ async function verifyShareRoundTrip(url) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'smoke-share' }),
+      body: JSON.stringify({ id: 'dddddddddddddddddddddddddddddddd', expiresAt: Date.now() + 60000, revokeToken: 'b'.repeat(64) }),
     })
   })
-  await page.route('**/s/smoke-share', async route => {
+  await page.route('**/s/dddddddddddddddddddddddddddddddd', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -1595,7 +1601,7 @@ async function verifyShareRoundTrip(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'empty-state share copied toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-share'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=dddddddddddddddddddddddddddddddd'), null, { timeout: 5000 })
   assert(shortenedState?.config === 'educational', `empty-state share should use resolved hardware config, got ${shortenedState?.config}`)
   assert(shortenedState?.selectedCompiler === 'clang-21', `empty-state share should use resolved compiler, got ${shortenedState?.selectedCompiler}`)
   assert(shortenedState?.runHardwareConfigIds?.join(',') === 'intel,amd', `empty-state share run set mismatch: ${JSON.stringify(shortenedState?.runHardwareConfigIds)}`)
@@ -1621,10 +1627,10 @@ async function verifyShareRoundTrip(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.keyboard.press('Enter')
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'share copied toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-share'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=dddddddddddddddddddddddddddddddd'), null, { timeout: 5000 })
 
   const copiedUrl = await page.evaluate(() => window.__copiedText)
-  assert(copiedUrl?.includes('?s=smoke-share'), `unexpected copied share URL: ${copiedUrl}`)
+  assert(copiedUrl?.includes('?s=dddddddddddddddddddddddddddddddd'), `unexpected copied share URL: ${copiedUrl}`)
   assert(shortenedState?.config === 'intel14', 'shortened state should include hardware config')
   assert(shortenedState?.eventLimit === 100000, 'shortened state should include event limit')
   assert(shortenedState?.cacheSegments === true, 'shortened state should include loop cache setting')
@@ -1635,7 +1641,7 @@ async function verifyShareRoundTrip(url) {
   await assertRunSetupDetails(['Prefetch: Stream', 'Mode: Fast', 'Limit: 100K'], 'short-link')
 
   await page.unroute('**/shorten')
-  await page.unroute('**/s/smoke-share')
+  await page.unroute('**/s/dddddddddddddddddddddddddddddddd')
   await page.unroute('**/s/smoke-seed')
   await page.unroute('**/s/smoke-missing-environment')
   await page.unroute('**/compare')
@@ -1980,9 +1986,17 @@ async function verifyInlineSplit(url) {
     const code = 'a'.repeat(32)
     let uploaded
     await page.route('**/api/share', async route => {
+      if (!uploaded) {
+        uploaded = true
+        return route.fulfill({ json: { code, expiresAt: Date.now() - 1, revokeToken: 'b'.repeat(64) } })
+      }
       uploaded = route.request().postDataJSON().data
       await route.fulfill({ json: { code, expiresAt: Date.now() + 86400000, revokeToken: 'b'.repeat(64) } })
     })
+    page.once('dialog', d => d.accept())
+    await report.getByText('Upload expiring summary').click()
+    await assertVisible(report.getByText(/revocation is unavailable/), 'expired report management credentials')
+    assert(await page.evaluate(() => window.__copiedText) === link, 'no expired summary link')
     page.once('dialog', d => d.accept())
     await report.getByText('Upload expiring summary').click()
     await page.waitForFunction(() => window.__copiedText.includes('#report=stored-'))
@@ -2271,7 +2285,7 @@ async function verifyExperimentShareReopen(url) {
       body: JSON.stringify({ state: sharedState }),
     })
   })
-  await page.route('**/s/smoke-experiment-roundtrip', async route => {
+  await page.route('**/s/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -2283,7 +2297,7 @@ async function verifyExperimentShareReopen(url) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'smoke-experiment-roundtrip' }),
+      body: JSON.stringify({ id: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', expiresAt: Date.now() + 60000, revokeToken: 'b'.repeat(64) }),
     })
   })
   await page.route('**/experiment', async route => {
@@ -2326,7 +2340,7 @@ async function verifyExperimentShareReopen(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'experiment share copied toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-experiment-roundtrip'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'), null, { timeout: 5000 })
   assert(shortenedState?.experimentVariants === experimentVariants, `shortened experiment variants mismatch: ${shortenedState?.experimentVariants}`)
   assert(shortenedState?.runHardwareConfigIds?.join(',') === 'intel,amd', `shortened experiment run set mismatch: ${JSON.stringify(shortenedState?.runHardwareConfigIds)}`)
 
@@ -2340,7 +2354,7 @@ async function verifyExperimentShareReopen(url) {
   await closeModal()
   await page.unroute('**/experiment')
   await page.unroute('**/shorten')
-  await page.unroute('**/s/smoke-experiment-roundtrip')
+  await page.unroute('**/s/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee')
   await page.unroute('**/s/smoke-experiment-seed')
 }
 

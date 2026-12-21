@@ -48,6 +48,14 @@ function groupIntervals(input: Interval[], target: number) {
   return groups
 }
 
+function duration(w: Interval, i: number, windows: Interval[]) {
+  return (w.endCycles ?? NaN) - (i ? windows[i-1].endCycles ?? NaN : 0)
+}
+
+function rateText(rate: number) {
+  return rate > 0 && rate < 0.005 ? rate.toPrecision(2) : rate.toFixed(2)
+}
+
 interface Props extends SourceNavigation { hasL3: boolean; coverage: string; evidence: CacheEvidence; cache?: CoreCacheState }
 export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3 }: Props) {
   const [index, setIndex] = useState(0)
@@ -65,13 +73,13 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   if (!windows.length) return null
   const selected = Math.min(index, windows.length - 1)
   const active = windows[selected]
-  const costs = windows.map((w, i) => (w.endCycles ?? NaN) - (i ? windows[i-1].endCycles ?? NaN : 0))
+  const costs = windows.map(duration)
   const hasCosts = costs.every(n => Number.isFinite(n) && n > 0)
   const elapsed = Number.isFinite(costs[selected]) && costs[selected] >= 0 ? costs[selected] : null
   const lineSize = evidence.lineSize ?? 0
-  const canShowBandwidth = hasCosts && lineSize > 0
+  const rates = costs.map((n, i) => n > 0 && Number.isFinite(n) && lineSize > 0 ? windows[i].fills * lineSize / n : null)
+  const canShowBandwidth = rates.some(rate => rate != null)
   const bandwidth = canShowBandwidth && metric === 'bandwidth'
-  const bytesPerCycle = (i: number) => windows[i].fills * lineSize / costs[i]
   const start = windows.slice(0, selected).reduce((sum, w) => sum + w.accesses, 0)
   let unattributed = 0
   let unrepresented = active.misses
@@ -92,17 +100,21 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
       const first = offset + 1
       offset += w.accesses
       return csvRow([first, offset, w.misses, w.fills, ...w.touches, coverage, w.endCycles ?? '',
-        canShowBandwidth ? bytesPerCycle(i) : ''])
+        rates[i] ?? ''])
     })
     rows.unshift(csvRow(['First access', 'Last access', 'L1 misses', 'DRAM fills', ...addresses, 'Trace coverage', 'Estimated cycles through interval', 'Demand fill bytes per estimated cycle']))
     downloadText('access-intervals.csv', rows.join('\n'), 'text/csv')
   }
   const label = metric === 'hits' ? 'L1 hits' : metric === 'fills' ? 'DRAM fills' : 'L1 misses'
   const count = (w: Interval) => metric === 'hits' ? w.accesses - w.misses : metric === 'fills' ? w.fills : w.misses
-  const values = windows.map((w, i) => bandwidth ? bytesPerCycle(i) : count(w) / w.accesses)
-  const ceiling = bandwidth ? Math.max(...values) || 1 : 1
+  const values = windows.map((w, i) => bandwidth ? rates[i] ?? 0 : count(w) / w.accesses)
+  // Preserve the recorded peak when grouping folds a burst into a quieter window.
+  const ceiling = bandwidth ? Math.max(...values, ...samples.map((w, i) => {
+    const cost = duration(w, i, samples)
+    return cost > 0 ? w.fills * lineSize / cost : 0
+  })) || 1 : 1
   const readout = (i: number) => bandwidth
-    ? `Demand fills ${values[i].toFixed(2)} bytes per estimated cycle`
+    ? rates[i] == null ? 'Demand fill rate unavailable' : `Demand fills ${rateText(values[i])} bytes per estimated cycle`
     : `${label} ${(values[i] * 100).toFixed(1)}%`
   const announcement = `Interval ${selected+1} of ${windows.length}, ${readout(selected)}`
   const zoomed = zoom && windows.length > 1
@@ -206,7 +218,9 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
       {columns.map(({ w, x, width, inner, bar }, i) => <g key={first+i} transform={`translate(${130+x},0)`} onClick={() => setIndex(first+i)}>
         <title>Interval {first+i+1} · {readout(first+i)} · {bandwidth ? w.fills + ' fills' : count(w)} / {w.accesses} accesses</title>
         <rect width={width} height={height-16} fill="var(--border)" opacity={first+i === selected ? 1 : 0.25}/>
-        <rect y={42-bar} width={inner} height={bar} fill="var(--signal-warning)" />
+        {bandwidth && rates[first+i] == null
+          ? <line y1="21" y2="21" x2={inner} stroke="var(--text-secondary)" />
+          : <rect y={42-bar} width={inner} height={bar} fill="var(--signal-warning)" />}
         {w.touches.map((n, row) => {
           const mask = w.resident?.[row]
           if (level && mask == null) return <line key={row} x1="0" x2={inner}
@@ -224,7 +238,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     {!!evidence.trailingCycles && selected === windows.length - 1 &&
       <p>{evidence.trailingCycles.toLocaleString()} estimated cycles after the last demand are included in the run total.</p>}
     {elapsed != null && <p>Interval cost {elapsed.toLocaleString()} estimated cycles · {active.endCycles?.toLocaleString()} cumulative</p>}
-    {!bandwidth && elapsed != null && elapsed > 0 && lineSize > 0 && <p>Demand fills · {bytesPerCycle(selected).toFixed(2)} bytes per estimated cycle</p>}
+    {!bandwidth && rates[selected] != null && <p>Demand fills · {rateText(rates[selected])} bytes per estimated cycle</p>}
     {sources.length > 0 && <div className="interval-sources">
       <strong>Most misses among retained lines</strong>
       {sources.length > 3 && <button className="text-action" onClick={() => setAllLines(!allLines)}>

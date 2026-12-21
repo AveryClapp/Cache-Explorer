@@ -174,12 +174,13 @@ export function RunReport({ current, selected, close, sources, baseline }: {
       const summary = runs.map(({ setup, quality, values }, i) => ({ label: 'Run ' + (i + 1), setup, quality, values }))
       if (!read(JSON.stringify(summary)).length) throw new Error()
       const response = await fetch(API_BASE + '/api/share', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ data: { summary } }),
       })
-      const { code, expiresAt, revokeToken } = await response.json()
-      if (!response.ok || !/^[0-9a-f]{32}$/.test(code) || !revokeToken || !Number.isFinite(expiresAt)) throw new Error()
-      rememberShare({ id: code, expiresAt, revokeToken })
+      if (!response.ok) throw new Error()
+      const { code, expiresAt, revokeToken } = await response.json() ?? {}
+      try { rememberShare({ id: code, expiresAt, revokeToken }) }
+      catch { setMessage('The server may have stored the upload, but revocation is unavailable. No link was copied.'); return }
       const link = location.origin + location.pathname + '#report=stored-' + code
       try {
         await navigator.clipboard.writeText(link)

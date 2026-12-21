@@ -28,6 +28,9 @@ try {
   assert.equal(matchesEditorFile(linux, 'matrix.c', 1), true)
   assert.equal(matchesEditorFile(sandbox, 'kernel.cpp', 1), true)
   assert.equal(matchesEditorFile('main.c', 'main.c', 1), true)
+  assert.equal(matchesEditorFile('main.h', 'kernel.c', 1), false)
+  assert.equal(matchesEditorFile('/workspace/input.hpp', 'source.cpp', 1), false)
+  assert.equal(matchesEditorFile('main.h', 'main.h', 1), true)
   // System headers never decorate the editor.
   assert.equal(matchesEditorFile('/usr/include/stdlib.h', 'main.c', 1), false)
   assert.equal(matchesEditorFile('', 'main.c', 1), false)
