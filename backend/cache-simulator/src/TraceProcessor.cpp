@@ -1,3 +1,4 @@
+#include "../include/TraceBatch.hpp"
 #include "include/TraceProcessor.hpp"
 #include "include/Ranking.hpp"
 #include <algorithm>
@@ -112,7 +113,34 @@ const PrefetchStats &TraceProcessor::get_prefetch_stats() const {
   return cache.get_prefetch_stats();
 }
 
+// A batch exposes the final demand up front. Snapshot only that boundary,
+// even for traces that alternate fetches and data on every instruction.
+void TraceProcessor::drain(TraceBatch &batch) {
+  size_t tail = 0;
+  while (tail < batch.size()) {
+    const auto e = batch[batch.size() - 1 - tail];
+    if (!e.is_icache && !e.is_branch && !e.is_prefetch && e.size) break;
+    ++tail;
+  }
+  struct Prefix {
+    TraceProcessor &processor;
+    void process(const TraceEvent &e) { processor.process_event(e); }
+  } prefix{*this};
+  batch.drain(prefix, tail);
+  const auto end = batch.size() - tail;
+  batch.replay(prefix, 0, end);
+  memory_evidence.snapshot_pending(cache, pipeline);
+  batch.replay(prefix, end, batch.size());
+  batch.clear();
+}
+
 void TraceProcessor::process(const TraceEvent &event) {
+  if (event.is_icache || event.is_branch || event.is_prefetch)
+    memory_evidence.snapshot_pending(cache, pipeline);
+  process_event(event);
+}
+
+void TraceProcessor::process_event(const TraceEvent &event) {
   // Conditional branch: feed the predictor and the pipeline; it touches no
   // cache (the branch-site id is not a memory address).
   if (event.is_branch) {

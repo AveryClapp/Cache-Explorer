@@ -60,6 +60,13 @@ whole = replay(*l1, text=stores)["levels"]
 assert whole["l1d"]["writebacks"] == 7
 assert replay(*l1, "--cache-segments", "--segment-size", "2", text=stores)["levels"] == whole
 
+for step in (64, 1024):
+    abc = "".join(f"L 0x{i*step:x} 4 a.c:1 T1\n" for i in range(3)) * 2
+    whole = replay(*l1, text=abc)["levels"]
+    assert whole["l1d"]["compulsory"] == 3
+    assert whole["l1d"]["conflict"] == (3 if step == 1024 else 0)
+    assert replay(*l1, "--cache-segments", "--segment-size", "1", text=abc)["levels"] == whole
+
 # The split load has both an unpriced dirty peer fill and a DRAM fill.
 direct = ("--l2-size", "1024", "--l3-size", "1024", "--l2-assoc", "1", "--l3-assoc", "1")
 peer = replay(*direct,

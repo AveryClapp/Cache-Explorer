@@ -111,6 +111,7 @@ public:
     ++count;
   }
 
+  void clear() { blocks.clear(); count = 0; }
   bool empty() const { return count == 0; }
   size_t size() const { return count; }
   Pattern operator[](size_t i) const {
@@ -152,7 +153,6 @@ public:
   }
 
   template<class Processor>
-  // Leave blocks overlapping a non-demand tail for the final interval snapshot.
   void drain(Processor &processor, size_t tail = 0) {
     while (!blocks.empty()) {
       const auto n = blocks.front().rows.size();

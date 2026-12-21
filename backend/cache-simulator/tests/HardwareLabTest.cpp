@@ -68,6 +68,14 @@ static void predictors() {
 }
 static void translation_and_memory() {
     auto cfg = parse({"--config", "educational"}).cache_config;
+    TraceProcessor direct(cfg);
+    direct.process(*parse_trace_event("I 0x1000 4 a.c:1 T1"));
+    direct.process(*parse_trace_event("L 0x0 4 a.c:2 T1"));
+    const auto end = direct.get_pipeline_stats().total_cycles();
+    std::ostringstream serialized;
+    JsonOutput::write_memory_observations(serialized, direct);
+    assert(serialized.str().find("\"resident\":[7]") != std::string::npos);
+    assert(serialized.str().find("\"endCycles\":" + std::to_string(end) + "}") != std::string::npos);
     TraceProcessor baseline(cfg);
     cfg.dtlb.page_size = cfg.itlb.page_size = 2097152;
     cfg.assumed_mlp = 4;

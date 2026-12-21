@@ -234,21 +234,8 @@ static cache_explorer::CachedSegmentResult process_batch(
   using namespace cache_explorer;
   CachedSegmentResult skipped;
   if (!opts.cache_segments || batch.empty()) {
-    if constexpr (std::is_same_v<Processor, TraceProcessor>) {
-      // Stop once at the last data demand. Later instructions and prefetches
-      // affect final state but do not belong to a demand interval.
-      size_t tail = 0;
-      while (tail < batch.size()) {
-        const auto e = batch[batch.size() - 1 - tail];
-        if (!e.is_icache && !e.is_branch && !e.is_prefetch && e.size) break;
-        ++tail;
-      }
-      batch.drain(processor, tail);
-      const auto end = batch.size() - tail;
-      batch.replay(processor, 0, end);
-      processor.finish_demand_intervals();
-      batch.replay(processor, end, batch.size());
-    } else batch.drain(processor);
+    if constexpr (std::is_same_v<Processor, TraceProcessor>) processor.drain(batch);
+    else batch.drain(processor);
     return skipped;
   }
 
@@ -306,7 +293,10 @@ static cache_explorer::CachedSegmentResult process_batch(
       result.l3 += stats_after.l3 - stats_before.l3;
       result.dtlb += tlb_after.dtlb - tlb_before.dtlb;
       result.itlb += tlb_after.itlb - tlb_before.itlb;
-      cache.store(events, i, cache_state_hash, result);
+      // A first touch cannot recur. Learn the segment only on a warm pass.
+      if (!(result.l1d.compulsory_misses || result.l1i.compulsory_misses ||
+            result.l2.compulsory_misses || result.l3.compulsory_misses))
+        cache.store(events, i, cache_state_hash, result);
       i = segment_end;
     }
   }

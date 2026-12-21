@@ -78,13 +78,21 @@ public:
             for (size_t i = 0; i < touches.size(); ++i) touches[i] += other.touches[i];
         }
     };
-    std::array<Window, 32> windows{};
+    mutable std::array<Window, 32> windows{};
     std::vector<uint64_t> addresses;
     uint64_t width = 16;
     uint64_t accesses = 0, dram_fills = 0, store_fills = 0, omitted_accesses = 0;
     explicit MemoryEvidence(const CacheHierarchyConfig& config) : config_(config) {}
     const CacheHierarchyConfig& config() const { return config_; }
     void reset() { windows = {}; width = 16; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = store_fills = omitted_accesses = 0; }
+    // Freeze a partial interval before unrelated work or an intermediate read.
+    // A later demand invalidates the snapshot until that boundary is known.
+    void snapshot_pending(const CacheSystem &cache, const PipelineModel &pipeline) const {
+        if (accesses % width) {
+            auto &w = windows[accesses / width];
+            if (!w.probed) w.snapshot(cache, addresses, pipeline.finish().total_cycles());
+        }
+    }
     void snapshot_if_full(const CacheSystem &cache, const PipelineModel &pipeline) {
         if (accesses && (accesses & (width - 1)) == 0)
             windows[accesses / width - 1].snapshot(cache, addresses, pipeline.finish().total_cycles());
@@ -107,6 +115,7 @@ public:
         }
         const auto interval = accesses / width;
         auto &window = windows[interval];
+        window.probed = 0;
         ++window.count;
         window.misses += !result.l1_hit;
         window.fills += result.memory_access;

@@ -63,6 +63,8 @@ struct BottleneckSummary {
   bool has_top_source = false;
 };
 
+class TraceBatch;
+
 class TraceProcessor {
 private:
   CacheSystem cache;
@@ -79,6 +81,7 @@ private:
 
   AccessTracker accesses;
 
+  void process_event(const TraceEvent &event);
   // Helper to process a single cache line access
   void process_line_access(const TraceEvent &event, const CacheLineAccess &access,
                            uint32_t instructions);
@@ -95,14 +98,13 @@ public:
   [[nodiscard]] const PrefetchStats &get_prefetch_stats() const;
 
   void process(const TraceEvent &event);
+  void drain(TraceBatch &batch);
 
   [[nodiscard]] HierarchyStats get_stats() const;
-  void finish_demand_intervals() {
-    auto &m = memory_evidence;
-    if (m.accesses % m.width)
-      m.windows[m.accesses / m.width].snapshot(cache, m.addresses, pipeline.finish().total_cycles());
+  const MemoryEvidence& get_memory_evidence() const {
+    memory_evidence.snapshot_pending(cache, pipeline);
+    return memory_evidence;
   }
-  const MemoryEvidence& get_memory_evidence() const { return memory_evidence; }
 
   [[nodiscard]] std::vector<SourceStats> get_hot_lines(size_t limit = 10) const;
   // Top lines by each per-line metric (L1 misses, memory misses, stall
