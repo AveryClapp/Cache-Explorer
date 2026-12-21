@@ -95,7 +95,7 @@ export function BinaryProfiles({ bundle, onChange }: { bundle: HotspotBundle | n
             <div className="binary-table-scroll"><table><caption>Instruction sites · {group.name}</caption>
               <thead><tr><th>RVA</th><th>Navigation</th><th>Accesses</th><th>L1D misses</th><th>Miss rate</th><th>Estimated stall cycles</th></tr></thead>
               <tbody>{group.sites.map(site => <tr key={site.location.rva}><td><code>{site.location.rva}</code></td><td>{site.navigationConfidence}</td>
-                <td>{number(site.metrics.accesses)}</td><td>{number(site.metrics.l1dMisses)}</td><td>{(site.metrics.l1dMissRate * 100).toFixed(1)}%</td><td>{number(site.metrics.estimatedMemoryStallCycles)}</td></tr>)}</tbody>
+                <td>{number(site.metrics.accesses)}</td><td>{number(site.metrics.l1dMisses)}</td><td>{(site.metrics.l1dMissRate * 100).toFixed(1)}%</td><td>{site.metrics.estimatedMemoryStallCycles === null ? 'Unavailable · ' + site.metrics.peerFills + ' peer fills' : number(site.metrics.estimatedMemoryStallCycles)}</td></tr>)}</tbody>
             </table></div>
           </details>)}
         </div>

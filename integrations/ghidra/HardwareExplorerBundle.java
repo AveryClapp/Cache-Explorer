@@ -112,6 +112,7 @@ public final class HardwareExplorerBundle {
             if (spec.has("minimum")) require(number.compareTo(spec.get("minimum").getAsBigDecimal()) >= 0, at + ": number too small");
             if (spec.has("maximum")) require(number.compareTo(spec.get("maximum").getAsBigDecimal()) <= 0, at + ": number too large");
             break;
+        case "null": require(value.isJsonNull(), at + ": expected null"); break;
         case "boolean": require(value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean(), at + ": expected boolean"); break;
         }
         // propertyNames uses pattern without an explicit type in JSON Schema.
@@ -135,6 +136,8 @@ public final class HardwareExplorerBundle {
             require(string(site, "navigationConfidence").equals("unresolved") != site.has("symbol"), "Confidence disagrees with symbols");
             if (site.has("symbol")) require(Long.parseLong(string(site.getAsJsonObject("symbol"), "functionRva").substring(2), 16) <= expected, "Function starts after site");
             long accesses = number(metrics, "accesses"), misses = number(metrics, "l1dMisses");
+            long peers = metrics.has("peerFills") ? number(metrics, "peerFills") : 0;
+            require(peers <= misses && (peers > 0) == metrics.get("estimatedMemoryStallCycles").isJsonNull(), "Inconsistent peer fill estimate");
             require(number(metrics, "reads") + number(metrics, "writes") == accesses && number(metrics, "l1dHits") + misses == accesses, "Inconsistent metric counts");
             require(Math.abs(metrics.get("l1dMissRate").getAsDouble() - (accesses == 0 ? 0 : (double)misses / accesses)) <= .00011, "Inconsistent miss rate");
         }
