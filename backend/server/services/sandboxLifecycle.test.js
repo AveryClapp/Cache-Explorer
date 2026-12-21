@@ -6,7 +6,8 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import test from 'node:test';
-import { cleanupPending, runInSandbox, stopSandboxes } from '../sandbox.js';
+import fs from 'node:fs/promises';
+import { checkAdmission, cleanupPending, retryCleanup, runInSandbox, stopSandboxes } from '../sandbox.js';
 import { runSandboxPlan } from './sandboxPlan.js';
 
 const image = 'sha256:' + 'a'.repeat(64);
@@ -121,6 +122,24 @@ test('client spawn failure cannot leave a container pending', async () => {
   await assert.rejects(runInSandbox({ code }, run), { statusCode: 503 });
   assert.deepEqual(calls, ['create']);
   assert.equal(cleanupPending(), false);
+});
+
+test('a failed source removal blocks admission until one shared retry succeeds', async t => {
+  const remove = fs.rm;
+  const runner = fixture('process.stdout.write("{}")');
+  let attempts = 0;
+  t.mock.method(fs, 'rm', async (...args) => {
+    if (++attempts === 1) throw new Error('busy');
+    await new Promise(resolve => setImmediate(resolve));
+    return remove(...args);
+  });
+  await assert.rejects(runner.execute({ code }), { statusCode: 503 });
+  assert.equal(cleanupPending(), true);
+  assert.throws(checkAdmission, { statusCode: 503 });
+  await Promise.all([retryCleanup(), retryCleanup()]);
+  assert.equal(attempts, 2);
+  assert.equal(existsSync(dirname(runner.sources[0])), false);
+  checkAdmission();
 });
 
 test('shutdown waits for attached jobs to clean up and refuses new work', async () => {

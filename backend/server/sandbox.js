@@ -9,7 +9,7 @@
  */
 
 import { execFile, spawn } from 'child_process';
-import { chmod, writeFile, mkdir, rm } from 'fs/promises';
+import fs, { chmod, writeFile, mkdir } from 'fs/promises';
 import { promisify } from 'node:util';
 import { randomUUID } from 'crypto';
 import { join } from 'path';
@@ -29,14 +29,15 @@ const exec = promisify(execFile);
 const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
 let imageId;
 const pendingCleanup = new Set();
-const pendingSources = new Set();
-
+// Failed directories keep a single in-flight retry. Ordinary successful
+// deletions must not close admission to independent jobs.
+const pendingSources = new Map();
 async function removeSource(dir) {
   try {
-    await rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 2 });
     pendingSources.delete(dir);
   } catch {
-    pendingSources.add(dir);
+    pendingSources.set(dir, null);
     throw unavailable('Sandbox source cleanup failed');
   }
 }
@@ -68,8 +69,14 @@ export function confirmRemoval(name, run = docker) {
 }
 
 // Cleanup has its own bounded deadline. Never add those retries to a new job.
-export function retryCleanup() {
-  for (const name of pendingCleanup) void confirmRemoval(name).catch(() => {});
+export function retryCleanup(run = docker) {
+  for (const [dir, attempt] of pendingSources) {
+    if (!attempt) pendingSources.set(dir, removeSource(dir));
+  }
+  return Promise.allSettled([
+    ...Array.from(pendingCleanup, name => confirmRemoval(name, run)),
+    ...pendingSources.values(),
+  ]);
 }
 
 export function checkAdmission() {
@@ -145,10 +152,7 @@ const active = new Set();
 export async function stopSandboxes(run = docker) {
   shutdown.abort();
   await Promise.allSettled(active);
-  await Promise.allSettled([
-    ...Array.from(pendingCleanup, name => confirmRemoval(name, run)),
-    ...Array.from(pendingSources, dir => removeSource(dir)),
-  ]);
+  await retryCleanup(run);
   if (cleanupPending()) throw unavailable('Sandbox shutdown could not confirm cleanup');
 }
 
