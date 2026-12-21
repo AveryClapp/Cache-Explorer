@@ -1,6 +1,8 @@
 """Make caption tracks and optional offline macOS narration from the chapter list."""
 import argparse
 from pathlib import Path
+from html import escape
+import shutil
 import re
 import subprocess
 import tempfile
@@ -57,7 +59,29 @@ if __name__ == "__main__":
     parser.add_argument("--narrate", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(mode=0o700)
+    index = ["""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hardware Explorer walkthroughs</title>
+<style>body{font:1rem/1.5 system-ui;max-width:68rem;margin:auto;padding:1rem;color-scheme:light dark}
+video{width:100%;height:auto}section{margin:3rem auto}li{margin:.6rem 0}</style>
+<h1>Hardware Explorer walkthroughs</h1><p>Use the chapter links to replay a step. Each clip has an English transcript.</p>"""]
     chapters = (ROOT / "README.md").read_text(encoding="utf-8")
-    for video in sorted(ROOT.glob("*.mp4")):
+    videos = re.findall(r"^## \[(.+?)\]\(([a-z]+\.mp4)\)", chapters, re.M)
+    if len(videos) != 5:
+        raise ValueError("Expected five complete walkthroughs")
+    for title, name in videos:
+        video = ROOT / name
         marks = re.findall(r"\]\(" + re.escape(video.name) + r"#t=(\d+)\) (.+)", chapters)
         render(video, [(int(t), words) for t, words in marks], args.output, args.narrate)
+        slug = video.stem
+        if not args.narrate:
+            shutil.copyfile(video, args.output / name)
+        src = slug + "-narrated.mp4" if args.narrate else name
+        shutil.copyfile(video.with_suffix(".jpg"), args.output / (slug + ".jpg"))
+        index.append(f'''<section><h2>{escape(title)}</h2>
+<video controls playsinline preload="none" aria-label="{escape(title)}" poster="{slug}.jpg" src="{src}">
+<track default kind="captions" label="English" srclang="en" src="{slug}.vtt"></video><ol>''')
+        for t, words in marks:
+            index.append(f'<li><a href="{src}#t={t}">0:{int(t):02}</a> {escape(words)}</li>')
+        index.append("</ol></section>")
+    (args.output / "index.html").write_text("\n".join(index) + "</html>", encoding="utf-8")
