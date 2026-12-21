@@ -309,6 +309,10 @@ trace order. When every interval has a positive cycle estimate, select
 demand range. **Interval target** combines adjacent windows through the first
 recorded boundary at or beyond the requested number of estimated cycles.
 The final interval can be shorter. Counts are summed before computing rates.
+**Demand fill bandwidth** divides DRAM demand fills times cache line size
+by estimated cycles. The chart scales to the peak across all intervals,
+including those outside the zoomed view. This estimate omits writebacks
+and prefetch traffic. Physical bandwidth requires a separate measurement.
 Choose a source to jump to its code or expand the top three
 to see all retained sources with misses in the interval. Each count covers just the selected interval. The addresses
 table shows the occupied way in L1D, L2 and L3 after the last demand in each

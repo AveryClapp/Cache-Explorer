@@ -65,9 +65,13 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   if (!windows.length) return null
   const selected = Math.min(index, windows.length - 1)
   const active = windows[selected]
-  const previous = selected === 0 ? 0 : windows[selected - 1].endCycles
-  const elapsed = active.endCycles == null || previous == null || active.endCycles < previous
-    ? null : active.endCycles - previous
+  const costs = windows.map((w, i) => (w.endCycles ?? NaN) - (i ? windows[i-1].endCycles ?? NaN : 0))
+  const hasCosts = costs.every(n => Number.isFinite(n) && n > 0)
+  const elapsed = Number.isFinite(costs[selected]) && costs[selected] >= 0 ? costs[selected] : null
+  const lineSize = evidence.lineSize ?? 0
+  const canShowBandwidth = hasCosts && lineSize > 0
+  const bandwidth = canShowBandwidth && metric === 'bandwidth'
+  const bytesPerCycle = (i: number) => windows[i].fills * lineSize / costs[i]
   const start = windows.slice(0, selected).reduce((sum, w) => sum + w.accesses, 0)
   let unattributed = 0
   let unrepresented = active.misses
@@ -84,24 +88,27 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   const missCount = (n: number) => n === 1 ? '1 miss' : n.toLocaleString() + ' misses'
   function saveCounts() {
     let offset = 0
-    const rows = windows.map(w => {
+    const rows = windows.map((w, i) => {
       const first = offset + 1
       offset += w.accesses
-      return csvRow([first, offset, w.misses, w.fills, ...w.touches, coverage, w.endCycles ?? ''])
+      return csvRow([first, offset, w.misses, w.fills, ...w.touches, coverage, w.endCycles ?? '',
+        canShowBandwidth ? bytesPerCycle(i) : ''])
     })
-    rows.unshift(csvRow(['First access', 'Last access', 'L1 misses', 'DRAM fills', ...addresses, 'Trace coverage', 'Estimated cycles through interval']))
+    rows.unshift(csvRow(['First access', 'Last access', 'L1 misses', 'DRAM fills', ...addresses, 'Trace coverage', 'Estimated cycles through interval', 'Demand fill bytes per estimated cycle']))
     downloadText('access-intervals.csv', rows.join('\n'), 'text/csv')
   }
-  const label = metric === 'misses' ? 'L1 misses' : metric === 'hits' ? 'L1 hits' : 'DRAM fills'
+  const label = metric === 'hits' ? 'L1 hits' : metric === 'fills' ? 'DRAM fills' : 'L1 misses'
   const count = (w: Interval) => metric === 'hits' ? w.accesses - w.misses : metric === 'fills' ? w.fills : w.misses
-  const rate = (count(active) * 100 / active.accesses).toFixed(1)
-  const announcement = `Interval ${selected+1} of ${windows.length}, ${label} ${rate}%`
+  const values = windows.map((w, i) => bandwidth ? bytesPerCycle(i) : count(w) / w.accesses)
+  const ceiling = bandwidth ? Math.max(...values) || 1 : 1
+  const readout = (i: number) => bandwidth
+    ? `Demand fills ${values[i].toFixed(2)} bytes per estimated cycle`
+    : `${label} ${(values[i] * 100).toFixed(1)}%`
+  const announcement = `Interval ${selected+1} of ${windows.length}, ${readout(selected)}`
   const zoomed = zoom && windows.length > 1
   const span = zoomed ? Math.min(8, Math.ceil(windows.length / 2)) : windows.length
   const first = Math.max(0, Math.min(selected - Math.floor(span / 2), windows.length - span))
   const shown = windows.slice(first, first + span)
-  const costs = windows.map((w, i) => (w.endCycles ?? NaN) - (i ? windows[i-1].endCycles ?? NaN : 0))
-  const hasCosts = costs.every(n => Number.isFinite(n) && n > 0)
   const scaled = cycles && hasCosts
   const weights = scaled ? costs.slice(first, first + span) : shown.map(() => 1)
   const unit = 224 / weights.reduce((sum, n) => sum + n, 0)
@@ -110,7 +117,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     const x = edge
     const width = weights[i] * unit
     edge += width
-    return { w, x, width, inner: width - Math.min(width / 4, 1) }
+    return { w, x, width, bar: 42 * values[first+i] / ceiling, inner: width - Math.min(width / 4, 1) }
   })
   const layers = windows.some(w => w.resident) ? cacheLevels.slice(0, hasL3 ? 3 : 2) : []
   const level = layers[layer]
@@ -153,11 +160,12 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
   return <details>
     <summary>Access timeline · {windows.length} intervals</summary>
     <div className="report-controls">
-      <label>Rate per access
-        <select value={metric} onChange={e => setMetric(e.target.value)}>
+      <label>Timeline metric
+        <select value={metric === 'bandwidth' && !canShowBandwidth ? 'misses' : metric} onChange={e => setMetric(e.target.value)}>
           <option value="misses">L1 misses</option>
           <option value="hits">L1 hits</option>
           <option value="fills">DRAM fills</option>
+          {canShowBandwidth && <option value="bandwidth">Demand fill bandwidth</option>}
         </select>
       </label>
       {timed && samples.length > 1 && <label>Interval target
@@ -186,19 +194,19 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     <p><span aria-live="polite">Intervals {first+1}–{first+span} in demand order.{scaled && ' Width shows estimated cost.'}</span> First {addresses.length} distinct lines.
       {level ? ` Filled cells were present in ${level} at interval end. A dash means unknown.`
         : ' Brighter cells mark more touches.'}</p>
-    <svg ref={svg} viewBox={`0 0 360 ${height}`} width="100%" aria-label={`${label} per access and ${mapLabel} by line address`}>
+    <svg ref={svg} viewBox={`0 0 360 ${height}`} width="100%" aria-label={`${bandwidth ? 'Demand fill bytes per estimated cycle' : label + ' per access'} and ${mapLabel} by line address`}>
       <rect width="360" height={height} fill="var(--panel)" />
       <g fontSize="10" fontFamily="monospace" fill="var(--text-secondary)">
         <text x="2" y={height-4}>{mapLabel} · {coverage}</text>
-        <text x="2" y="16">{label} %</text>
+        <text x="2" y="16">{bandwidth ? `0–${ceiling.toPrecision(3)} B/cycle` : label + ' %'}</text>
         <text x="2" y="32">Intervals {first+1}–{first+span}</text>
         {scaled && <text x="2" y="44">Width by cycles</text>}
         {addresses.map((a, i) => <text x="2" y={58+i*11} key={a}>{a}</text>)}
       </g>
-      {columns.map(({ w, x, width, inner }, i) => <g key={first+i} transform={`translate(${130+x},0)`} onClick={() => setIndex(first+i)}>
-        <title>Interval {first+i+1} · {count(w)} {label} / {w.accesses} accesses</title>
+      {columns.map(({ w, x, width, inner, bar }, i) => <g key={first+i} transform={`translate(${130+x},0)`} onClick={() => setIndex(first+i)}>
+        <title>Interval {first+i+1} · {readout(first+i)} · {bandwidth ? w.fills + ' fills' : count(w)} / {w.accesses} accesses</title>
         <rect width={width} height={height-16} fill="var(--border)" opacity={first+i === selected ? 1 : 0.25}/>
-        <rect y={42*(1-count(w)/w.accesses)} width={inner} height={42*count(w)/w.accesses} fill="var(--signal-warning)" />
+        <rect y={42-bar} width={inner} height={bar} fill="var(--signal-warning)" />
         {w.touches.map((n, row) => {
           const mask = w.resident?.[row]
           if (level && mask == null) return <line key={row} x1="0" x2={inner}
@@ -216,7 +224,7 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     {!!evidence.trailingCycles && selected === windows.length - 1 &&
       <p>{evidence.trailingCycles.toLocaleString()} estimated cycles after the last demand are included in the run total.</p>}
     {elapsed != null && <p>Interval cost {elapsed.toLocaleString()} estimated cycles · {active.endCycles?.toLocaleString()} cumulative</p>}
-    {elapsed != null && elapsed > 0 && evidence.lineSize && <p>Demand fills · {(active.fills * evidence.lineSize / elapsed).toFixed(2)} bytes per estimated cycle</p>}
+    {!bandwidth && elapsed != null && elapsed > 0 && lineSize > 0 && <p>Demand fills · {bytesPerCycle(selected).toFixed(2)} bytes per estimated cycle</p>}
     {sources.length > 0 && <div className="interval-sources">
       <strong>Most misses among retained lines</strong>
       {sources.length > 3 && <button className="text-action" onClick={() => setAllLines(!allLines)}>
