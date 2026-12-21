@@ -162,7 +162,8 @@ def main():
     source = path.read_bytes()
     if args.verify_trusted:
         # Debug locations have to refer to the same physical source lines.
-        joined = re.sub(rb"\\[ \t]*\r?\n", b"", source)
+        source = re.sub(rb"\r\n|\n\r|\r", b"\n", source)
+        joined = re.sub(rb"\\[ \t]*\n", b"", source.removeprefix(b"\xef\xbb\xbf"))
         # Comments are whitespace around directives. Preserve quoted fields
         # so a literal like "/*" cannot hide a directive on a later line.
         tokens = rb"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?\*/"""

@@ -58,8 +58,11 @@ void unused(void) {
     assert ambiguous.returncode and "separate source line" in ambiguous.stderr, ambiguous.stderr
     dead = example.replace("  // Column-major:", "  if (sum) {\n  // Column-major:")
     source.write_text(dead.replace("  printf", "  }\n#line 16\n  printf"))
-    remapped = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
-    assert remapped.returncode and "unmapped source" in remapped.stderr, remapped.stderr
+    raw = source.read_bytes()
+    for code in (raw, raw.replace(b"\n#line", b"\r#line"), b"\xef\xbb\xbf#line 2\n" + example.encode()):
+        source.write_bytes(code)
+        remapped = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
+        assert remapped.returncode and "unmapped source" in remapped.stderr, remapped.stderr
     source.write_text('#define OFFSET 1\n' + example.replace("i + j;", "i + j + OFFSET;").replace("%d", "%#08x"))
     macro = subprocess.check_output([command, "optimize", source, "--verify-trusted"], text=True)
     assert json.loads(macro.splitlines()[-1])["stdoutMatched"]
