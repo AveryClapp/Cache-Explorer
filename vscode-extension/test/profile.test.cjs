@@ -41,6 +41,10 @@ test('line hints belong to this input, omit partial traces, and cover middle rat
   ]);
   const alias = { ...row, file: '/workspace/input.c', hits: 13, misses: 7, missRate: 0.35 };
   for (const hotLines of [[alias, row], [row, alias]]) {
+    const view = reportView({ ...result, hotLines }, 'c', 3);
+    assert.equal(view.hotLines.length, 1);
+    assert.equal(view.hotLines[0].rate, '25.0%');
+    assert.equal(view.hotLines[0].misses, 10);
     assert.equal(lineHints({ ...result, hotLines }, 'c', 3)[0].title, '75.0% L1 hit rate · 10 misses');
   }
   result.suggestions = [
@@ -154,4 +158,36 @@ test('only source suggestions navigate in the active document', () => {
     suggestions: [{ location: 'lib.h:3' }, { location: '/workspace/input.c:8' }],
   }, 'c');
   assert.deepEqual(suggestions.map(s => s.line), [undefined, 8]);
+});
+
+test('only the newest document owns the sidebar and accepts its navigation', async () => {
+  const { compileFunction } = require('node:vm');
+  let receive, selected;
+  const api = { window: { async showTextDocument(doc) { selected = doc; return { revealRange() {} }; } },
+    Position: class {}, Selection: class {}, Range: class {} };
+  const code = require('node:fs').readFileSync(require.resolve('../out/cacheExplorerProvider'), 'utf8');
+  const exports = {};
+  compileFunction(code, ['exports', 'require'])(exports, id => id === 'vscode' ? api :
+    id === './profileData' ? require('../out/profileData') : require(id));
+  const provider = new exports.CacheExplorerProvider({});
+  const sent = [];
+  provider.resolveWebviewView({ webview: {
+    onDidReceiveMessage(fn) { receive = fn; }, postMessage(message) { sent.push(message); },
+  } });
+  const a = { languageId: 'c', version: 1, lineCount: 3 }, b = { ...a };
+  const result = { levels: { l1d: { hits: 0, misses: 10, hitRate: 0 }, l2: { hits: 0, misses: 0, hitRate: 0 } } };
+  await provider.profile(a, async () => result);
+  let finish;
+  const pending = provider.profile(a, () => new Promise(resolve => { finish = resolve; }));
+  await provider.profile(b, async () => result);
+  finish(result);
+  await pending;
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].results.l1Rate, '0.0%');
+  assert.equal(sent[1].results.l2Rate, 'N/A');
+  const click = ({ reportId }) => receive({ type: 'goToLine', file: 'main.c', line: 2, reportId });
+  click(sent[0]);
+  assert.equal(selected, undefined);
+  click(sent[1]);
+  assert.equal(selected, b);
 });

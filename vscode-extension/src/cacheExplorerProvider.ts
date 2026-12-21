@@ -9,6 +9,8 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   private _results?: ReturnType<typeof reportView>;
   private _document?: vscode.TextDocument;
   private _version?: number;
+  private requested = 0;
+  private displayed = 0;
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
 
@@ -28,21 +30,28 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
     webviewView.webview.onDidReceiveMessage((data) => {
       switch (data.type) {
         case 'ready':
-          if (this._results) webviewView.webview.postMessage({ type: 'updateResults', results: this._results });
+          if (this._results) webviewView.webview.postMessage({ type: 'updateResults', results: this._results, reportId: this.displayed });
           break;
         case 'goToLine':
-          this._goToLine(data.file, data.line);
+          if (webviewView === this._view && data.reportId === this.displayed) void this._goToLine(data.file, data.line);
           break;
       }
     });
     webviewView.webview.html = this._getHtmlForWebview();
   }
 
-  public updateResults(result: CacheResult, document: vscode.TextDocument) {
+  // Inline hints belong to individual documents. The shared sidebar
+  // belongs to the latest request, regardless of completion order.
+  public async profile(document: vscode.TextDocument, run: (doc: vscode.TextDocument) => Promise<CacheResult | null>) {
+    const request = ++this.requested;
+    const version = document.version;
+    const result = await run(document);
+    if (!result || request !== this.requested || document.isClosed || version !== document.version) return;
+    this.displayed = request;
     this._document = document;
     this._version = document.version;
-    this._results = reportView(result, document.languageId);
-    this._view?.webview.postMessage({ type: 'updateResults', results: this._results });
+    this._results = reportView(result, document.languageId, document.lineCount);
+    this._view?.webview.postMessage({ type: 'updateResults', results: this._results, reportId: this.displayed });
   }
 
   private async _goToLine(file: string, line: number) {
@@ -53,7 +62,9 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
     }
     if (!isInputFile(file, document.languageId)) return;
     if (!Number.isSafeInteger(line) || line < 1 || line > document.lineCount) return;
+    const showing = this.displayed;
     const editor = await vscode.window.showTextDocument(document);
+    if (this.displayed !== showing || document.isClosed || document.version !== this._version) return;
     const position = new vscode.Position(line - 1, 0);
     editor.selection = new vscode.Selection(position, position);
     editor.revealRange(new vscode.Range(position, position));
@@ -199,13 +210,14 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
     window.addEventListener('message', event => {
       const message = event.data;
       if (message.type === 'updateResults') {
-        renderResults(message.results);
+        renderResults(message.results, message.reportId);
       }
     });
 
     vscode.postMessage({ type: 'ready' });
 
-    function renderResults(results) {
+    function renderResults(results, reportId) {
+      const goToLine = (file, line) => vscode.postMessage({ type: 'goToLine', file, line, reportId });
       const content = document.getElementById('content');
       content.replaceChildren();
 
@@ -294,9 +306,6 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       return Number.isSafeInteger(value) && value > 0 ? value : 1;
     }
 
-    function goToLine(file, line) {
-      vscode.postMessage({ type: 'goToLine', file, line });
-    }
   </script>
 </body>
 </html>`;

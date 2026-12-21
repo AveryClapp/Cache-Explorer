@@ -2,15 +2,13 @@ import * as vscode from 'vscode';
 import { CacheExplorerProvider } from './cacheExplorerProvider';
 import { profileCurrentFile, registerAnnotations } from './profileCommand';
 
-let cacheExplorerProvider: CacheExplorerProvider | undefined;
-
 export function activate(context: vscode.ExtensionContext) {
   console.log('Hardware Explorer extension is now active');
 
   registerAnnotations(context);
 
   // Create the provider for the results panel
-  cacheExplorerProvider = new CacheExplorerProvider(context.extensionUri);
+  const cacheExplorerProvider = new CacheExplorerProvider(context.extensionUri);
 
   // Register the webview provider
   context.subscriptions.push(
@@ -46,10 +44,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       try {
-        const results = await profileCurrentFile(document);
-        if (results && cacheExplorerProvider) {
-          cacheExplorerProvider.updateResults(results, document);
-        }
+        await cacheExplorerProvider.profile(document, profileCurrentFile);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         vscode.window.showErrorMessage(`Hardware Explorer: ${message}`);
@@ -69,10 +64,7 @@ export function activate(context: vscode.ExtensionContext) {
       const config = vscode.workspace.getConfiguration('cacheExplorer');
       if (vscode.workspace.isTrusted && config.get('autoProfile') && ['c', 'cpp', 'rust'].includes(document.languageId)) {
         try {
-          const results = await profileCurrentFile(document, { allowRemotePrompt: false });
-          if (results && cacheExplorerProvider) {
-            cacheExplorerProvider.updateResults(results, document);
-          }
+          await cacheExplorerProvider.profile(document, doc => profileCurrentFile(doc, { allowRemotePrompt: false }));
         } catch (error) {
           // Silently fail for auto-profile
           console.error('Auto-profile failed:', error);

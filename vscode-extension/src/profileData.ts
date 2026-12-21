@@ -83,22 +83,7 @@ function traceWarning({ traceCompleteness: trace }: CacheResult) {
     : trace?.limitReached ? 'Event limit reached. Results cover part of the run.' : '';
 }
 
-export function reportView(result: CacheResult, language?: string) {
-  const { levels, events, suggestions } = result;
-  return {
-    events, warning: traceWarning(result), suggestions: (suggestions ?? []).map(normalizeSuggestion).map(s =>
-      language && !isInputFile(s.file, language) ? { ...s, file: undefined, line: undefined } : s),
-    l1Rate: percent(levels.l1d.hitRate),
-    l2Rate: percent(levels.l2.hitRate),
-    l1Misses: levels.l1d.misses,
-    hotLines: result.hotLines?.filter(line => line.line > 0 && line.misses > 0 && (!language || isInputFile(line.file, language)))
-      .slice(0, 10).map(line => ({ ...line, rate: percent(line.missRate) })),
-  };
-}
-
-export function lineHints(result: CacheResult, language: string, lineCount: number) {
-  if (traceWarning(result)) return [];
-  const hints = new Map<number, { index: number; severity: number | null; title: string; suggestions: string[] }>();
+function inputRows(result: CacheResult, language: string, lineCount: number) {
   const metrics = new Map<number, HotLine>();
   for (const row of result.hotLines ?? []) {
     if (!isInputFile(row.file, language) || !Number.isInteger(row.line) || row.line < 1 || row.line > lineCount ||
@@ -107,14 +92,38 @@ export function lineHints(result: CacheResult, language: string, lineCount: numb
         !Number.isSafeInteger(row.misses) || row.misses < 0) continue;
     // Multiple accepted paths can identify the same line in this input.
     const previous = metrics.get(row.line);
-    if (!previous) metrics.set(row.line, { ...row });
+    if (!previous) metrics.set(row.line, { ...row, missRate: row.misses / (row.hits + row.misses) });
     else {
       previous.hits += row.hits;
       previous.misses += row.misses;
       previous.missRate = previous.misses / (previous.hits + previous.misses);
     }
   }
-  for (const row of metrics.values()) {
+  return [...metrics.values()];
+}
+
+function levelRate(level: LevelStats) {
+  return level.hits + level.misses === 0 ? 'N/A' : percent(level.hitRate);
+}
+
+export function reportView(result: CacheResult, language?: string, lineCount = Number.MAX_SAFE_INTEGER) {
+  const { levels, events, suggestions } = result;
+  return {
+    events, warning: traceWarning(result), suggestions: (suggestions ?? []).map(normalizeSuggestion).map(s =>
+      language && !isInputFile(s.file, language) ? { ...s, file: undefined, line: undefined } : s),
+    l1Rate: levelRate(levels.l1d),
+    l2Rate: levelRate(levels.l2),
+    l1Misses: levels.l1d.misses,
+    hotLines: (language ? inputRows(result, language, lineCount) : result.hotLines ?? [])
+      .filter(line => line.line > 0 && line.misses > 0).sort((a, b) => b.misses - a.misses)
+      .slice(0, 10).map(line => ({ ...line, rate: percent(line.missRate) })),
+  };
+}
+
+export function lineHints(result: CacheResult, language: string, lineCount: number) {
+  if (traceWarning(result)) return [];
+  const hints = new Map<number, { index: number; severity: number | null; title: string; suggestions: string[] }>();
+  for (const row of inputRows(result, language, lineCount)) {
     hints.set(row.line, {
       index: row.line - 1, severity: row.missRate > 0.20 ? 2 : row.missRate < 0.05 ? 0 : 1,
       title: `${percent(1 - row.missRate)} L1 hit rate · ${row.misses} misses`, suggestions: [],
