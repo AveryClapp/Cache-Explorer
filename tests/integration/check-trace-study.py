@@ -115,4 +115,25 @@ for taken in (0, 1):
     branch = f"B 0x80 {taken} a.c:1 T1\n"
     row = study(branch + candidate + demand, "--wrong-path-prefetches")["cores"][0]
     assert row["savedDemandMisses"] == taken and row["misses"] == 1 - taken
+move = study(one_page * 3, "--layout", "P,E", "--move", "2:1")
+assert move["migrations"] == 1 and move["cores"][1]["remoteFills"] == 1
+assert [c["accesses"] for c in move["cores"]] == [1, 2]
+for invalid in ("0:1", "1:1", "2:0", "2:2", "4:1"):
+    study(one_page * 3, "--layout", "PE", "--move", invalid, error=True)
+path = (branch + candidate + candidate.replace("0x0", "0x40") + demand) * 2
+bounded = study(path, "--wrong-path-prefetches", "--window", "1", "--predictor", "static-not-taken")
+assert bounded["mispredictions"] == 2 and bounded["cores"][0]["speculativeBytes"] == 64
+assert study(path, "--wrong-path-prefetches")["mispredictions"] == 1
+assert study(path, "--wrong-path-prefetches", "--predictor", "gshare")["mispredictions"] == 2
+dirty = study(demand.replace("L", "S") + evict, "--speculative-prefetches")["cores"][0]
+assert dirty["dirtyEvictionBytes"] == dirty["storeFillBytes"] == 64 and not dirty["loadFillBytes"]
+assert "transferGBps" not in dirty
+assert costed["cores"][0]["peerWritebackBytes"] == 64
+assert costed["cores"][0]["transferGBps"] == 1
+switched = study(demand.replace("0x0", "0x80") + branch + candidate + demand,
+                 "--wrong-path-prefetches", "--layout", "PE", "--move", "3:1")
+assert switched["cores"][1]["misses"] == 1 and not switched["cores"][1]["speculativeFills"]
+peer = study(demand.replace("L", "S") + demand.replace("T1", "T2") + evict,
+             "--layout", "PE", "--speculative-prefetches")["cores"][0]
+assert peer["peerWritebackBytes"] == 64 and not peer["dirtyEvictionBytes"]
 print("Trace study checks passed")
