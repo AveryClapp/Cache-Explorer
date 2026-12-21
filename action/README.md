@@ -14,7 +14,11 @@ step summaries and optional PR comments are separate from the artifact.
 With full checkout history, run `python3 action/changed-sources.py "$BASE_SHA" 'examples/**/*.c'`
 to get a JSON array for a job matrix. Skip an empty array. Only modified
 paths with a baseline are included. Select standalone examples with no
-relative includes or external inputs. New files need a candidate-only run.
+relative includes or external inputs. To include new files, add `--matrix` before the SHA. Each row now has `path` and
+`hasBaseline`. Use the rows as `matrix.include`. Set `source` to `${{ matrix.path }}`,
+`base-sha` to `${{ matrix.hasBaseline && env.BASE_SHA || '' }}` and
+`fail-on-regression` to `${{ matrix.hasBaseline }}`. New files run against the
+absolute threshold only. Restrict both revisions to reviewed, trusted code.
 
 Pass one path to `source`, the full commit to `base-sha` and the same preset
 to both runs through `config`. The action compiles the base file from a

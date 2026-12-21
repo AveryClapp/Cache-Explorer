@@ -18,6 +18,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/check-repository.py
+      - run: python3 tests/integration/check-action-matrix.py
 
   build-and-test:
     name: Build and Test
