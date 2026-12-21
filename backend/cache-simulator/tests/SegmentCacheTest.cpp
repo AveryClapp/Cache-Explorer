@@ -197,7 +197,7 @@ void test_compact_replay() {
         if (e.is_branch && i % 3) e.branch_backward = (i % 3 == 1);
         if (i % 5 == 0) e.code_location = TraceCodeLocation{1, i};
         if (i >= 4094 && i <= 4098) {
-            e.address |= uint64_t(UINT32_MAX - i) << 32;
+            e.address |= (uint64_t(UINT32_MAX - i) << 32) | (uint64_t(i) << 16);
             if (e.is_branch) e.branch_id = e.address;
             e.line = UINT32_MAX - i;
         }

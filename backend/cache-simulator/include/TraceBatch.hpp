@@ -12,11 +12,8 @@
 // while waiting to choose the processor. Segment hashing reads records directly.
 class TraceBatch {
   static constexpr size_t block_size = 4096;
-  struct Record : TraceOperation {
-    uint16_t size;
-    uint32_t low_address;
-  };
-  static_assert(sizeof(Record) == 8);
+  struct Record : TraceOperation { uint16_t low_address; };
+  static_assert(sizeof(Record) == 4);
   struct Pattern : TraceOperation {
     uint32_t size, thread_id;
     uint64_t address, src_address;
@@ -56,11 +53,15 @@ class TraceBatch {
 
   struct Block {
     std::vector<Record> rows;
-    Column<uint16_t> file_ids;
-    // Most inner loops share the upper address bits and a single line.
+    // A block inside one 64 KiB range with a fixed access size only
+    // needs the operation and low address bits per event.
+    Column<uint16_t> file_ids, sizes, middle_address;
     Column<uint32_t> threads, lines, high_address;
     uint64_t address(size_t i) const {
-      return (uint64_t(high_address[i]) << 32) | rows[i].low_address;
+      return (uint64_t(high_address[i]) << 32) | (uint64_t(middle_address[i]) << 16) | rows[i].low_address;
+    }
+    uint32_t size(size_t i) const {
+      return sizes[i] == UINT16_MAX ? large_sizes[i] : sizes[i];
     }
     SparseColumn<uint32_t> large_sizes;
     SparseColumn<uint64_t> sources;
@@ -99,12 +100,14 @@ public:
     b.file_ids.set(i, b.intern(e.file));
     b.threads.set(i, e.thread_id);
     b.lines.set(i, e.line);
+    b.middle_address.set(i, static_cast<uint16_t>(e.address >> 16));
     b.high_address.set(i, static_cast<uint32_t>(e.address >> 32));
     if (e.src_address) b.sources.set(i, e.src_address);
     if (e.code_location) b.locations.set(i, e.code_location);
     if (e.branch_backward) b.directions.set(i, e.branch_backward);
     if (e.size >= UINT16_MAX) b.large_sizes.set(i, e.size);
-    b.rows.push_back({e, static_cast<uint16_t>(std::min<uint32_t>(e.size, UINT16_MAX)), static_cast<uint32_t>(e.address)});
+    b.sizes.set(i, static_cast<uint16_t>(std::min<uint32_t>(e.size, UINT16_MAX)));
+    b.rows.push_back({e, static_cast<uint16_t>(e.address)});
     ++count;
   }
 
@@ -114,7 +117,7 @@ public:
     const auto &b = blocks[i / block_size];
     const auto j = i % block_size;
     const auto &r = b.rows[j];
-    return {r, r.size == UINT16_MAX ? b.large_sizes[j] : r.size, b.threads[j], b.address(j), b.sources[j]};
+    return {r, b.size(j), b.threads[j], b.address(j), b.sources[j]};
   }
 
   template <class Processor>
@@ -135,11 +138,11 @@ public:
         static_cast<TraceOperation &>(e) = row;
         e.address = b.address(j);
         e.src_address = b.sources[j];
-        e.size = row.size == UINT16_MAX ? b.large_sizes[j] : row.size;
+        e.size = b.size(j);
         e.line = b.lines[j];
         e.thread_id = b.threads[j];
         e.branch_id = row.is_branch ? e.address : 0;
-        e.branch_taken = row.is_branch && row.size != 0;
+        e.branch_taken = row.is_branch && e.size != 0;
         e.branch_backward = b.directions[j];
         e.code_location = b.locations[j];
         processor.process(e);
