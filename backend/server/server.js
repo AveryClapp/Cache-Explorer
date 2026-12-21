@@ -16,7 +16,7 @@ import { listHardwareProfiles, getHardwareProfile } from './hardwareProfiles.js'
 
 import { prepareCompile, executeCompile, compileFlags, hardwareOptionError } from './services/compile.js';
 import { comparisonFidelity, experimentReport } from './services/comparison.js';
-import { runSandboxPlan } from './services/sandboxPlan.js';
+import { runSandboxPlan, sandboxPlanResponse } from './services/sandboxPlan.js';
 import { CONFIG } from './config.js';
 import { createErrorResponse } from './services/errorParser.js';
 import { runProcess } from './services/processRunner.js';
@@ -423,13 +423,8 @@ async function respondSandboxPlan(req, res, configs, variants) {
   try {
     const result = await runSandboxPlan(req.body, configs, variants, req.executionSignal,
       (data, options) => attachResultProvenance(stripCacheState(data), options));
-    if (!result.summary.length) {
-      const type = result.failures[0]?.type;
-      return res.status(type === 'timeout' ? 504 : 422).json({
-        type, message: 'No sandbox runs completed: ' + type, failures: result.failures,
-      });
-    }
-    return res.json(result);
+    const { status, body } = sandboxPlanResponse(result);
+    return res.status(status).json(body);
   } catch (err) {
     return res.status(err.statusCode || 500).json({
       type: err.type || 'sandbox_error', message: err.statusCode ? err.message : 'Sandbox plan failed',

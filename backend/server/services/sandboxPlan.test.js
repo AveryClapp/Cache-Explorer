@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runSandboxPlan } from './sandboxPlan.js';
+import { readFileSync } from 'node:fs';
+import { load } from 'js-yaml';
+import { runSandboxPlan, sandboxPlanResponse } from './sandboxPlan.js';
+
+const api = load(readFileSync(new URL('../openapi.yaml', import.meta.url), 'utf8'));
+const { schemas, responses } = api.components;
+const refName = schema => schema.$ref.split('/').pop();
+
+function checkPlanContract(report) {
+  if (report.summary.length) assert.deepEqual(sandboxPlanResponse(report), { status: 200, body: report });
+  const schema = report.variants ? schemas.ExperimentResult : schemas.CompareResult;
+  assert.equal(schema.properties.failures.$ref, '#/components/schemas/PlanFailures');
+  const { required, properties } = schemas.PlanFailures.items;
+  for (const failure of report.failures) {
+    for (const field of required) assert.equal(typeof failure[field], 'string');
+    assert.ok(schemas[refName(properties.type)].enum.includes(failure.type));
+    if ('skipped' in failure) assert.equal(typeof failure.skipped, properties.skipped.type);
+  }
+  const fields = { ...schemas.HardwareCompareSummary.properties, ...schemas.HardwareExperimentSummary.allOf[1].properties };
+  for (const row of report.summary) {
+    for (const key of ['estimatedCycles', 'cycleDelta', 'cycleDeltaPercent']) {
+      if (row[key] === null) assert.equal(fields[key].nullable, true, key);
+    }
+  }
+}
 
 const body = { code: 'int main() {}', defines: [{ name: 'COMMON', value: '1' }] };
 const good = (cycles, id = 'amd') => ({ stdout: JSON.stringify({
@@ -13,6 +37,22 @@ const decorate = (result, options) => {
     trace: options.sampleRate > 1 ? 'sampled' : 'full', cacheSegments: options.segmentCaching,
   } };
 };
+
+for (const route of ['/compare', '/experiment']) test(route + ' documents sandbox failures', async () => {
+  const schemaAt = status => responses[refName(api.paths[route].post.responses[status])].content['application/json'].schema;
+  assert.deepEqual(schemas[refName(schemaAt(501))].properties.type.enum, ['unsupported']);
+  for (const expected of [422, 504]) {
+    const report = await runSandboxPlan(body, ['amd'], route === '/experiment' ? ['base'] : null,
+      null, decorate, async () => { throw { timeout: expected === 504 }; });
+    checkPlanContract(report);
+    const response = sandboxPlanResponse(report);
+    assert.equal(response.status, expected);
+    const schema = schemaAt(response.status);
+    assert.ok((schema.oneOf ?? [schema]).some(item => refName(item) === 'FailedPlan'));
+    for (const key of schemas.FailedPlan.required) assert.ok(key in response.body);
+    assert.equal(response.body.type, report.failures[0].type);
+  }
+});
 
 test('every variant/profile runs in isolation with one deadline and output budget', async () => {
   const calls = [];
@@ -48,6 +88,7 @@ for (const [field, type] of [['timeout', 'timeout'], ['resourceLimit', 'resource
       throw { [field]: true };
     });
     assert.equal(calls, 2);
+    checkPlanContract(plan);
     assert.deepEqual(plan.failures.map(f => Boolean(f.skipped)), [false, true]);
     assert.deepEqual(plan.failures.map(f => f.type), [type, type]);
     assert.deepEqual(Object.keys(plan.configs), ['intel']);
@@ -70,6 +111,7 @@ test('missing trailer excludes the run and baseline deltas', async () => {
   const variants = [{ id: 'base', code: 'base', defines: [] }, { id: 'alt', code: 'alt', defines: [] }];
   const result = await runSandboxPlan(body, ['amd'], variants, null, decorate,
     async o => o.code === 'base' ? { stdout: '{"levels":{}}', stderr: '' } : good(30));
+  checkPlanContract(result);
   assert.equal(result.failures[0].type, 'incomplete_trace');
   assert.equal(result.provenance.fidelity.trace, 'incomplete');
   assert.equal(result.summary[0].cycleDelta, null);
@@ -111,6 +153,7 @@ test('inconsistent counts cannot establish a comparison even with a trailer', as
 test('a consistent capped result remains visible without a cycle delta', async () => {
   const report = await runSandboxPlan({ ...body, limit: 100 }, ['amd'], ['base', 'alt'], null, decorate,
     async () => withTrailer({ eventsObserved: 130, limitReached: true }));
+  checkPlanContract(report);
   assert.equal(report.summary.length, 2);
   assert.equal(report.summary[1].cycleDelta, null);
   assert.equal(report.provenance.fidelity.trace, 'limited');
@@ -121,6 +164,7 @@ for (const sampleRate of [1, 1000]) test(`empty trace at sample rate ${sampleRat
   sample.events = sample.traceCompleteness.eventsObserved = sample.traceCompleteness.eventsEmitted = 0;
   const report = await runSandboxPlan({ ...body, sample: sampleRate }, ['amd'], ['base', 'alt'], null, decorate,
     async () => ({ stdout: JSON.stringify(sample), stderr: '' }));
+  checkPlanContract(report);
   assert.deepEqual(report.failures, []);
   assert.equal(report.summary[1].cycleDelta, null);
   assert.equal(report.provenance.fidelity.trace, sampleRate === 1 ? 'full' : 'sampled');

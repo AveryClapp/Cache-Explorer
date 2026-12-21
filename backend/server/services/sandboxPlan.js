@@ -45,6 +45,15 @@ function consistentTrace(data, { eventLimit: limit }) {
     end.limitReached === (end.eventsObserved > data.events);
 }
 
+// Preserve partial successes. An all-failed plan reports the first cause.
+export function sandboxPlanResponse(report) {
+  if (report.summary.length) return { status: 200, body: report };
+  const { failures } = report;
+  const { type } = failures[0];
+  return { status: type === 'timeout' ? 504 : 422,
+    body: { type, message: 'No sandbox runs completed: ' + type, failures } };
+}
+
 // One HTTP execution slot, one container at a time, one shared deadline and output
 // budget. Validate the entire plan before starting even the first compilation.
 export async function runSandboxPlan(body, configs, variants, signal, decorate, execute = runInSandbox) {
