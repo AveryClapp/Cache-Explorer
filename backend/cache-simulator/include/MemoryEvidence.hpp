@@ -28,6 +28,13 @@ struct LineEvidence {
     uint64_t previous_address = 0;
     // Adjacent equal lines, sequential, reverse, repeated stride, other.
     std::array<uint64_t, 5> transitions{};
+    // The last 1,000 accesses at this site contain 999 steps. Tally on export.
+    std::vector<uint8_t> recent;
+    void step(uint8_t kind) {
+        ++transitions[kind];
+        if (recent.size() < 999) recent.push_back(kind);
+        else recent[(accesses - 1) % 999] = kind;
+    }
     std::array<uint64_t, 32> interval_misses{};
     int64_t last_stride = 0;
     AccessEvidence sample;
@@ -49,8 +56,8 @@ public:
     struct Window {
         uint64_t count = 0, misses = 0, fills = 0;
         std::array<uint64_t, 16> touches{};
-        // One bit per level (L1D, L2, L3). Zero means absent from all three.
-        std::array<uint8_t, 16> resident{};
+        // L1D, L2, L3. Negative means absent, unprobed rows stay unknown.
+        std::array<std::array<int, 3>, 16> ways{};
         size_t probed = 0;
         uint64_t end_cycles = 0;
         void snapshot(const CacheSystem &cache, const std::vector<uint64_t> &lines, uint64_t cycles) {
@@ -58,14 +65,13 @@ public:
             end_cycles = cycles;
             for (size_t i = 0; i < lines.size(); ++i) {
                 const auto address = lines[i];
-                resident[i] = (cache.get_l1d().probe(address) ? 1 : 0)
-                    | (cache.get_l2().probe(address) ? 2 : 0)
-                    | (cache.get_l3() && cache.get_l3()->probe(address) ? 4 : 0);
+                ways[i] = {cache.get_l1d().way(address), cache.get_l2().way(address),
+                           cache.get_l3() ? cache.get_l3()->way(address) : -1};
             }
         }
         void merge(const Window &other) {
             probed = other.probed;
-            resident = other.resident;
+            ways = other.ways;
             end_cycles = other.end_cycles;
             count += other.count; misses += other.misses; fills += other.fills;
             for (size_t i = 0; i < touches.size(); ++i) touches[i] += other.touches[i];
@@ -164,7 +170,7 @@ public:
                 const int64_t size = config_.l1_data.line_size;
                 const auto kind = distance > INT64_MAX ? 4 : stride == 0 ? 0 :
                     stride == size ? 1 : stride == -size ? 2 : stride == line.last_stride ? 3 : 4;
-                ++line.transitions[kind];
+                line.step(kind);
                 line.last_stride = stride;
             }
             line.previous_address = address;

@@ -357,13 +357,23 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     for (const auto &recorded : evidence.windows) {
         if (!recorded.count) break;
         auto w = recorded;
-        if (&recorded == &evidence.windows[(evidence.accesses - 1) / evidence.width])
+        if (w.count < evidence.width)
             w.snapshot(processor.get_cache_system(), evidence.addresses, pipeline.total_cycles());
+        else if (&recorded == &evidence.windows[(evidence.accesses - 1) / evidence.width])
+            w.end_cycles = pipeline.total_cycles(); // Preserve residency at the demand boundary.
         if (&recorded != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
         for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
         out << "],\"resident\":[";
-        for (size_t i = 0; i < w.probed; ++i) out << (i ? "," : "") << unsigned(w.resident[i]);
+        for (size_t i = 0; i < w.probed; ++i) {
+            const auto &[a, b, c] = w.ways[i];
+            out << (i ? "," : "") << ((a >= 0) + 2 * (b >= 0) + 4 * (c >= 0));
+        }
+        out << "],\"ways\":[";
+        for (size_t i = 0; i < w.probed; ++i) {
+            const auto &[a, b, c] = w.ways[i];
+            out << (i ? ",[" : "[") << a << ',' << b << ',' << c << ']';
+        }
         out << ']';
         if (available) out << ",\"endCycles\":" << w.end_cycles;
         out << '}';
@@ -381,9 +391,20 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         const auto& sample = row.sample;
         out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"accesses\":" << row.accesses
             << ",\"misses\":" << row.misses << ",\"dramFills\":" << row.dram_fills << ",\"tlbMisses\":" << row.tlb_misses
-            << ",\"transitions\":[" << row.transitions[0] << ',' << row.transitions[1] << ',' << row.transitions[2]
-            << ',' << row.transitions[3] << ',' << row.transitions[4] << ']'
-            << ",\"intervalMisses\":[";
+            << ",\"transitions\":[";
+        for (size_t i = 0; i < row.transitions.size(); ++i) out << (i ? "," : "") << row.transitions[i];
+        if (row.accesses > 1000) {
+            std::array<unsigned, 5> counts{};
+            for (auto kind : row.recent) ++counts[kind];
+            // The first step has no preceding stride inside the selected range.
+            if (row.recent[(row.accesses - 1) % row.recent.size()] == 3) {
+                --counts[3];
+                ++counts[4];
+            }
+            out << "],\"recentTransitions\":[";
+            for (size_t i = 0; i < counts.size(); ++i) out << (i ? "," : "") << counts[i];
+        }
+        out << "],\"intervalMisses\":[";
         for (size_t i = 0; i < evidence.windows.size() && evidence.windows[i].count; ++i)
             out << (i ? "," : "") << row.interval_misses[i];
         out << "],\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
@@ -603,8 +624,10 @@ void JsonOutput::write_binary_attribution(
         if (hotspot.victim_hits) out << ",\"victimHits\":" << hotspot.victim_hits;
         out << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses
-            << ",\"estimatedMemoryStallCycles\":"
-            << estimated_memory_stall_cycles(hotspot, config) << "}}";
+            << ",\"estimatedMemoryStallCycles\":";
+        if (hotspot.peer_fills) out << "null";
+        else out << estimated_memory_stall_cycles(hotspot, config);
+        out << "}}";
     }
     out << "]";
 }

@@ -13,7 +13,8 @@ def replay(*args, config="custom", text=trace, error=False, prefetch="none"):
     proc = subprocess.run([sim, "--json", "--config", config, "--prefetch", prefetch, *args],
                           input=text, capture_output=True, text=True, timeout=10)
     if error:
-        assert proc.returncode and not proc.stdout, proc.stdout[:64]
+        assert proc.returncode == 2 and not proc.stdout and proc.stderr.startswith("Error: "), proc
+        assert error in proc.stderr, proc.stderr
         return
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
@@ -34,16 +35,21 @@ for cpu in ("rpi4", "graviton3"):
     assert report["profile"]["details"]["cache"]["effectiveInclusion"] == nine
     if cpu == "rpi4":
         assert report["victimCache"]["hits"] == 1 and report["victimCache"]["misses"] == 3
-for args in (("--l3-size", "1025"), ("--placement", "exclusive", "--victim-lines", "4"),
-             ("--cores", "2", "--placement", "nine")):
-    replay(*args, error=True)
+replay("--l3-size", "1025", error="whole KiB")
+replay("--placement", "exclusive", "--victim-lines", "4", error="Victim cache requires nine")
+replay("--cores", "2", "--placement", "nine", error="single-core")
 replay("--l3-size", "0")
-replay("--placement", "nine", text=load + load.replace("T1", "T2"), error=True)
+replay("--placement", "nine", text=load + load.replace("T1", "T2"), error="single-thread trace")
 
 # The last full window must include work after the final demand.
 for n in (16, 17, 512, 1024):
     tail = replay(config="educational", text=load * n + "I 0x1000 4 a.c:2 T1\n" * 64)
     assert tail["subsystems"]["cacheEvidence"]["windows"][-1]["endCycles"] == tail["summary"]["estimatedCycles"]
+
+# Prefetches after a completed interval may evict the line but cannot rewrite history.
+for n in (16, 512, 1024):
+    tail = replay(config="educational", text=load * n + "P1 0x200 4 a.c:2 T1\nP1 0x400 4 a.c:2 T1\n")
+    assert tail["subsystems"]["cacheEvidence"]["windows"][-1]["resident"][0] & 1
 
 # The split load has both an unpriced dirty peer fill and a DRAM fill.
 direct = ("--l2-size", "1024", "--l3-size", "1024", "--l2-assoc", "1", "--l3-assoc", "1")
@@ -59,6 +65,18 @@ demand = replay(*direct, "--prefetch-degree", "16", prefetch="next",
                 text="L 0xfc0 4 a.c:1 T1\nS 0x1000 4 a.c:2 T1\nL 0x1000 4 a.c:3 T2\n")
 assert demand["levels"]["l2"]["hits"] == 1 and "timing" in demand
 assert not demand["coherence"].get("peerFills")
+header = ("# hardware-explorer-trace 2\n# capture intel-pin i686-pc-windows-msvc 32 1 2000000 false\n"
+          f"# image 1 sha256:{'a' * 64} program.exe 0x400000 0x402000\n# site 1 1 0x1234\n")
+for size, dram in ((4, 0), (8, 1)):
+    raw = header + f"S 0x1000 4 a.c:1 T1\nL 0x1400 4 a.c:2 T2\nL 0x103c {size} a.c:3 T2 K1\n"
+    site = replay(*direct, text=raw)["codeHotspots"][0]["metrics"]
+    assert site["peerFills"] == 1 and site["memoryAccesses"] == dram
+    assert site["estimatedMemoryStallCycles"] is None
+
+for opcode, level in (("I", "l1i"), ("L", "l1d")):
+    data = replay("--cache-segments", "--segment-size", "4", text=(opcode + load[1:]) * 64)
+    cache = data["levels"][level]
+    assert cache["hits"] + cache["misses"] == 64 and "timing" not in data
 transfers = ("S 0x1000 4 a.c:1 T1\nS 0x1400 4 a.c:2 T2\n"
              "S 0x1000 4 a.c:1 T2\nS 0x1400 4 a.c:2 T1\n") * 4
 for mode in ((), ("--cache-segments", "--segment-size", "4")):
@@ -76,6 +94,13 @@ assert memory["pressureWithoutDramStalls"] >= memory["bandwidthPressure"] > 0
 evidence = report["subsystems"]["cacheEvidence"]
 windows = evidence["windows"]
 assert len(windows) == 17
+for w in windows:
+    assert [sum(1 << i for i, way in enumerate(ways) if way >= 0) for ways in w["ways"]] == w["resident"]
+strided = "".join(f"L {i * 128:#x} 4 a.c:1 T1\n" for i in range(1001))
+assert replay(text=strided)["subsystems"]["cacheEvidence"]["lines"][0]["recentTransitions"] == [0, 0, 0, 998, 1]
+phase = "".join(f"L {i * 64:#x} 4 a.c:1 T1\n" for i in range(1001)) + load * 1000
+line = replay(text=phase)["subsystems"]["cacheEvidence"]["lines"][0]
+assert line["recentTransitions"] == [999, 0, 0, 0, 0] and line["transitions"][1] == 1000
 assert [windows[i]["resident"][0] & 1 for i in (0, 1, -1)] == [1, 0, 1]
 assert [w["endCycles"] for w in windows] == sorted(w["endCycles"] for w in windows)
 assert sum(w["accesses"] for w in windows) == 513

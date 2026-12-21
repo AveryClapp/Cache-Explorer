@@ -10,32 +10,42 @@
 
 namespace cache_explorer {
 
-/**
- * Represents a cached simulation result for a repeating segment of code
- */
+// Approximate replay preserves hit/miss counts, never cycle estimates.
+struct SegmentCounts {
+    uint64_t hits = 0, misses = 0;
+
+    template<class Stats>
+    void add_delta(const Stats &after, const Stats &before) {
+        hits += after.hits - before.hits;
+        misses += after.misses - before.misses;
+    }
+    template<class Stats>
+    void apply(Stats &stats) const {
+        stats.hits += hits;
+        stats.misses += misses;
+    }
+};
+
 struct CachedSegmentResult {
-    // Simulation results for this segment
-    uint64_t l1d_hits = 0;
-    uint64_t l1d_misses = 0;
-    uint64_t l1i_hits = 0;
-    uint64_t l1i_misses = 0;
-    uint64_t l2_hits = 0;
-    uint64_t l2_misses = 0;
-    uint64_t l3_hits = 0;
-    uint64_t l3_misses = 0;
-
-    uint64_t dtlb_hits = 0;
-    uint64_t dtlb_misses = 0;
-    uint64_t itlb_hits = 0;
-    uint64_t itlb_misses = 0;
-
+    SegmentCounts l1d, l1i, l2, l3, dtlb, itlb;
     uint64_t coherence_invalidations = 0;
     uint64_t modified_forwards = 0;
     uint64_t peer_fills = 0;
-    uint64_t total_cycles = 0;
 
     size_t segment_length = 0;  // Number of events in segment
-    uint64_t times_used = 0;     // How many times this cache entry was used
+    uint64_t times_used = 0;
+
+    template<class Stats>
+    void apply_shared(Stats &stats) const {
+        l2.apply(stats.l2);
+        l3.apply(stats.l3);
+    }
+    template<class Stats>
+    void apply_coherence(Stats &stats) const {
+        stats.coherence_invalidations += coherence_invalidations;
+        stats.modified_forwards += modified_forwards;
+        stats.peer_fills += peer_fills;
+    }
 };
 
 /**
@@ -120,26 +130,12 @@ public:
             if (event.is_rmw) type_bits |= 512;
             if (event.is_cmpxchg) type_bits |= 1024;
             if (event.is_prefetch) type_bits |= uint64_t(event.prefetch_hint) << 11;
-            if (event.is_memcpy || event.is_memmove) {
-                hash ^= event.src_address;
-                hash *= FNV_PRIME;
-            }
-            hash ^= type_bits;
-            hash *= FNV_PRIME;
-
-            // Hash address (most important for pattern matching)
-            hash ^= event.address;
-            hash *= FNV_PRIME;
-
-            // Hash size
-            hash ^= event.size;
-            hash *= FNV_PRIME;
-
-            // Hash thread ID (multi-threading affects pattern)
-            hash ^= event.thread_id;
-            hash *= FNV_PRIME;
-
-            // Source labels are independent of the simulated memory access.
+            auto mix = [&](uint64_t field) { hash = (hash ^ field) * FNV_PRIME; };
+            if (event.is_memcpy || event.is_memmove) mix(event.src_address);
+            mix(type_bits);
+            mix(event.address);
+            mix(event.size);
+            mix(event.thread_id);
         }
         return hash;
     }

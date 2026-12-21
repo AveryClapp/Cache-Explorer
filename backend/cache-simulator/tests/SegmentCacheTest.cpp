@@ -40,16 +40,16 @@ void test_basic_caching() {
 
     // Store a result
     CachedSegmentResult stored;
-    stored.l1d_hits = 3;
-    stored.l1d_misses = 2;
+    stored.l1d.hits = 3;
+    stored.l1d.misses = 2;
     stored.segment_length = 5;
     cache.store(events, 0, cache_state_hash, stored);
 
     // Second lookup - should hit
     auto result2 = cache.lookup(events, 0, cache_state_hash);
     assert(result2.has_value());
-    assert(result2->l1d_hits == 3);
-    assert(result2->l1d_misses == 2);
+    assert(result2->l1d.hits == 3);
+    assert(result2->l1d.misses == 2);
     assert(cache.get_hits() == 1);
 
     // Different cache state - should miss
@@ -140,7 +140,7 @@ void test_cache_statistics() {
 
     // Store and hit
     CachedSegmentResult result{};
-    result.l1d_hits = 5;
+    result.l1d.hits = 5;
     cache.store(events, 0, state, result);
     assert(cache.get_cache_size() == 1);
 
@@ -166,7 +166,7 @@ void test_lru_eviction() {
     }
 
     CachedSegmentResult result{};
-    result.l1d_hits = 1;
+    result.l1d.hits = 1;
 
     // Store 3 different segments (should trigger eviction)
     cache.store(events, 0, 0x1111, result);
@@ -196,6 +196,11 @@ void test_compact_replay() {
         auto e = *parse_trace_event(i % 2 ? "B 0x123 1 a.c:1 T4" : "M 0x80 0x40 8 b.c:2 T7");
         if (e.is_branch && i % 3) e.branch_backward = (i % 3 == 1);
         if (i % 5 == 0) e.code_location = TraceCodeLocation{1, i};
+        if (i >= 4094 && i <= 4098) {
+            e.address |= uint64_t(UINT32_MAX - i) << 32;
+            if (e.is_branch) e.branch_id = e.address;
+            e.line = UINT32_MAX - i;
+        }
         if (i == 4094) e.size = UINT16_MAX;
         if (i == 4096) e.size = UINT32_MAX;
         if (i == 4098) e.size = 65536;
@@ -212,7 +217,7 @@ void test_compact_replay() {
     for (size_t i = 4084; i < events.size(); ++i) {
         const auto &e = replay.rows[i - 4084];
         const auto &original = events[i];
-        assert(e.size == original.size);
+        assert(e.size == original.size && e.address == original.address);
         assert(e.file == original.file && e.line == original.line && e.thread_id == original.thread_id);
         assert(e.branch_backward == original.branch_backward && e.branch_id == original.branch_id);
         assert(e.code_location == original.code_location && e.src_address == original.src_address);
