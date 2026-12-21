@@ -50,66 +50,20 @@ usage() {
 }
 
 CONFIGS="intel,amd,apple,educational"
-JSON_OUTPUT=""
-OPT_LEVEL="-O0"
-DEFINES=()
-INCLUDES=()
-SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
-EVENT_LIMIT=""
-PREFETCH=""
-PREFETCH_DEGREE=""
-FAST_MODE=""
-CACHE_SEGMENTS=""
-COMPILER_PATH=""
-INPUT_FILE=""
-
-REPLAY=()
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --configs) CONFIGS="$2"; shift 2 ;;
-    --json) JSON_OUTPUT="1"; shift ;;
-    --incremental) REPLAY=(python3 "$(dirname "$0")/incremental-replay.py"); shift ;;
-    --sample) SAMPLE_RATE="$2"; shift 2 ;;
-    --limit) EVENT_LIMIT="$2"; shift 2 ;;
-    --prefetch) PREFETCH="$2"; shift 2 ;;
-    --prefetch-degree) PREFETCH_DEGREE="$2"; shift 2 ;;
-    --fast) FAST_MODE="--fast"; shift ;;
-    --cache-segments) CACHE_SEGMENTS="--cache-segments"; shift ;;
-    --compiler) COMPILER_PATH="$2"; shift 2 ;;
-    -O*) OPT_LEVEL="$1"; shift ;;
-    -D) DEFINES+=("-D$2"); shift 2 ;;
-    -D*) DEFINES+=("$1"); shift ;;
-    -I) INCLUDES+=("-I$2"); shift 2 ;;
-    -I*) INCLUDES+=("$1"); shift ;;
-    --help) usage; exit 0 ;;
-    -*) echo "Unknown option: $1"; usage; exit 1 ;;
-    *) INPUT_FILE="$1"; shift ;;
-  esac
-done
-
+source "$SCRIPT_DIR/comparison-options.sh"
+parse_comparison_options compare "$@"
 source "$SCRIPT_DIR/trace-runtime.sh"
 
 if (( ${#REPLAY[@]} )) && [[ -n "$CACHE_SEGMENTS" || "$SAMPLE_RATE" != 1 ]]; then
   echo "Incremental replay requires unsampled traces without segments" >&2
   exit 2
 fi
-# Detect compiler
-EXT="${INPUT_FILE##*.}"
-case "$EXT" in
-  c) COMPILER="${CACHE_EXPLORER_CC:-clang}"; LANG="c"; BASENAME=$(basename "$INPUT_FILE" .c) ;;
-  cpp|cc|cxx|C) COMPILER="${CACHE_EXPLORER_CXX:-clang++}"; LANG="c++"; BASENAME=$(basename "$INPUT_FILE" ."$EXT") ;;
-  *) echo "Error: Unsupported extension: .$EXT"; exit 1 ;;
-esac
-
+if [[ $LANG == c ]]; then COMPILER="${CACHE_EXPLORER_CC:-clang}"
+else COMPILER="${CACHE_EXPLORER_CXX:-clang++}"; fi
 if [[ -n "$COMPILER_PATH" ]]; then
-  if [[ "$EXT" == "c" && -x "$COMPILER_PATH/clang" ]]; then
-    COMPILER="$COMPILER_PATH/clang"
-  elif [[ "$EXT" != "c" && -x "$COMPILER_PATH/clang++" ]]; then
-    COMPILER="$COMPILER_PATH/clang++"
-  else
-    echo "Error: compiler not found in: $COMPILER_PATH" >&2
-    exit 1
-  fi
+  COMPILER="$COMPILER_PATH/clang"
+  if [[ $LANG != c ]]; then COMPILER+="++"; fi
+  [[ -x "$COMPILER" ]] || { echo "Error: compiler not found in: $COMPILER_PATH" >&2; exit 1; }
 fi
 
 # Check the whole profile set before executing any user code.
@@ -118,9 +72,6 @@ if [[ -z "$CONFIGS" || "$CONFIGS" == *, || "$CONFIGS" == *$'\n'* ]]; then
   echo "Invalid CPU list" >&2
   exit 2
 fi
-PREFETCH_ARGS=()
-if [[ -n "$PREFETCH" ]]; then PREFETCH_ARGS+=(--prefetch "$PREFETCH"); fi
-if [[ -n "$PREFETCH_DEGREE" ]]; then PREFETCH_ARGS+=(--prefetch-degree "$PREFETCH_DEGREE"); fi
 seen=","
 for cfg in "${CONFIG_ARRAY[@]}"; do
   if [[ "$seen" == *",$cfg,"* ]]; then echo "Duplicate CPU preset: $cfg" >&2; exit 2; fi
@@ -131,39 +82,7 @@ umask 077
 RESULT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cache-explore-compare.XXXXXX")
 BINARY="$RESULT_DIR/program"
 
-enrich_json_output() {
-  local defines_list=""
-  local includes_list=""
-
-  if [[ ${#DEFINES[@]} -gt 0 ]]; then
-    defines_list="$(printf '%s\n' "${DEFINES[@]}")"
-  fi
-  if [[ ${#INCLUDES[@]} -gt 0 ]]; then
-    includes_list="$(printf '%s\n' "${INCLUDES[@]}")"
-  fi
-
-  CACHE_EXPLORER_RESULT_KIND="hardware-comparison" \
-  CACHE_EXPLORER_EXECUTOR="cli" \
-  CACHE_EXPLORER_SOURCE="$INPUT_FILE" \
-  CACHE_EXPLORER_LANGUAGE="$LANG" \
-  CACHE_EXPLORER_CONFIGS="$CONFIGS" \
-  CACHE_EXPLORER_OPT_LEVEL="$OPT_LEVEL" \
-  CACHE_EXPLORER_DEFINES="$defines_list" \
-  CACHE_EXPLORER_INCLUDES="$includes_list" \
-  CACHE_EXPLORER_SAMPLE_RATE="${SAMPLE_RATE:-1}" \
-  CACHE_EXPLORER_EVENT_LIMIT="${EVENT_LIMIT:-0}" \
-  CACHE_EXPLORER_PREFETCH="${PREFETCH:-none}" \
-  CACHE_EXPLORER_PREFETCH_DEGREE="${PREFETCH_DEGREE:-0}" \
-  CACHE_EXPLORER_FAST_MODE="$FAST_MODE" \
-  CACHE_EXPLORER_CACHE_SEGMENTS="$CACHE_SEGMENTS" \
-  CACHE_EXPLORER_COMPILER="$COMPILER" \
-  CACHE_EXPLORER_PASS="$PASS" \
-  CACHE_EXPLORER_RUNTIME="$RUNTIME" \
-  CACHE_EXPLORER_SIM="$CACHE_SIM" \
-  CACHE_EXPLORER_CLI="$SCRIPT_DIR/cache-explore-compare" \
-  CACHE_EXPLORER_PROJECT_ROOT="$PROJECT_ROOT" \
-  "$SCRIPT_DIR/cache-explore-enrich-json"
-}
+source "$SCRIPT_DIR/provenance.sh"
 
 cleanup() {
   rm -f "$BINARY"
@@ -188,7 +107,7 @@ if [[ -z "$JSON_OUTPUT" ]]; then
   echo "Compiling..." >&2
 fi
 
-if ! $COMPILER $OPT_LEVEL $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
+if ! "$COMPILER" "$OPT_LEVEL" $EXTRA_FLAGS -g -fpass-plugin="$PASS" \
   -I"$RUNTIME_INC" \
   "${INCLUDES[@]}" \
   "${DEFINES[@]}" \
@@ -241,7 +160,7 @@ done
 report=(python3 "$SCRIPT_DIR/comparison.py" compare "$INPUT_FILE" "$JSON_OUTPUT" "${RESULT_ARGS[@]}")
 if [[ -n "$JSON_OUTPUT" ]]; then
   set -o pipefail
-  "${report[@]}" | enrich_json_output
+  "${report[@]}" | enrich_json_output hardware-comparison
 else
   "${report[@]}"
 fi

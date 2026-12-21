@@ -463,39 +463,7 @@ cleanup_run() {
 }
 trap cleanup_run EXIT
 
-enrich_json_output() {
-  local defines_list=""
-  local includes_list=""
-
-  if [[ ${#DEFINES[@]} -gt 0 ]]; then
-    defines_list="$(printf '%s\n' "${DEFINES[@]}")"
-  fi
-  if [[ ${#INCLUDES[@]} -gt 0 ]]; then
-    includes_list="$(printf '%s\n' "${INCLUDES[@]}")"
-  fi
-
-  CACHE_EXPLORER_RESULT_KIND="simulated" \
-  CACHE_EXPLORER_EXECUTOR="cli" \
-  CACHE_EXPLORER_SOURCE="$INPUT_FILE" \
-  CACHE_EXPLORER_LANGUAGE="$LANG" \
-  CACHE_EXPLORER_CONFIG="$CONFIG" \
-  CACHE_EXPLORER_OPT_LEVEL="$OPT_LEVEL" \
-  CACHE_EXPLORER_DEFINES="$defines_list" \
-  CACHE_EXPLORER_INCLUDES="$includes_list" \
-  CACHE_EXPLORER_SAMPLE_RATE="${SAMPLE_RATE:-1}" \
-  CACHE_EXPLORER_EVENT_LIMIT="${EVENT_LIMIT:-0}" \
-  CACHE_EXPLORER_PREFETCH="${PREFETCH:-none}" \
-  CACHE_EXPLORER_PREFETCH_DEGREE="${PREFETCH_DEGREE:-0}" \
-  CACHE_EXPLORER_FAST_MODE="$FAST_MODE" \
-  CACHE_EXPLORER_CACHE_SEGMENTS="$CACHE_SEGMENTS" \
-  CACHE_EXPLORER_COMPILER="$COMPILER" \
-  CACHE_EXPLORER_PASS="$PASS" \
-  CACHE_EXPLORER_RUNTIME="$RUNTIME" \
-  CACHE_EXPLORER_SIM="$CACHE_SIM" \
-  CACHE_EXPLORER_CLI="$SCRIPT_DIR/cache-explore" \
-  CACHE_EXPLORER_PROJECT_ROOT="$PROJECT_ROOT" \
-  "$SCRIPT_DIR/cache-explore-enrich-json"
-}
+source "$SCRIPT_DIR/provenance.sh"
 
 if [[ -z "$JSON_OUTPUT" ]]; then
   echo "=== Hardware Explorer Preview ===" >&2
@@ -504,11 +472,6 @@ if [[ -z "$JSON_OUTPUT" ]]; then
   echo "Config: $CONFIG" >&2
   echo "" >&2
 fi
-# Release IR, objects and diagnostics before running the program. The
-# server can forcibly terminate a long run without triggering the exit trap.
-cleanup_intermediates
-
-# Always emit stage markers to stderr (server parses these for progress)
 echo "[1/3] Compiling with instrumentation..." >&2
 
 EXTRA_FLAGS=()
@@ -516,48 +479,28 @@ if [[ "$OPT_LEVEL" == "-O0" ]]; then
   EXTRA_FLAGS=(-Xclang -disable-O0-optnone)
 fi
 
-# Get the input directory
-INPUT_DIR="$(dirname "$INPUT_FILE")"
-
-# Collect source files
-SOURCE_FILES=()
-
-if [[ ${#INPUT_FILES[@]} -gt 1 ]]; then
-  # Multiple files explicitly passed on command line
-  SOURCE_FILES=("${INPUT_FILES[@]}")
-elif [[ -n "$MULTI_FILE" ]]; then
-  # Explicit multi-file mode: collect all source files from the directory
-  for file in "$INPUT_DIR"/*.c "$INPUT_DIR"/*.cpp "$INPUT_DIR"/*.cc "$INPUT_DIR"/*.cxx; do
-    [[ -e "$file" ]] && SOURCE_FILES+=("$file")
-  done
-else
-  # Auto-detect multi-file mode: if the directory contains multiple .c files
-  # and looks like a temp directory (created by the server), enable it automatically
-  c_file_count=$(shopt -s nullglob; files=("$INPUT_DIR"/*.c); echo ${#files[@]})
-  if [[ $c_file_count -gt 1 ]] && [[ "$INPUT_DIR" =~ ^/tmp/cache-explorer- ]]; then
-    # Auto-enable multi-file mode for temp directories with multiple .c files
-    for file in "$INPUT_DIR"/*.c "$INPUT_DIR"/*.cpp "$INPUT_DIR"/*.cc "$INPUT_DIR"/*.cxx; do
-      [[ -e "$file" ]] && SOURCE_FILES+=("$file")
-    done
+# Explicit inputs take precedence. Server projects may contain sibling units.
+SOURCE_FILES=("${INPUT_FILES[@]}")
+if (( ${#SOURCE_FILES[@]} == 1 )); then
+  INPUT_DIR=$(dirname "$INPUT_FILE")
+  if [[ -n "$MULTI_FILE" || "$INPUT_DIR" == /tmp/cache-explorer-* ]]; then
+    shopt -s nullglob
+    siblings=("$INPUT_DIR"/*.c)
+    if [[ -n "$MULTI_FILE" || ${#siblings[@]} -gt 1 ]]; then
+      siblings+=("$INPUT_DIR"/*.cpp "$INPUT_DIR"/*.cc "$INPUT_DIR"/*.cxx)
+      if (( ${#siblings[@]} )); then SOURCE_FILES=("${siblings[@]}"); fi
+    fi
+    shopt -u nullglob
   fi
 fi
 
-# Fallback: if no source files collected, just use the input file
-if [[ ${#SOURCE_FILES[@]} -eq 0 ]]; then
-  SOURCE_FILES=("$INPUT_FILE")
-fi
-
-# Build environment variables for selective instrumentation (used by both Rust and C/C++)
-PASS_ENV=()
-if [[ ${#INSTRUMENT_ONLY[@]} -gt 0 ]]; then
-  # Join array with commas
-  PATTERNS=$(IFS=,; echo "${INSTRUMENT_ONLY[*]}")
-  PASS_ENV+=("CACHE_EXPLORER_INSTRUMENT_ONLY=$PATTERNS")
-fi
-if [[ ${#EXCLUDE_PATTERNS[@]} -gt 0 ]]; then
-  PATTERNS=$(IFS=,; echo "${EXCLUDE_PATTERNS[*]}")
-  PASS_ENV+=("CACHE_EXPLORER_EXCLUDE=$PATTERNS")
-fi
+instrumentation_filters() {
+  local IFS=,
+  PASS_ENV=()
+  if (( ${#INSTRUMENT_ONLY[@]} )); then PASS_ENV+=("CACHE_EXPLORER_INSTRUMENT_ONLY=${INSTRUMENT_ONLY[*]}"); fi
+  if (( ${#EXCLUDE_PATTERNS[@]} )); then PASS_ENV+=("CACHE_EXPLORER_EXCLUDE=${EXCLUDE_PATTERNS[*]}"); fi
+}
+instrumentation_filters
 
 # Compile based on language
 # All toolchain stages use the same diagnostics contract. The EXIT trap
@@ -669,7 +612,7 @@ if [[ -n "$STREAM_OUTPUT" ]]; then
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
   PIPE_CODES=("${PIPESTATUS[@]}")
 elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output
+  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output simulated
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
   run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
