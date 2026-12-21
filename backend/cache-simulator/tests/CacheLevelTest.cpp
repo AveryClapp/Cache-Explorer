@@ -507,6 +507,7 @@ void test_cold_bitmap_boundaries() {
 void test_wide_plru_and_visualization() {
   CacheLevel cache({.kb_size = 16, .associativity = 128, .line_size = 64, .policy = EvictionPolicy::PLRU});
   for (int i = 0; i < 128; ++i) cache.access(i * 128, false);
+  assert(cache.get_sets(false)[1].empty());
   assert(cache.get_sets()[1].size() == 128);
   assert(cache.get_all_addresses().size() == 128);
   cache.access(0, false);

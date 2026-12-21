@@ -76,17 +76,12 @@ public:
 
   [[nodiscard]] PipelineStats finish() const;
 
-  void reset();
+  void reset() { stats_ = {}; }
 
 private:
   // Exposed stall for a data miss latency after OoO hiding.
   [[nodiscard]] int exposed_data_penalty(int access_latency) const;
 
   PipelineConfig cfg_;
-  uint64_t instructions_ = 0;
-  uint64_t frontend_stall_ = 0;
-  uint64_t l2_stall_ = 0;
-  uint64_t l3_stall_ = 0;
-  uint64_t dram_stall_ = 0;
-  uint64_t branch_stall_ = 0;
+  PipelineStats stats_;
 };

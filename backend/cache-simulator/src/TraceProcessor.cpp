@@ -95,24 +95,6 @@ void TraceProcessor::set_event_callback(
   event_callback = std::move(cb);
 }
 
-void TraceProcessor::enable_prefetching(PrefetchPolicy policy, int degree) {
-  cache.enable_prefetching(policy, degree);
-}
-
-void TraceProcessor::disable_prefetching() { cache.disable_prefetching(); }
-
-bool TraceProcessor::is_prefetching_enabled() const {
-  return cache.is_prefetching_enabled();
-}
-
-PrefetchPolicy TraceProcessor::get_prefetch_policy() const {
-  return cache.get_prefetch_policy();
-}
-
-const PrefetchStats &TraceProcessor::get_prefetch_stats() const {
-  return cache.get_prefetch_stats();
-}
-
 // A batch exposes the final demand up front. Snapshot only that boundary,
 // even for traces that alternate fetches and data on every instruction.
 void TraceProcessor::drain(TraceBatch &batch) {
@@ -175,8 +157,6 @@ void TraceProcessor::process_event(const TraceEvent &event) {
   });
 }
 
-HierarchyStats TraceProcessor::get_stats() const { return cache.get_stats(); }
-
 std::vector<SourceStats> TraceProcessor::materialize(const std::vector<const SourceRow *> &rows) {
   std::vector<SourceStats> result;
   result.reserve(rows.size());
@@ -219,19 +199,9 @@ void TraceProcessor::reset() {
   pipeline.reset();
 }
 
-const CacheSystem &TraceProcessor::get_cache_system() const { return cache; }
-
-const BranchPredictionStats &TraceProcessor::get_branch_prediction_stats() const {
-  return branch_predictor.stats();
-}
-
 std::vector<BranchSiteStats>
 TraceProcessor::get_branch_hot_mispredicts(size_t limit) const {
   return branch_predictor.hot_mispredicts(limit);
-}
-
-PipelineStats TraceProcessor::get_pipeline_stats() const {
-  return pipeline.finish();
 }
 
 std::vector<SourceAnnotation>
