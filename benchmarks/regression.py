@@ -79,6 +79,18 @@ def peak_rss(samples):
     return max(s[1] for s in samples) if all((s[1] or 0) > 0 for s in samples) else None
 
 
+def elf_arch(binary):
+    with binary.open("rb") as stream:
+        header = stream.read(20)
+    if len(header) != 20 or header[:4] != b"\x7fELF" or header[4] not in (1, 2) or header[5] not in (1, 2):
+        raise ValueError(f"Expected an ELF executable: {binary}")
+    machine = int.from_bytes(header[18:], "little" if header[5] == 1 else "big")
+    bits = header[4] * 32
+    name = {(3, 32): "i386", (40, 32): "arm", (62, 64): "x86_64", (183, 64): "aarch64",
+            (243, 32): "riscv32", (243, 64): "riscv64"}.get((machine, bits), f"elf-{machine}-{bits}")
+    return name if header[5] == 1 else name + "-be"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -99,18 +111,25 @@ def main():
         binaries["base"] = args.base.resolve()
     report = {"seed": args.seed, "binary_bytes": {k: b.stat().st_size for k, b in binaries.items()}, "cases": []}
     host = platform.machine()
-    target = host
+    process_arch = host
     if sys.platform == "darwin":
         # A translated Python process reports x86_64 even on Apple Silicon.
-        process_arch = host
         if subprocess.check_output(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], text=True).strip() == "1":
             host = "arm64"
-        for key, binary in binaries.items():
+    target = host
+    for key, binary in binaries.items():
+        arch = host
+        if sys.platform == "darwin":
             slices = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
             arch = process_arch if process_arch in slices else slices[0]
-            if key == "base" and arch != target:
-                parser.error("base and candidate must target the same architecture")
-            target = arch
+        elif sys.platform.startswith("linux"):
+            try:
+                arch = elf_arch(binary)
+            except ValueError as error:
+                parser.error(str(error))
+        if key == "base" and arch != target:
+            parser.error("base and candidate must target the same architecture")
+        target = arch
     translated = target != host
     report.update(timestamp=datetime.now(timezone.utc).isoformat(), commit=os.getenv("GITHUB_SHA", "local"),
                   host_arch=host, target_arch=target, translated=translated,
