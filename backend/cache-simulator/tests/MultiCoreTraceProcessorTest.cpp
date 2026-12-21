@@ -79,6 +79,40 @@ void test_suggestions_follow_evidence() {
   assert(compact.str().find("0x1040") != std::string::npos);
 }
 
+void test_sharing_examples_and_counts() {
+  MultiCoreTraceProcessor processor(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+  processor.process(*parse_trace_event("P0 0x1004 64 hint.c:1 T1"));
+  processor.process(*parse_trace_event("S 0x1004 4 write.c:2 T2"));
+  assert(processor.get_stats().false_sharing_events == 0);
+  assert(processor.get_stats().coherence_invalidations == 1);
+
+  MultiCoreCacheSystem cache(2, make_test_l1_config(), make_test_l2_config(), make_test_l3_config());
+  cache.read(0, 1, "read.c", 1);
+  cache.read(0, 2, "read.c", 2);
+  cache.write(4, 2, "write.c", 3);
+  std::ostringstream json;
+  JsonOutput::write_false_sharing(json, cache);
+  assert(json.str().find(R"("threadId": 2, "offset": 4, "isWrite": true, "file": "write.c", "line": 3, "count": 2)") != std::string::npos);
+
+  for (int i = 0; i < 63; ++i) cache.read(64, 1, "init.c", 1);
+  cache.read(64, 2, "init.c", 2);
+  cache.write(68, 2, "overflow.c", 4);
+  cache.read(72, 3, "read.c", 3);
+  for (int i = 2; i < 5000; ++i) {
+    cache.read(i * 64, 1);
+    cache.write(i * 64 + 4, 2);
+  }
+  auto stats = cache.get_stats();
+  assert(stats.false_sharing_events == 5000);
+  unsigned sites = 0;
+  bool overflow = false;
+  for (const auto &s : OptimizationSuggester::analyze(cache, {}, stats)) {
+    if (s.type == "false_sharing") ++sites;
+    overflow |= s.location == "overflow.c:4";
+  }
+  assert(sites == 3 && overflow);
+}
+
 void test_same_offset_is_not_false_sharing() {
   MultiCoreTraceProcessor processor(2, make_test_l1_config(),
                                     make_test_l2_config(),
@@ -215,6 +249,7 @@ int main() {
   std::cout << "=== Multi-Core Trace Processor Tests ===\n\n";
 
   test_false_sharing_preserves_byte_offsets();
+  test_sharing_examples_and_counts();
   test_suggestions_follow_evidence();
   test_same_offset_is_not_false_sharing();
   test_false_sharing_history_is_sampled_and_counted();

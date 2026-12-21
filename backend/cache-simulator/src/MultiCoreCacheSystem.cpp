@@ -108,13 +108,14 @@ void MultiCoreCacheSystem::LineHistory::record(
       auto &last = samples.back();
       const auto tid = replace ? last.thread_id : thread;
       auto [it, inserted] = overflow->try_emplace(tid);
-      if (inserted) {
+      // Keep a write visible even when earlier reads occupied this slot.
+      const auto count = inserted ? 1 : it->second.repeats + 1;
+      if (inserted || (!it->second.is_write && (replace ? last.is_write : write))) {
         it->second = replace
             ? FalseSharingEvent(0, last.file, last.line, tid, last.is_write, last.byte_offset)
             : FalseSharingEvent(0, std::string(file), line, tid, write, offset);
-      } else {
-        ++it->second.repeats;
       }
+      it->second.repeats = count;
       if (!replace) return;
       if (--last.repeats == 0) samples.pop_back();
     }
@@ -199,20 +200,23 @@ MultiCoreAccessResult MultiCoreCacheSystem::read(uint64_t address,
                                                  uint32_t thread_id,
                                                  std::string_view file,
                                                  uint32_t line) {
-  return access(address, thread_id, false, file, line);
+  return access(address, thread_id, Access::Read, file, line);
 }
 
 MultiCoreAccessResult MultiCoreCacheSystem::write(uint64_t address,
                                                   uint32_t thread_id,
                                                   std::string_view file,
                                                   uint32_t line) {
-  return access(address, thread_id, true, file, line);
+  return access(address, thread_id, Access::Write, file, line);
 }
 
 MultiCoreAccessResult MultiCoreCacheSystem::access(
-    uint64_t address, uint32_t thread, bool write, std::string_view file, uint32_t line) {
+    uint64_t address, uint32_t thread, Access kind, std::string_view file, uint32_t line) {
   const int core = get_core_for_thread(thread);
-  auto *history = track_access_for_false_sharing(address, thread, write, file, line);
+  const bool write = kind == Access::Write;
+  // A prefetch can acquire a copy, but it has no demand byte offset.
+  auto *history = kind == Access::Prefetch ? nullptr :
+      track_access_for_false_sharing(address, thread, write, file, line);
   dtlbs[core]->access(address);
 
   const auto addr = get_line_address(address);
@@ -297,6 +301,7 @@ MultiCoreCacheSystem::get_false_sharing_reports(bool compact) const {
     auto it = line_accesses.find(line_addr);
     if (it != line_accesses.end()) {
       report.total_accesses = it->second.total_accesses;
+      report.invalidation_count = it->second.invalidating_writes;
       if (it->second.overflow) {
         for (const auto &entry : *it->second.overflow) {
           report.overflow.push_back(entry.second);

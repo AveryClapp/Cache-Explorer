@@ -49,7 +49,7 @@ void MultiCoreTraceProcessor::process(const TraceEvent &event) {
     if (event.is_branch || event.is_icache) return;
     const auto line_size = cache.get_line_size();
     if (event.is_prefetch) {
-        cache.read(accesses.prefetch(event.address, line_size), event.thread_id, event.file, event.line);
+        cache.prefetch(accesses.prefetch(event.address, line_size), event.thread_id);
         return;
     }
     accesses.process(event, line_size, [&](const CacheLineAccess &line) {

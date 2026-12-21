@@ -123,7 +123,8 @@ private:
   // Track prefetched addresses per core to measure usefulness
   std::vector<std::unordered_set<uint64_t>> prefetched_addresses_per_core;
 
-  MultiCoreAccessResult access(uint64_t address, uint32_t thread, bool write,
+  enum class Access { Read, Write, Prefetch };
+  MultiCoreAccessResult access(uint64_t address, uint32_t thread, Access kind,
                                std::string_view file, uint32_t line);
   int get_core_for_thread(uint32_t thread_id);
 
@@ -144,6 +145,10 @@ public:
                        const CacheConfig &l3_cfg,
                        PrefetchPolicy pf_policy = PrefetchPolicy::NONE,
                        int pf_degree = 2);
+
+  void prefetch(uint64_t address, uint32_t thread_id) {
+    access(address, thread_id, Access::Prefetch, {}, 0);
+  }
 
   MultiCoreAccessResult read(uint64_t address, uint32_t thread_id,
                               std::string_view file = "", uint32_t line = 0);

@@ -712,7 +712,13 @@ void JsonOutput::write_false_sharing(std::ostream& out,
         std::unordered_map<uint32_t, Samples> by_thread;
         history.for_each_sample([&](const auto& a) {
             auto& sample = by_thread[a.thread_id];
-            if (!sample.count) sample = {a.file, a.line, a.byte_offset, a.is_write};
+            // Prefer a write and, for equal access types, a different offset
+            // from the first thread. Counts include every recorded access.
+            const auto& first = history.samples.front();
+            const bool differs = a.thread_id != first.thread_id && a.byte_offset != first.byte_offset;
+            if (!sample.count || (a.is_write && !sample.is_write) ||
+                (a.is_write == sample.is_write && differs && sample.byte_offset == first.byte_offset))
+                sample = {a.file, a.line, a.byte_offset, a.is_write, sample.count};
             sample.count += a.repeats;
         });
 

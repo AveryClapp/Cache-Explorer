@@ -1,5 +1,4 @@
 #include "include/OptimizationSuggester.hpp"
-#include <sstream>
 #include <unordered_set>
 
 std::vector<OptimizationSuggestion>
@@ -12,18 +11,15 @@ OptimizationSuggester::analyze(const MultiCoreCacheSystem &cache,
   // Offset samples do not establish object boundaries, overlap or a padding size.
   // Keep one suggestion per source site. The sharing report retains each address.
   std::unordered_set<std::string> sites;
-  cache.for_each_sharing_line([&](uint64_t address, const auto &history) {
+  cache.for_each_sharing_line([&](uint64_t, const auto &history) {
     std::string location;
-    for (const auto &a : history.samples) {
-      if (a.file.empty() || (!a.is_write && !location.empty())) continue;
+    bool writer = false;
+    history.for_each_sample([&](const auto &a) {
+      if (writer || a.file.empty() || (!a.is_write && !location.empty())) return;
       location = a.file + ":" + std::to_string(a.line);
-      if (a.is_write) break;
-    }
-    if (location.empty()) {
-      std::ostringstream hex;
-      hex << "0x" << std::hex << address;
-      location = hex.str();
-    }
+      writer = a.is_write;
+    });
+    if (location.empty()) location = "shared cache lines";
     if (!sites.insert(location).second) return;
     suggestions.push_back({
         "false_sharing", "medium", location,
