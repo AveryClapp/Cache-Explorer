@@ -7,6 +7,7 @@
 #include <charconv>
 #include <iostream>
 #include <map>
+#include <tuple>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -27,7 +28,9 @@ struct Options {
   std::string layout = "PE,PE";
   unsigned local = 180, remote = 300, buffers = 0;
   bool speculative = false, wrong_path = false;
-  bool interleave = false;
+  bool interleave = false, learn = false;
+  std::string scheduler = "round-robin";
+  unsigned peak_mbps = 0;
   std::map<uint32_t, unsigned> pins;
   // One-based event -> destination core for the thread issuing that event.
   std::map<unsigned, unsigned> moves;
@@ -39,6 +42,7 @@ struct Options {
       const std::string option = argv[i];
       if (option == "--speculative-prefetches") speculative = true;
       else if (option == "--wrong-path-prefetches") speculative = wrong_path = true;
+      else if (option == "--learn-wrong-path") speculative = wrong_path = learn = true;
       else if (option == "--interleave") interleave = true;
       else if (i + 1 >= argc) throw std::invalid_argument("expected option value");
       else if (option == "--p-l1-kib" || option == "--e-l1-kib") {
@@ -46,6 +50,8 @@ struct Options {
         if (size & (size - 1)) throw std::invalid_argument("L1 KiB must be a power of two");
         (option == "--p-l1-kib" ? p_kib : e_kib) = size;
       }
+      else if (option == "--scheduler") scheduler = argv[++i];
+      else if (option == "--peak-mbps") peak_mbps = number(argv[++i], 1000000000);
       else if (option == "--predictor") policy = argv[++i];
       else if (option == "--window") window = number(argv[++i], 2000000);
       else if (option == "--pin" || option == "--move") {
@@ -66,6 +72,10 @@ struct Options {
       else if (option == "--combine-stores") buffers = number(argv[++i], 8);
       else throw std::invalid_argument("unknown option");
     }
+    if (scheduler != "round-robin" && scheduler != "performance" && scheduler != "efficiency")
+      throw std::invalid_argument("unknown scheduler");
+    if (learn && window) throw std::invalid_argument("learned speculation uses one candidate");
+    if (peak_mbps && !elapsed_ns) throw std::invalid_argument("peak MB/s requires --elapsed-ns");
     if ((p_pj == 0) != (e_pj == 0))
       throw std::invalid_argument("specify both per-access energy assumptions");
     if (layout.empty() || layout.size() > 63 || layout.front() == ',' || layout.back() == ',' ||
@@ -126,7 +136,7 @@ public:
 };
 
 struct Core {
-  unsigned socket;
+  unsigned socket, assigned = 0;
   char kind;
   CacheLevel l1;
   std::optional<CacheLevel> demand_only;
@@ -167,7 +177,12 @@ class Study {
   std::vector<Socket> sockets;
   // A trace thread's immediately following candidate fills belong to its branch.
   BranchPredictor predictor;
+  using Edge = std::tuple<uint32_t, uint64_t, bool>;
+  // Learn only from prior loads. Stop admitting new edges at the budget.
+  std::map<Edge, uint64_t> successor;
+  uint64_t inferred = 0, skipped = 0;
   struct Thread {
+    std::optional<Edge> training;
     std::optional<unsigned> core, remaining;
     unsigned initial = 0;
   };
@@ -178,10 +193,20 @@ class Study {
   std::unordered_map<uint64_t, unsigned> page_home;
   uint64_t lines = 0;
 
+  unsigned next_core() const {
+    if (opt.scheduler == "round-robin") return placed % cores.size();
+    const char preferred = opt.scheduler == "performance" ? 'P' : 'E';
+    auto rank = [preferred](const Core &c) { return std::pair{c.assigned, c.kind != preferred}; };
+    return std::min_element(cores.begin(), cores.end(), [&](const Core &a, const Core &b) {
+      return rank(a) < rank(b);
+    }) - cores.begin();
+  }
+
   Core &core_for(uint32_t id, Thread &thread) {
     if (!thread.core) {
       const auto pin = opt.pins.find(id);
-      thread.initial = pin == opt.pins.end() ? placed % cores.size() : pin->second;
+      thread.initial = pin == opt.pins.end() ? next_core() : pin->second;
+      ++cores[thread.initial].assigned;
       thread.core = thread.initial;
       ++placed;
     }
@@ -213,6 +238,9 @@ public:
       cores[*thread.core].stores.flush();
       // Preserve the branch association but squash pending speculation.
       if (thread.remaining) thread.remaining = 0;
+      thread.training.reset();
+      --cores[*thread.core].assigned;
+      ++cores[move->second].assigned;
       thread.core = move->second;
       migrations.push_back({sequence, event.thread_id, move->second});
     }
@@ -221,10 +249,34 @@ public:
       if (event.is_branch) {
         if (event.size > 1) throw std::invalid_argument("branch outcome must be zero or one");
         const bool wrong = predictor.predict_and_update(event.branch_id, event.branch_taken, event.branch_backward);
+        if (opt.learn) {
+          thread.training.emplace(event.thread_id, event.branch_id, event.branch_taken);
+          if (wrong && thread.core) {
+            auto prior = successor.find({event.thread_id, event.branch_id, !event.branch_taken});
+            if (prior != successor.end()) {
+              TraceEvent candidate;
+              candidate.address = prior->second;
+              candidate.is_prefetch = true;
+              visit(candidate, cores[*thread.core]);
+              ++inferred;
+            }
+          }
+          return;
+        }
         thread.remaining = wrong ? (opt.window ? opt.window : 2000000) : 0;
         return;
       }
+      if (thread.training) {
+        if (!event.is_write && !event.is_prefetch && !event.is_memset && !event.is_memcpy &&
+            !event.is_memmove && !event.is_rmw && !event.is_cmpxchg) {
+          if (successor.size() < 4096 || successor.count(*thread.training))
+            successor[*thread.training] = event.address;
+          else ++skipped;
+        }
+        thread.training.reset();
+      }
       if (event.is_prefetch) {
+        if (opt.learn) throw std::invalid_argument("learned candidates require a trace without hints");
         if (!thread.remaining) throw std::invalid_argument("candidate fill requires a preceding branch");
         // Keep thread placement identical regardless of branch outcome.
         if (!*thread.remaining) { core_for(event.thread_id, thread); return; }
@@ -235,6 +287,11 @@ public:
     if (event.is_cmpxchg) throw std::invalid_argument("compare-exchange outcome is absent from this trace");
     auto &core = core_for(event.thread_id, thread);
     if (event.is_prefetch && !opt.speculative) return;
+    visit(event, core);
+  }
+
+private:
+  void visit(const TraceEvent &event, Core &core) {
     auto access = [&](uint64_t address, bool write) {
       // The trace size is a hint for prefetch records, not a demand byte range.
       MemoryAccess range{address, event.is_prefetch ? 1u : event.size, write};
@@ -305,6 +362,7 @@ public:
     access(event.address, event.is_write || event.is_memcpy || event.is_memset || event.is_memmove);
   }
 
+public:
   void report(bool matched_end, bool unsampled) {
     if (migrations.size() != opt.moves.size()) throw std::invalid_argument("move beyond end of trace");
     if (!lines) throw std::invalid_argument("expected data accesses or explicit fills");
@@ -321,7 +379,10 @@ public:
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
               << ",\"candidateWindow\":" << opt.window;
     if (opt.wrong_path) std::cout << ",\"predictor\":\"" << opt.policy << "\",\"mispredictions\":" << predictor.stats().mispredictions;
-    std::cout << ",\"cores\":[";
+    if (opt.learn) std::cout << ",\"inferredCandidates\":" << inferred << ",\"skippedTraining\":" << skipped;
+    const bool timed = opt.elapsed_ns && matched_end && unsampled;
+    uint64_t reads = 0, writes = 0;
+    std::cout << ",\"scheduler\":\"" << opt.scheduler << "\",\"cores\":[";
     for (auto &c : cores) {
       auto &stores = c.stores;
       stores.flush();
@@ -339,7 +400,9 @@ public:
                 << ",\"displacedDemandLines\":" << c.displaced << ",\"storeFragments\":" << stores.fragments
                 << ",\"flushes\":" << stores.flushes << ",\"fullLines\":" << stores.full
                 << ",\"mergedFragments\":" << merged;
-      if (opt.elapsed_ns && matched_end && unsampled)
+      reads += (c.misses + c.issued) * 64;
+      writes += (c.dirty_evictions + c.peer_writebacks) * 64;
+      if (timed)
         std::cout << ",\"transferGBps\":" << (c.misses + c.issued + c.dirty_evictions + c.peer_writebacks)*64.0 / opt.elapsed_ns;
       if (stores.fragments) {
         std::cout << ",\"coalescingFraction\":" << double(merged) / stores.fragments
@@ -349,7 +412,17 @@ public:
                                    << ",\"addedDemandMisses\":" << c.added_misses;
       std::cout << '}';
     }
-    std::cout << "],\"coreTypes\":[";
+    std::cout << "],\"traffic\":{\"readBytes\":" << reads << ",\"writeBytes\":" << writes;
+    if (writes) std::cout << ",\"readWriteRatio\":" << double(reads) / writes;
+    if (timed) {
+      const double gbps = double(reads + writes) / opt.elapsed_ns;
+      std::cout << ",\"transferGBps\":" << gbps;
+      if (opt.peak_mbps) {
+        const double peak = opt.peak_mbps / 1000.0;
+        std::cout << ",\"peakGBps\":" << peak << ",\"utilization\":" << gbps / peak;
+      }
+    }
+    std::cout << "},\"coreTypes\":[";
     for (char kind : {'P', 'E'}) {
       uint64_t accesses = 0, misses = 0, count = 0;
       for (const auto &c : cores) if (c.kind == kind) {
@@ -363,7 +436,7 @@ public:
       if (opt.p_pj) {
         const auto cost = kind == 'P' ? opt.p_pj : opt.e_pj;
         std::cout << ",\"assumedPjPerAccess\":" << cost << ",\"accessEnergyPj\":" << accesses * cost;
-        if (opt.elapsed_ns && matched_end && unsampled) std::cout << ",\"accessPowerMw\":" << double(accesses * cost) / opt.elapsed_ns;
+        if (timed) std::cout << ",\"accessPowerMw\":" << double(accesses * cost) / opt.elapsed_ns;
       }
       std::cout << '}';
     }
@@ -371,7 +444,7 @@ public:
     for (const auto &s : sockets) {
       if (&s != sockets.data()) std::cout << ',';
       std::cout << "{\"localBytes\":" << s.local*64 << ",\"crossSocketBytes\":" << s.remote*64;
-      if (opt.elapsed_ns && matched_end && unsampled) std::cout << ",\"intervalNs\":" << opt.elapsed_ns << ",\"demandGBps\":"
+      if (timed) std::cout << ",\"intervalNs\":" << opt.elapsed_ns << ",\"demandGBps\":"
                                     << (s.local + s.remote) * 64.0 / opt.elapsed_ns;
       std::cout << '}';
     }

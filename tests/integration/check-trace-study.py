@@ -143,4 +143,22 @@ assert switched["cores"][1]["misses"] == 1 and not switched["cores"][1]["specula
 peer = study(demand.replace("L", "S") + demand.replace("T1", "T2") + evict,
              "--layout", "PE", "--speculative-prefetches")["cores"][0]
 assert peer["peerWritebackBytes"] == 64 and not peer["dirtyEvictionBytes"]
+assert study(trace, "--layout", "EP", "--scheduler", "performance")["threads"][0]["core"] == 1
+assert study(trace, "--layout", "PE", "--scheduler", "efficiency")["threads"][0]["core"] == 1
+assert study(trace, "--pin", "2:1", "--layout", "EP", "--scheduler", "performance")["threads"][1]["core"] == 0
+study(trace, "--scheduler", "bad", error=True)
+study(trace, "--peak-mbps", "100", error=True)
+opts = ("--elapsed-ns", "128", "--peak-mbps", "2000")
+traffic = study(header + closed, *opts)["traffic"]
+assert traffic == dict(readBytes=192, writeBytes=64, readWriteRatio=3, transferGBps=2, peakGBps=2, utilization=1)
+assert "utilization" not in study(closed, *opts)["traffic"]
+infer = ("--learn-wrong-path", "--predictor", "static-not-taken")
+cold = "B 0x80 1 a.c:1 T1\nL 0x0 4 a.c:2 T1\n"
+assert study(cold, *infer)["inferredCandidates"] == 0
+history = "B 0x80 0 a.c:1 T1\nL 0x0 4 a.c:2 T1\n"
+history += "".join(f"L {4096*i:#x} 4 a.c:2 T1\n" for i in range(1, 9))
+learned = study(history + cold, *infer)
+assert learned["inferredCandidates"] == learned["cores"][0]["savedDemandMisses"] == 1
+assert study(history + cold.replace("T1", "T2"), *infer)["inferredCandidates"] == 0
+study(trace, *infer, error=True)
 print("Trace study checks passed")

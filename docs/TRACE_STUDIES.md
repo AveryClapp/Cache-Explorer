@@ -12,7 +12,12 @@ backend/cache-simulator/build/hardware-explorer-study --layout PP,EE --local 180
 
 Compare two placements by repeating the command with `--pin 2:1 --pin 3:0`.
 The first number is a trace thread ID. The second is the zero-based core
-index across all sockets. Other threads retain their original assignment.
+index across all sockets. The default scheduler uses round-robin order.
+With `--scheduler performance` or `--scheduler efficiency` the next unpinned
+thread goes to a core with the fewest assigned threads. Ties prefer P or E
+respectively, then layout order. Pins and migrations contribute to occupancy.
+Threads remain assigned through trace end. This is a placement policy, not
+an OS scheduling trace.
 Duplicate thread bindings, missing threads and unknown cores are rejected.
 To migrate the thread issuing event 20 to core 1, use `--move 20:1`.
 Events are one-based and include instructions and branches. The thread must
@@ -94,3 +99,21 @@ per demand line access. Counts times those coefficients give access energy
 per core class. Dividing picojoules by nanoseconds yields milliwatts.
 These estimates omit idle, compute, shared fabric and DRAM costs. No coefficient
 is inferred from a CPU name. Change one input at a time and document its source.
+
+## Inferred speculation and traffic
+
+With `--learn-wrong-path --predictor gshare`, omit explicit prefetch records.
+For each branch outcome in a thread, remember the first ordinary load when
+it is the next data record. A misprediction can issue one candidate using
+the last observed address on the predicted edge. No future data is consulted.
+A new branch supersedes training and a migration discards pending training.
+The first 4,096 edges are tracked. `skippedTraining` counts dropped updates.
+Compare `inferredCandidates` with fills and saved or added misses. A predicted
+address may already be resident. These are counterfactuals, not observed loads.
+
+`traffic` adds demand and speculative fills as reads and dirty evictions
+and peer writebacks as writes. Read/write ratio is omitted without writes.
+For a complete unsampled capture, `--elapsed-ns 500000 --peak-mbps 51200`
+divides the transfer rate by an assumed 51.2 GB/s. Utilization can exceed
+one when the assumptions disagree. Mean bandwidth cannot prove saturation
+or identify short bursts.
