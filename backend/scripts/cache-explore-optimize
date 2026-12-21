@@ -92,8 +92,9 @@ def match(outer, source, *, interchanged=False):
     offset = assign["range"]["begin"].get("offset")
     if offset is not None:
         end = assign["range"]["end"]
+        end = end.get("expansionLoc", end)
         if "offset" not in end or "tokLen" not in end:
-            return
+            return spans, (rows, cols, None)
         finish = end["offset"] + end["tokLen"]
         prefix = source[source.rfind(b"\n", 0, offset)+1:offset]
         suffix = source[finish:].split(b"\n", 1)[0]
@@ -162,7 +163,11 @@ def main():
     if args.verify_trusted:
         # Debug locations have to refer to the same physical source lines.
         joined = re.sub(rb"\\[ \t]*\r?\n", b"", source)
-        if re.search(rb"(?:#|%:|\?\?=)\s*(?:line\b|\d)", re.sub(rb"/\*.*?\*/", b" ", joined, flags=re.S)):
+        # Comments are whitespace around directives. Preserve quoted fields
+        # so a literal like "/*" cannot hide a directive on a later line.
+        tokens = rb"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?\*/"""
+        clean = re.sub(tokens, lambda m: m[1] or b" ", joined, flags=re.S)
+        if re.search(rb"^\s*(?:#|%:|\?\?=)\s*(?:line\b|\d)", clean, re.M):
             raise ValueError("verification requires unmapped source lines")
     edits = {}
     for ((a, b), (c, d)), bounds in loops(path, source):

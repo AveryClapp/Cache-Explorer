@@ -60,6 +60,9 @@ void unused(void) {
     source.write_text(dead.replace("  printf", "  }\n#line 16\n  printf"))
     remapped = subprocess.run([command, "optimize", source, "--verify-trusted"], text=True, capture_output=True)
     assert remapped.returncode and "unmapped source" in remapped.stderr, remapped.stderr
+    source.write_text('#define OFFSET 1\n' + example.replace("i + j;", "i + j + OFFSET;").replace("%d", "%#08x"))
+    macro = subprocess.check_output([command, "optimize", source, "--verify-trusted"], text=True)
+    assert json.loads(macro.splitlines()[-1])["stdoutMatched"]
     expected = source.with_suffix(".stdout")
     for code, output, status in [(0, "ok", True), (200, "ok", False), (0, "wrong", False)]:
         expected.write_text(output + "\n")
