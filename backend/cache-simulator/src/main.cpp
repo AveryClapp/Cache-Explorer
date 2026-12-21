@@ -514,6 +514,7 @@ static int run_simulator(int argc, char *argv[]) {
       }
 
       event_count++;
+      if (trace_parser.manifest().function_tags) event.decode_function_tag();
       processor.process(event);
       batch_count++;
 
@@ -580,6 +581,7 @@ static int run_simulator(int argc, char *argv[]) {
     }
   }
 
+  if (trace_parser.manifest().function_tags) events.enable_function_tags();
   if (opts.cache_segments && has_code_locations) {
     std::cerr << "Warning: segment caching is disabled for attributed traces "
                  "to preserve per-code-location metrics.\n";

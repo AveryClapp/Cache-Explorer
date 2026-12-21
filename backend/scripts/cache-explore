@@ -304,7 +304,7 @@ usage() {
 
 OPT_LEVEL="-O0"
 INPUT_FILES=()  # Array to collect multiple input files
-CUSTOM_CONFIG_ARGS=""  # Custom cache config args to pass to cache-sim
+CUSTOM_CONFIG_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -341,13 +341,8 @@ while [[ $# -gt 0 ]]; do
     --cache-segments) CACHE_SEGMENTS="--cache-segments"; shift ;;
     --instrument-only) INSTRUMENT_ONLY+=("$2"); shift 2 ;;
     --exclude) EXCLUDE_PATTERNS+=("$2"); shift 2 ;;
-    --l1-size) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l1-size $2"; shift 2 ;;
-    --l1-assoc) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l1-assoc $2"; shift 2 ;;
-    --l1-line) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l1-line $2"; shift 2 ;;
-    --l2-size) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l2-size $2"; shift 2 ;;
-    --l2-assoc) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l2-assoc $2"; shift 2 ;;
-    --l3-size) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l3-size $2"; shift 2 ;;
-    --l3-assoc) CUSTOM_CONFIG_ARGS="$CUSTOM_CONFIG_ARGS --l3-assoc $2"; shift 2 ;;
+    --l1-size|--l1-assoc|--l1-line|--l2-size|--l2-assoc|--l3-size|--l3-assoc)
+      CUSTOM_CONFIG_ARGS+=("$1" "$2"); shift 2 ;;
     -O*) OPT_LEVEL="$1"; shift ;;
     -D) DEFINES+=("-D$2"); shift 2 ;;
     -D*) DEFINES+=("$1"); shift ;;
@@ -405,11 +400,15 @@ if [[ -n "$FUNCTIONS" && ( -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" || "$INPUT_F
   echo "--functions requires C/C++ batch JSON" >&2
   exit 2
 fi
+if [[ -n "$FUNCTIONS" ]]; then FUNCTION_ARGS=(--function-trace); fi
 if (( ${#TIMELINE[@]} )) && [[ -z "$JSON_OUTPUT" || -n "$STREAM_OUTPUT" ]]; then
   echo "Cycle intervals require --json without streaming" >&2
   exit 2
 fi
-"$CACHE_SIM" --config "$CONFIG" "${TIMELINE[@]}" $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" "${PREFETCH_ARGS[@]}" --check-config
+# Validate and execute exactly the same model settings in every backend.
+SIM_ARGS=(--config "$CONFIG" "${TIMELINE[@]}" "${FUNCTION_ARGS[@]}"
+          "${CUSTOM_CONFIG_ARGS[@]}" "${LAB_ARGS[@]}" "${PREFETCH_ARGS[@]}" $CACHE_SEGMENTS $FAST_MODE)
+"$CACHE_SIM" "${SIM_ARGS[@]}" --check-config
 
 # Check dependencies - resolve pass (supports local build, cached, or download)
 if ! resolve_pass; then
@@ -455,14 +454,8 @@ case "$EXT" in
     COMPILER="rustc"
     ;;
   zig)
-    # Delegate to cache-explore-zig wrapper with reconstructed args
-    ZIG_ARGS=("$INPUT_FILE" "${TIMELINE[@]}")
-    [[ -n "$CONFIG" ]] && ZIG_ARGS+=(--config "$CONFIG")
-    [[ -n "$JSON_OUTPUT" ]] && ZIG_ARGS+=("$JSON_OUTPUT")
-    [[ -n "$STREAM_OUTPUT" ]] && ZIG_ARGS+=("$STREAM_OUTPUT")
-    [[ -n "$VERBOSE" ]] && ZIG_ARGS+=("$VERBOSE")
-    [[ -n "$FAST_MODE" ]] && ZIG_ARGS+=("$FAST_MODE")
-    exec "$SCRIPT_DIR/cache-explore-zig" "${ZIG_ARGS[@]}"
+    exec "$SCRIPT_DIR/cache-explore-zig" "$INPUT_FILE" --sample "$SAMPLE_RATE" --limit "$EVENT_LIMIT" \
+      "${SIM_ARGS[@]}" $JSON_OUTPUT $STREAM_OUTPUT $VERBOSE
     ;;
   *)
     echo "Error: Unsupported file extension: .$EXT"
@@ -528,7 +521,6 @@ instrumentation_filters() {
 instrumentation_filters
 if [[ -n "$FUNCTIONS" ]]; then
   PASS_ENV+=("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS=1")
-  FUNCTION_ARGS=(--function-trace)
 fi
 
 # Compile based on language
@@ -650,16 +642,13 @@ cleanup_intermediates
 # Always emit stage markers to stderr (server parses these for progress)
 echo "[2/2] Simulating cache behavior..." >&2
 
-TRACE_END_ARG="--expect-trace-end"
+SIM_ARGS+=(--expect-trace-end)
 set +e
-if [[ -n "$STREAM_OUTPUT" ]]; then
-  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $STREAM_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS
-  PIPE_CODES=("${PIPESTATUS[@]}")
-elif [[ -n "$JSON_OUTPUT" ]]; then
-  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" --config "$CONFIG" "${TIMELINE[@]}" "${FUNCTION_ARGS[@]}" $VERBOSE $JSON_OUTPUT "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}" | enrich_json_output simulated
+if [[ -n "$JSON_OUTPUT" && -z "$STREAM_OUTPUT" ]]; then
+  run_trace "$BINARY" | "${REPLAY[@]}" "$CACHE_SIM" "${SIM_ARGS[@]}" $VERBOSE --json | enrich_json_output simulated
   PIPE_CODES=("${PIPESTATUS[@]}")
 else
-  run_trace "$BINARY" | "$CACHE_SIM" --config "$CONFIG" $VERBOSE "${PREFETCH_ARGS[@]}" $FAST_MODE $TRACE_END_ARG $CACHE_SEGMENTS $CUSTOM_CONFIG_ARGS "${LAB_ARGS[@]}"
+  run_trace "$BINARY" | "$CACHE_SIM" "${SIM_ARGS[@]}" $VERBOSE $STREAM_OUTPUT
   PIPE_CODES=("${PIPESTATUS[@]}")
 fi
 set -e

@@ -43,6 +43,7 @@ struct TraceEnd {
 
 struct TraceManifest {
   uint32_t version = 1;
+  bool function_tags = false;
   std::optional<TraceCapture> capture;
   std::optional<TraceEnd> end;
   std::vector<TraceImage> images;

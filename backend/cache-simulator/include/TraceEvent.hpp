@@ -34,7 +34,18 @@ struct TraceEvent : TraceOperation {
   std::string file;
   uint32_t line = 0;
   uint32_t thread_id = 1;
-  uint64_t function_id = 0;  // Opt-in local LLVM batch attribution
+  uint64_t function_id = 0;
+  void decode_function_tag() {
+    function_id = 0;
+    if (file.size() < 18 || file[0] != '@' || file[17] != '@') return;
+    uint64_t id;
+    const auto end = file.data() + 17;
+    const auto parsed = std::from_chars(file.data() + 1, end, id, 16);
+    if (parsed.ec == std::errc{} && parsed.ptr == end) {
+      function_id = id;
+      file.erase(0, 18);
+    }
+  }
 
   // Binary-attribution extensions. code_address is a process-local capture PC
   // and must be normalized before export. code_site_id refers to a v2 trace
@@ -84,6 +95,7 @@ inline std::optional<UInt> trace_number(std::string_view token, int base) {
 }
 
 inline std::optional<uint32_t> parse_trace_u32(std::string_view token) {
+  if (token.size() == 1 && token[0] >= '0' && token[0] <= '9') return token[0] - '0';
   return trace_number<uint32_t>(token, 10);
 }
 
@@ -135,8 +147,8 @@ inline constexpr uint32_t max_trace_access_bytes = 1024 * 1024;
 
 // Zero address width denotes the permissive v1 format. V2 validates the
 // mandatory location, thread, extent and portable extensions as it decodes.
-inline std::optional<TraceEvent> parse_trace_event(std::string_view input,
-                                                  unsigned address_width = 0) {
+inline bool decode_trace_event(std::string_view input, unsigned address_width,
+                               std::optional<TraceEvent> &output) {
   auto next = [&]() -> std::string_view {
     const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     while (!input.empty() && space(input.front())) input.remove_prefix(1);
@@ -148,10 +160,10 @@ inline std::optional<TraceEvent> parse_trace_event(std::string_view input,
   };
 
   const auto tag = next();
-  if (tag.empty()) return std::nullopt;
+  if (tag.empty()) return false;
   const bool hint = tag.size() == 2 && tag[0] == 'P' && tag[1] >= '0' && tag[1] <= '3';
-  if (address_width && tag.size() != 1 && !hint) return std::nullopt;
-  TraceEvent event;
+  if (address_width && tag.size() != 1 && !hint) return false;
+  TraceEvent &event = output.emplace();
   switch (tag.front()) {
   case 'L': case 'l': case 'R': case 'r': break;
   case 'S': case 's': event.is_write = true; break;
@@ -169,7 +181,7 @@ inline std::optional<TraceEvent> parse_trace_event(std::string_view input,
   case 'M': event.is_memcpy = event.is_write = true; break;
   case 'O': event.is_memmove = event.is_write = true; break;
   case 'B': event.is_branch = true; break;
-  default: return std::nullopt;
+  default: return false;
   }
 
   // V1 formatted extraction allowed a leading plus on addresses and sizes.
@@ -179,15 +191,15 @@ inline std::optional<TraceEvent> parse_trace_event(std::string_view input,
     return token;
   };
   const auto address = parse_trace_u64(number(), 16);
-  if (!address) return std::nullopt;
+  if (!address) return false;
   event.address = *address;
   if (event.is_memcpy || event.is_memmove) {
     const auto source = parse_trace_u64(number(), 16);
-    if (!source) return std::nullopt;
+    if (!source) return false;
     event.src_address = *source;
   }
   const auto size = parse_trace_u32(number());
-  if (!size) return std::nullopt;
+  if (!size) return false;
   event.size = *size;
   if (event.is_branch) {
     event.branch_id = event.address;
@@ -195,31 +207,37 @@ inline std::optional<TraceEvent> parse_trace_event(std::string_view input,
   }
   if (address_width) {
     if (event.is_branch ? *size > 1 : (*size == 0 || *size > max_trace_access_bytes))
-      return std::nullopt;
+      return false;
     const uint64_t maximum = address_width == 32 ? UINT32_MAX : UINT64_MAX;
     const uint64_t last_start = maximum - (event.is_branch ? 0 : *size - 1);
-    if (event.address > last_start || event.src_address > last_start) return std::nullopt;
+    if (event.address > last_start || event.src_address > last_start) return false;
   }
 
   const auto location = next();
   const auto colon = location.rfind(':'); // Preserve Windows drive prefixes.
-  if (address_width && (colon == 0 || colon == location.npos)) return std::nullopt;
+  if (address_width && (colon == 0 || colon == location.npos)) return false;
   event.file = location.substr(0, colon);
   if (colon != location.npos) {
     const auto line = parse_trace_u32(location.substr(colon + 1));
-    if (!line) return std::nullopt;
+    if (!line) return false;
     event.line = *line;
   }
   if (address_width) {
     auto thread = next();
     if (thread.size() < 2 || thread.front() != 'T' || !parse_trace_extension(thread, event))
-      return std::nullopt;
+      return false;
   }
   for (auto token = next(); !token.empty(); token = next()) {
-    if (address_width && token.front() != 'K' && token.front() != 'D') return std::nullopt;
-    if (!parse_trace_extension(token, event)) return std::nullopt;
+    if (address_width && token.front() != 'K' && token.front() != 'D') return false;
+    if (!parse_trace_extension(token, event)) return false;
     if (address_width && token.front() == 'K' &&
-        (token.size() == 1 || event.code_site_id.value_or(0) == 0)) return std::nullopt;
+        (token.size() == 1 || event.code_site_id.value_or(0) == 0)) return false;
   }
+  return true;
+}
+
+inline std::optional<TraceEvent> parse_trace_event(std::string_view input, unsigned address_width = 0) {
+  std::optional<TraceEvent> event;
+  if (!decode_trace_event(input, address_width, event)) event.reset();
   return event;
 }

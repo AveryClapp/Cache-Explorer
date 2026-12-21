@@ -14,7 +14,8 @@ CACHE_SIM="${CACHE_EXPLORER_SIM:-$PROJECT_ROOT/backend/cache-simulator/build/cac
 
 # Configuration
 CONFIG="intel"
-JSON_OUTPUT=false
+SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
+EVENT_LIMIT=""
 VERBOSE=false
 KEEP_TEMPS=false
 
@@ -28,11 +29,8 @@ while [[ $# -gt 0 ]]; do
             CONFIG="$2"
             shift 2
             ;;
-        --json)
-            JSON_OUTPUT=true
-            SIM_ARGS+=(--json)
-            shift
-            ;;
+        --sample) SAMPLE_RATE="$2"; shift 2 ;;
+        --limit) EVENT_LIMIT="$2"; shift 2 ;;
         --verbose)
             VERBOSE=true
             SIM_ARGS+=(--verbose)
@@ -47,6 +45,7 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Options:"
             echo "  --config <name>   Hardware config (intel|amd|apple|educational)"
+            echo "  --sample N --limit N  Sample every Nth event and cap recorded events"
             echo "  --timeline-cycles N  Sample cycle intervals in JSON"
             echo "  --json            Output JSON format"
             echo "  --verbose         Print detailed output"
@@ -65,6 +64,8 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+source "$SCRIPT_DIR/trace-runtime.sh"
 
 if [ -z "$ZIG_FILE" ]; then
     echo "Error: No .zig file specified"
@@ -184,8 +185,8 @@ if [ "$VERBOSE" = true ]; then
 fi
 
 # Step 5: Run instrumented executable and capture trace
-if ! "$EXE_FILE" > "$TRACE_FILE" 2>&1; then
-    echo "Warning: Executable returned non-zero exit code"
+if ! run_trace "$EXE_FILE" > "$TRACE_FILE"; then
+    echo "Warning: Executable returned non-zero exit code" >&2
     # Continue anyway - we may still have captured trace data
 fi
 

@@ -230,3 +230,66 @@ int main(void) {
     assert len(rows) == 24 and sum(row["accesses"] for row in rows) < 43
     assert all("@" not in row["file"] for row in rows)
     assert all("functionName" not in row for row in rows if row["line"] == 2)
+
+    # Verify the pass runs after inlining. Both callees write through
+    # the same helper site. Keep and replay to check self-describing tags.
+    source.write_text("""volatile int value;
+static inline __attribute__((always_inline)) void set(int n) { value = n; }
+__attribute__((noinline)) void first(void) { set(1); }
+__attribute__((noinline)) void second(void) { set(2); }
+int main(void) { first(); second(); second(); return 0; }
+""")
+    tagged = subprocess.run([cli, source, "--functions", "--keep", "-O2", "--json"], check=True,
+                            env=dict(os.environ, TMPDIR=tmp), capture_output=True, text=True, timeout=30)
+    kept = next(line.split(": ", 1)[1] for line in tagged.stderr.splitlines()
+                if line.startswith("Instrumented binary: "))
+    stats = json.loads(tagged.stdout)["functionSummary"]
+    totals = {row["name"]: row["accesses"] for row in stats["functions"]}
+    assert totals["first"] == 1 and totals["second"] == 2 and not stats["unmatched"], totals
+    rerun = json.loads(subprocess.check_output([cli, "run", "--json", kept], timeout=30))
+    rows = rerun["subsystems"]["cacheEvidence"]["lines"]
+    assert sum(row["accesses"] for row in rows) == 3
+    assert all(not row["file"].startswith("@") for row in rows)
+    assert len({(r["file"], r["line"]) for r in rows}) == len(rows)
+
+    source.write_text("""#include <string.h>
+_Alignas(64) char dst[512], src[512];
+__attribute__((noinline)) void copy(unsigned n) { memcpy(dst, src, n); }
+int main(void) { copy(512); return 0; }
+""")
+    expanded = json.loads(subprocess.check_output([cli, source, "--functions", "--json", "-O0"], timeout=30))
+    streams = expanded["functionSummary"]["functions"]
+    assert next(f for f in streams if f["name"] == "copy")["accesses"] >= 16
+    for key in ("accesses", "misses", "dramFills"):
+        assert sum(f[key] for f in streams) == sum(r[key] for r in expanded["subsystems"]["cacheEvidence"]["lines"])
+
+# Exercise the real Zig wrapper and simulator without requiring Zig. The
+# toolchain fixture emits a small executable honoring the trace descriptor.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    source = folder / "demo.zig"
+    source.touch()
+    for name in ("zig", "opt", "llc"):
+        tool = folder / name
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o700)
+    compiler = folder / "link"
+    compiler.write_text("""#!/bin/sh
+while [ "$1" != "-o" ]; do shift; done
+cat >"$2" <<'EOF'
+#!/bin/sh
+echo "S 0x300 4 other.c:1 T1"
+[ "$HARDWARE_EXPLORER_SAMPLE_RATE" = 3 ] && [ "$HARDWARE_EXPLORER_MAX_EVENTS" = 51 ] || exit 3
+echo "I 0x800 16 demo.zig:2 T1" >&3
+echo "L 0x400 4 demo.zig:2 T1" >&3
+EOF
+chmod 700 "$2"
+""")
+    compiler.chmod(0o700)
+    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], CACHE_EXPLORER_CC=str(compiler),
+               CACHE_EXPLORER_PASS=str(source), CACHE_EXPLORER_RUNTIME=str(source), CACHE_EXPLORER_SIM=str(sim))
+    args = ["--sample", "3", "--limit", "51", "--config", "custom", "--l1-size", "8192",
+            "--prefetch", "next", "--timeline-cycles", "1000", "--json"]
+    output = json.loads(subprocess.check_output([cli.with_name("cache-explore-zig"), source, *args], env=env, timeout=10))
+    assert output["events"] == 2 and output["cacheConfig"]["l1d"]["sizeKB"] == 8
+    assert output["subsystems"]["cacheEvidence"]["intervalTargetCycles"] == 1000

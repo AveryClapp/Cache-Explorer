@@ -2,6 +2,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SHA256.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Support/JSON.h"
 #include <optional>
 #include "llvm/IR/DebugInfoMetadata.h"
@@ -444,12 +445,19 @@ void Instrumentation::run(Function &F) {
         auto *Callee = Call->getCalledFunction();
         if (!Callee) continue;
         StringRef Name = Callee->getName();
-        bool Copy = Name.starts_with("llvm.memcpy");
-        bool Move = Name.starts_with("llvm.memmove");
-        bool Set = Name.starts_with("llvm.memset");
+        // Fortified C libraries can retain checked calls even at -O0.
+        // Preserve the library check and observe only completed transfers.
+        const bool Checked = Name == "__memcpy_chk" || Name == "__memmove_chk" || Name == "__memset_chk";
+        if (Checked && (!Callee->isDeclaration() || Call->arg_size() != 4 || Call->isMustTailCall() ||
+            !Call->getArgOperand(0)->getType()->isPointerTy() ||
+            (Name != "__memset_chk" && !Call->getArgOperand(1)->getType()->isPointerTy()) ||
+            !Call->getArgOperand(2)->getType()->isIntegerTy())) continue;
+        bool Copy = Name.starts_with("llvm.memcpy") || Name == "__memcpy_chk";
+        bool Move = Name.starts_with("llvm.memmove") || Name == "__memmove_chk";
+        bool Set = Name.starts_with("llvm.memset") || Name == "__memset_chk";
         if (!Copy && !Move && !Set && !Name.starts_with("llvm.prefetch")) continue;
 
-        IRBuilder<> Builder(&I);
+        IRBuilder<> Builder(Checked ? I.getNextNode() : &I);
         auto *File = source(Builder, I.getDebugLoc());
         auto *Line = Builder.getInt32(I.getDebugLoc()->getLine());
         auto *Dest = Call->getArgOperand(0);
@@ -494,6 +502,13 @@ PreservedAnalyses CacheExplorerModulePass::run(Module &M, ModuleAnalysisManager 
       errs() << "[CacheExplorer] Processing function: " << F.getName() << "\n";
     if (!Hooks) Hooks.emplace(M);
     Hooks->run(F);
+  }
+  if (Hooks && std::getenv("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS")) {
+    // A tagged binary requires the corresponding runtime. A mismatched
+    // archive must fail at link time instead of attributing overflow to file 0.
+    auto *InitType = FunctionType::get(Type::getVoidTy(M.getContext()), false);
+    auto Init = M.getOrInsertFunction("__cache_explorer_functions_v1", InitType);
+    appendToGlobalCtors(M, cast<Function>(Init.getCallee()), 101);
   }
   return Hooks ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

@@ -130,6 +130,7 @@ static struct {
   char names[MAX_FILES][MAX_FILENAME];
   uint32_t count;
   uint32_t last;
+  uint16_t slots[2 * MAX_FILES];  // index + 1, zero denotes an empty slot
   int overflow_warned;
 } file_table;
 
@@ -164,12 +165,21 @@ static atomic_uint_fast64_t progress_next = 0;
 static uint32_t intern_filename(const char *file) {
   if (file_table.count && !strcmp(file_table.names[file_table.last], file))
     return file_table.last;
-  for (uint32_t i = 0; i < file_table.count; i++) {
-    if (!strcmp(file_table.names[i], file)) return file_table.last = i;
+  // Open addressing stays below half full. Confirm equality on every
+  // collision, including after the intern table reaches its limit.
+  uint32_t hash = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)file; *p; ++p)
+    hash = (hash ^ *p) * 16777619u;
+  uint32_t slot = hash % (2 * MAX_FILES);
+  while (file_table.slots[slot]) {
+    uint32_t index = file_table.slots[slot] - 1;
+    if (!strcmp(file_table.names[index], file)) return file_table.last = index;
+    slot = (slot + 1) % (2 * MAX_FILES);
   }
   // Reserve the final 12-bit id for unknown locations. Never charge
   // overflow or an unrepresentable path to an unrelated source file.
-  if (file_table.count >= MAX_FILES - 1 || strlen(file) >= MAX_FILENAME) {
+  const size_t length = strlen(file);
+  if (file_table.count >= MAX_FILES - 1 || length >= MAX_FILENAME) {
     if (!file_table.overflow_warned) {
       file_table.overflow_warned = 1;
       fprintf(stderr, "[cache-explorer] File table or path limit reached. Additional locations are unknown.\n");
@@ -177,7 +187,8 @@ static uint32_t intern_filename(const char *file) {
     return MAX_FILES - 1;
   }
   uint32_t idx = file_table.count++;
-  strcpy(file_table.names[idx], file);
+  memcpy(file_table.names[idx], file, length + 1);
+  file_table.slots[slot] = (uint16_t)(idx + 1);
   return file_table.last = idx;
 }
 
@@ -376,6 +387,7 @@ static void initialize_runtime(void) {
   atomic_store(&ring_buffer.head, 0);
   atomic_store(&ring_buffer.tail, 0);
   atomic_store(&total_events, 0);
+  memset(file_table.slots, 0, sizeof(file_table.slots));
   file_table.count = file_table.last = file_table.overflow_warned = 0;
 
   const char *trace = getenv("HARDWARE_EXPLORER_TRACE");
@@ -599,6 +611,10 @@ static inline void fmt_prefetch(uint8_t hint, uint64_t addr, uint32_t size,
   write_buf_pos = (int)(p - write_buf);
 }
 
+// Registered by the LLVM module constructor on opt-in tagged builds.
+static int tagged_functions;
+void __cache_explorer_functions_v1(void) { tagged_functions = 1; }
+
 static void flush_locked(void) {
   if (output_failed) {
     const uint64_t head =
@@ -613,6 +629,12 @@ static void flush_locked(void) {
   uint64_t head = atomic_load_explicit(&ring_buffer.head, memory_order_acquire);
 
   if (text_mode) {
+    if (tagged_functions && tail != head) {
+      static const char marker[] = "# hardware-explorer-functions 1\n";
+      memcpy(write_buf, marker, sizeof(marker)-1);
+      write_buf_pos = sizeof(marker)-1;
+      tagged_functions = 0;
+    }
     while (tail != head) {
       BufferedCacheEvent *buffered = &ring_buffer.events[tail];
       CacheEvent *e = &buffered->event;

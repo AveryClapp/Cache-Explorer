@@ -27,13 +27,6 @@ bool is_directive(const std::string &line, const char *prefix,
 
 TraceLineResult ignored() { return {}; }
 
-TraceLineResult parsed_event(TraceEvent event) {
-  TraceLineResult result;
-  result.kind = TraceLineKind::Event;
-  result.event = std::move(event);
-  return result;
-}
-
 } // namespace
 
 TraceLineResult TraceParser::fail(const std::string &message) const {
@@ -77,6 +70,10 @@ TraceLineResult TraceParser::parse_end_marker(const std::string &line) {
 }
 
 TraceLineResult TraceParser::parse_metadata(const std::string &line) {
+  if (line == "# hardware-explorer-functions 1" && !saw_event_ && !saw_header_) {
+    manifest_.function_tags = true;
+    return ignored();
+  }
   constexpr char header_prefix[] = "# hardware-explorer-trace";
   constexpr char end_prefix[] = "# hardware-explorer-end";
 
@@ -259,18 +256,21 @@ TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   if (manifest_.version == 2 && manifest_.end)
     return fail("trace event follows the trace end marker");
 
-  auto event = parse_trace_event(line, strict ? (manifest_.capture ? manifest_.capture->address_width : 64) : 0);
-  if (!event) {
+  TraceLineResult result;
+  const auto width = strict ? (manifest_.capture ? manifest_.capture->address_width : 64) : 0;
+  if (!decode_trace_event(line, width, result.event)) {
     if (manifest_.version == 2)
       return fail("malformed event record");
     return ignored();
   }
 
   saw_event_ = true;
+  auto &event = result.event;
   if (manifest_.version == 2 && event->code_site_id) {
     event->code_location = resolve(*event->code_site_id);
   }
-  return parsed_event(std::move(*event));
+  result.kind = TraceLineKind::Event;
+  return result;
 }
 
 std::optional<TraceLineResult> TraceParser::next(std::istream &input) {

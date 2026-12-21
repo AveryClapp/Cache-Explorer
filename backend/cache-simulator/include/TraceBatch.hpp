@@ -17,18 +17,33 @@ class TraceBatch {
     uint64_t address, src_address;
   };
 
-  // Most blocks have one file and thread. Pay for a dense column only
-  // when the value changes.
+  // A column starts constant. Varying source lines, thread ids and sizes
+  // commonly share all but the low byte. Widen once on the first exception.
   template<class T> struct Column {
     T initial{};
-    std::vector<T> values;
+    std::unique_ptr<uint8_t[]> low;
+    std::unique_ptr<T[]> wide;
 
-    void set(size_t i, const T &value) {
-      if (!i) initial = value;
-      else if (values.empty() && !(initial == value)) values.resize(block_size, initial);
-      if (!values.empty()) values[i] = value;
+    void set(size_t i, T value) {
+      if (!i) { initial = value; return; }
+      if (!low && !wide && value == initial) return;
+      if (!wide) {
+        if ((value ^ initial) < 256) {
+          if (!low) {
+            low = std::make_unique<uint8_t[]>(block_size);
+            std::fill_n(low.get(), i, static_cast<uint8_t>(initial));
+          }
+          low[i] = static_cast<uint8_t>(value);
+          return;
+        }
+        wide = std::make_unique<T[]>(block_size);
+        for (size_t j = 0; j < i; ++j) wide[j] = low ? unpack(j) : initial;
+        low.reset();
+      }
+      wide[i] = value;
     }
-    const T &operator[](size_t i) const { return values.empty() ? initial : values[i]; }
+    T unpack(size_t i) const { return (initial & ~T(255)) | low[i]; }
+    T operator[](size_t i) const { return low ? unpack(i) : wide ? wide[i] : initial; }
   };
 
   // A single copy or attributed instruction should not allocate metadata
@@ -107,12 +122,14 @@ class TraceBatch {
 
   std::deque<Block> blocks;
   size_t count = 0;
-  const bool function_trace;
+  bool function_trace;
 
 public:
   explicit TraceBatch(bool functions = false) : function_trace(functions) {}
   TraceBatch(const TraceBatch &) = delete;
   TraceBatch &operator=(const TraceBatch &) = delete;
+
+  void enable_function_tags() { function_trace = true; }
 
   void append(const TraceEvent &e) {
     // Parsed branches encode the site in address and the outcome in size.
@@ -160,15 +177,8 @@ public:
           file = name;
           // Decode once per change of interned name, without another column
           // per event. Ordinary traces always retain literal filenames.
-          std::string_view path(*name);
-          e.function_id = 0;
-          if (function_trace && path.size() >= 18 && path[0] == '@' && path[17] == '@') {
-            if (auto id = parse_trace_u64(path.substr(1, 16), 16)) {
-              e.function_id = *id;
-              path.remove_prefix(18);
-            }
-          }
-          e.file = path;
+          e.file = *name;
+          if (function_trace) e.decode_function_tag();
         }
         static_cast<TraceOperation &>(e) = row;
         e.address = b.address(j);
