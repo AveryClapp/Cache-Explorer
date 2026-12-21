@@ -10,7 +10,7 @@ SegmentCache::SegmentCache(size_t segment_size, size_t max_cache_entries)
 
 SegmentCache::SegmentCache(const SegmentCache &other)
     : segment_size_(other.segment_size_), max_cache_entries_(other.max_cache_entries_),
-      cache_hits_(other.cache_hits_), cache_misses_(other.cache_misses_),
+      counts_(other.counts_),
       recency_(other.recency_) {
     for (auto it = recency_.begin(); it != recency_.end(); ++it)
         cache_.emplace(*it, Entry{other.cache_.at(*it).result, it});
@@ -20,13 +20,13 @@ std::optional<CachedSegmentResult> SegmentCache::lookup(SegmentCacheKey key) con
     auto it = cache_.find(key);
 
     if (it != cache_.end()) {
-        cache_hits_++;
+        counts_.hits++;
         recency_.splice(recency_.begin(), recency_, it->second.position);
         ++it->second.result.times_used;
         return it->second.result;
     }
 
-    cache_misses_++;
+    counts_.misses++;
     return std::nullopt;
 }
 

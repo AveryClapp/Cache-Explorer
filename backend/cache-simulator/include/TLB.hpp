@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CacheStats.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -34,37 +35,7 @@ struct TLBConfig {
     }
 };
 
-struct TLBStats {
-    uint64_t hits = 0;
-    uint64_t misses = 0;
-
-    [[nodiscard]] constexpr uint64_t total_accesses() const noexcept { return hits + misses; }
-
-    [[nodiscard]] constexpr double hit_rate() const noexcept {
-        if (total_accesses() == 0) return 0.0;
-        return static_cast<double>(hits) / total_accesses();
-    }
-
-    [[nodiscard]] constexpr double miss_rate() const noexcept {
-        if (total_accesses() == 0) return 0.0;
-        return static_cast<double>(misses) / total_accesses();
-    }
-
-    void reset() {
-        hits = 0;
-        misses = 0;
-    }
-
-    TLBStats operator-(const TLBStats &before) const {
-        return {hits - before.hits, misses - before.misses};
-    }
-
-    TLBStats& operator+=(const TLBStats& other) {
-        hits += other.hits;
-        misses += other.misses;
-        return *this;
-    }
-};
+using TLBStats = AccessCounts;
 
 struct TLBEntry {
     uint64_t page_number = 0;   // Virtual page number
@@ -127,9 +98,5 @@ struct TLBHierarchyStats {
     TLBStats itlb;   // Instruction TLB
     TLBStats stlb;   // Shared/Second-level TLB (optional)
 
-    void reset() {
-        dtlb.reset();
-        itlb.reset();
-        stlb.reset();
-    }
+    void reset() { *this = {}; }
 };

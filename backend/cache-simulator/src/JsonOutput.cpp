@@ -119,7 +119,7 @@ const char* JsonOutput::coherence_state_char(CoherenceState state) {
 
 void JsonOutput::write_cache_state(std::ostream& out, const CacheLevel& cache,
                                    int core, bool first, bool multicore) {
-    const auto& sets = cache.get_sets();
+    const auto& sets = cache.get_sets(false);
     int num_sets = cache.get_num_sets();
     int assoc = cache.get_associativity();
 
@@ -132,11 +132,11 @@ void JsonOutput::write_cache_state(std::ostream& out, const CacheLevel& cache,
     bool first_line = true;
     for (int set = 0; set < num_sets; set++) {
         for (int way = 0; way < assoc; way++) {
-            const auto& line = sets[set][way];
             if (!first_line) out << ",";
             first_line = false;
 
-            if (line.valid) {
+            if (!sets[set].empty() && sets[set][way].valid) {
+                const auto& line = sets[set][way];
                 const char* state;
                 if (multicore) {
                     state = coherence_state_char(line.coherence_state);
@@ -384,7 +384,8 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         << "\"A same-set competitor is an observation, not proof of eviction causality.\","
         << "\"Prefetch lateness and pollution are unavailable: this model installs prefetches immediately.\"],\"lines\":[";
     bool first = true;
-    for (const auto& row : evidence.hottest()) {
+    for (const auto* entry : evidence.ranked()) {
+        const auto &row = *entry;
         if (!first) out << ',';
         first = false;
         const auto& sample = row.sample;

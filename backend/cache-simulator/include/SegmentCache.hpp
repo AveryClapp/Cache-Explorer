@@ -8,14 +8,13 @@
 #include <cstdint>
 #include "TraceEvent.hpp"
 #include "CacheStats.hpp"
-#include "TLB.hpp"
 
 namespace cache_explorer {
 
 // Approximate replay carries the complete counter deltas, never timing.
 struct CachedSegmentResult {
     CacheStats l1d, l1i, l2, l3;
-    TLBStats dtlb, itlb;
+    AccessCounts dtlb, itlb;
     uint64_t coherence_invalidations = 0;
     uint64_t modified_forwards = 0;
     uint64_t peer_fills = 0;
@@ -128,19 +127,15 @@ public:
         return hash;
     }
 
-    // Statistics
-    uint64_t get_hits() const { return cache_hits_; }
-    uint64_t get_misses() const { return cache_misses_; }
-    double get_hit_rate() const {
-        uint64_t total = cache_hits_ + cache_misses_;
-        return total > 0 ? (double)cache_hits_ / total : 0.0;
-    }
+    uint64_t get_hits() const { return counts_.hits; }
+    uint64_t get_misses() const { return counts_.misses; }
+    double get_hit_rate() const { return counts_.hit_rate(); }
     size_t get_cache_size() const { return cache_.size(); }
 
     void clear() {
         cache_.clear();
         recency_.clear();
-        cache_hits_ = cache_misses_ = 0;
+        counts_.reset();
     }
 
     SegmentCache(const SegmentCache &other);
@@ -156,8 +151,7 @@ private:
     size_t segment_size_;           // Number of events per segment
     size_t max_cache_entries_;      // Max cached segments
 
-    mutable uint64_t cache_hits_ = 0;
-    mutable uint64_t cache_misses_ = 0;
+    mutable AccessCounts counts_;
 
     // The list owns the keys in most-recent-first order. A hit moves the
     // existing node without allocating or invalidating its iterator.

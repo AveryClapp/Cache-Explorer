@@ -49,7 +49,8 @@ class MemoryEvidence {
     SourceRows<LineEvidence> lines_;
     struct Previous { uint64_t address; std::string file; uint32_t line; };
     std::unordered_map<uint64_t, Previous> sets_;
-    struct Seen { uint64_t last = 0; uint8_t row = 0; };
+    // Value-initialized by operator[]. Row 16 denotes an unsampled line.
+    struct Seen { uint64_t last : 56, row : 8; };
     std::unordered_map<uint64_t, Seen> seen_;
 public:
     // The first 16 distinct line bases remain fixed as windows merge in pairs.
@@ -198,7 +199,10 @@ public:
         if (last.file != event.file) last.file = event.file;
         last.line = event.line;
     }
+    auto ranked(size_t limit = 24) const {
+        return ranking::top(lines_, limit, ranking::by_misses);
+    }
     std::vector<LineEvidence> hottest(size_t limit = 24) const {
-        return ranking::copy(ranking::top(lines_, limit, ranking::by_misses));
+        return ranking::copy(ranked(limit));
     }
 };

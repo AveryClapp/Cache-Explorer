@@ -103,8 +103,8 @@ public:
   }
 
   // Get full cache state for visualization
-  [[nodiscard]] const std::vector<std::vector<CacheLine>>& get_sets() const {
-    for (auto &set : sets)
+  [[nodiscard]] const std::vector<std::vector<CacheLine>>& get_sets(bool materialize = true) const {
+    if (materialize) for (auto &set : sets)
       if (set.empty()) set.resize(config.associativity);
     return sets;
   }
