@@ -125,9 +125,14 @@ demands by optimized enclosing function, including sites outside the
 Transitions follow consecutive demands within that function, across
 source lines and invocations. Their order is same line, forward, reverse,
 repeated stride and other. `unmatched` counts demands without a matching
-tag, for example from long source paths. If attribution is unavailable,
+tag, for example from an uninstrumented module using runtime hooks. If attribution is unavailable,
 `available` is false and only names and fingerprints are returned.
-An older plugin needs rebuilding to supply tags.
+Build the pass, runtime and simulator together. A tagged executable requires
+the corresponding runtime at link time. Text traces preserve whitespace
+in source locations using an `E1` suffix for percent-escaped paths. The
+runtime supports 4,095 distinct source names, up to 4,095 bytes each
+and 1 MiB combined. Additional paths appear as `?` while function tags
+remain available independently.
 
 `--incremental` also emits these IR fingerprints. Compare `ir` across builds
 with the same toolchain to investigate changes. Debug metadata and inlining

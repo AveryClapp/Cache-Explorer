@@ -114,6 +114,25 @@ inline bool parse_trace_extension(std::string_view token, TraceEvent &event) {
   if (token.empty()) return false;
   const auto value = token.substr(1);
   switch (token.front()) {
+  case 'E': {
+    // Only paths marked by the text runtime are escaped. Literal %20 in
+    // legacy files must survive unchanged.
+    if (value != "1") return true;
+    size_t out = 0;
+    for (size_t i = 0; i < event.file.size(); ++i) {
+      if (event.file[i] != '%') {
+        event.file[out++] = event.file[i];
+        continue;
+      }
+      if (i + 2 >= event.file.size()) return false;
+      const auto c = trace_number<unsigned>(std::string_view(event.file).substr(i + 1, 2), 16);
+      if (!c || !*c) return false;
+      event.file[out++] = static_cast<char>(*c);
+      i += 2;
+    }
+    event.file.resize(out);
+    break;
+  }
   case 'D':
     if (!event.is_branch || event.branch_backward || (value != "0" && value != "1"))
       return false;

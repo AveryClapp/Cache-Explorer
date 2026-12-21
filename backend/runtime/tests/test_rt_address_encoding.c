@@ -38,6 +38,7 @@ int main(void) {
   memset(long_path, 'a', sizeof(long_path) - 1);
   long_path[sizeof(long_path) - 1] = 0;
   __tag_mem_load(destination, 4, long_path, 14);
+  __tag_mem_load(destination, 4, "dir name/100%.c", 15);
   __sanitizer_cov_load4(destination);
   __sanitizer_cov_store8(source);
   __cache_explorer_shutdown();
@@ -55,7 +56,8 @@ int main(void) {
   assert(strstr(output, "P1 0x12340 64 address_test.c:10") != NULL);
   assert(strstr(output, "Z 0x12340 128 address_test.c:11") != NULL);
   assert(strstr(output, "O 0x12340 0x22340 32 address_test.c:12") != NULL);
-  assert(strstr(output, "L 0x12340 4 ?:14") != NULL);
+  assert(strstr(output, long_path) != NULL);
+  assert(strstr(output, "dir%20name/100%25.c:15 T1 E1") != NULL);
   assert(strstr(output, "L 0x12340 4 unknown:0 T1 C0x") != NULL);
   assert(strstr(output, "S 0x22340 8 unknown:0 T1 C0x") != NULL);
   // Clean shutdown ends the trace with the completeness trailer, last.

@@ -263,6 +263,79 @@ int main(void) { copy(512); return 0; }
     for key in ("accesses", "misses", "dramFills"):
         assert sum(f[key] for f in streams) == sum(r[key] for r in expanded["subsystems"]["cacheEvidence"]["lines"])
 
+    # Keep spaces and literal escape sequences intact in both tagged and
+    # ordinary traces, including paths longer than the old 255-byte slot.
+    deep = Path(tmp) / ("dir %20 " + "p" * 160) / ("x" * 96)
+    deep.mkdir(parents=True)
+    spaced = deep / "@0123456789abcdef@my file.c"
+    spaced.write_text("volatile int a;\nint main(void) { a = 7; return 0; }\n")
+    for flags in ([], ["--functions"]):
+        result = json.loads(subprocess.check_output([cli, spaced, "--json", "-O2", *flags], timeout=30))
+        rows = result["subsystems"]["cacheEvidence"]["lines"]
+        assert result["traceCompleteness"]["endMarker"] and not result["traceCompleteness"].get("countMismatch")
+        assert any(r["file"].endswith(str(spaced)) for r in rows), rows
+        if flags:
+            assert result["functionSummary"]["unmatched"] == 0
+            assert result["functionSummary"]["functions"][0]["accesses"] == 1
+
+    # Use the matching LLVM tools from this CLI run. No huge allocation is
+    # needed to check how the hook represents an out-of-range length.
+    tools = result["provenance"]["toolchain"]
+    llvm = Path(tools["compiler"]["path"]).parent
+    unit = Path(tmp) / "transfers.cpp"
+    unit.write_text("""extern "C" {
+void *memcpy(void *, const void *, __SIZE_TYPE__);
+void *memmove(void *, const void *, __SIZE_TYPE__);
+void *memset(void *, int, __SIZE_TYPE__);
+}
+alignas(64) char a[512], b[512];
+int main() {
+  try { memcpy(a, b, 512); } catch (...) { return 1; }
+  memmove(b, a, 512);
+  memset(a, 0, 512);
+  return 0;
+}
+void large(void *p) { memset(p, 0, 4294967296ULL); }
+""")
+    raw = subprocess.check_output([llvm / "clang++", "-g", "-O0", "-Xclang", "-disable-O0-optnone",
+                                   "-fno-builtin", "-S", "-emit-llvm", unit, "-o", "-"], timeout=30)
+    assert b"invoke ptr @memcpy" in raw
+    for pipeline in ("cache-explorer", "cache-explorer-module"):
+        ir = subprocess.check_output([llvm / "opt", "-S", "-load-pass-plugin=" + tools["instrumentationPass"]["path"],
+                                      "-passes=" + pipeline, "-verify-each"], input=raw, timeout=30,
+                                     env=dict(os.environ, HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS="1"))
+        assert b"@llvm.global_ctors" in ir and b"@__cache_explorer_functions_v2" in ir
+        assert any(b"i32 -1," in line for line in ir.splitlines() if b"call void @__tag_memset" in line)
+        instrumented = Path(tmp) / "instrumented.ll"
+        instrumented.write_bytes(ir)
+        exe = Path(tmp) / "transfer"
+        subprocess.run([llvm / "clang++", instrumented, tools["runtime"]["path"], "-pthread", "-o", exe],
+                       check=True, timeout=30)
+        records = subprocess.check_output([exe], timeout=10).splitlines()
+        assert records[0] == b"# hardware-explorer-functions 1"
+        assert [line.split()[0] for line in records if line.startswith((b"M ", b"O ", b"Z "))] == [b"M", b"O", b"Z"]
+
+    # More distinct functions than there are filename slots, across a
+    # complete buffer wrap. Every event still names the one source file.
+    many = Path(tmp) / "many.c"
+    many.write_text(r"""#include <stdio.h>
+void __cache_explorer_functions_v2(void);
+void __tag_mem_load(void *, unsigned int, const char *, unsigned int);
+int main(void) {
+    char name[64];
+    __cache_explorer_functions_v2();
+    for (unsigned i = 1; i <= 9000; ++i) {
+        snprintf(name, sizeof(name), "\1%016x\2same.c", i);
+        __tag_mem_load(name, 1, name, 55);
+    }
+}
+""")
+    subprocess.run([llvm / "clang", many, tools["runtime"]["path"], "-pthread", "-o", exe],
+                   check=True, timeout=30)
+    output = subprocess.check_output([exe], timeout=10).splitlines()
+    assert len(output) == 9002 and output[-1] == b"# hardware-explorer-end 9000 9000"
+    assert all(f"@{i:016x}@same.c:55 ".encode() in output[i] for i in range(1, 9001))
+
 # Exercise the real Zig wrapper and simulator without requiring Zig. The
 # toolchain fixture emits a small executable honoring the trace descriptor.
 with tempfile.TemporaryDirectory() as tmp:
