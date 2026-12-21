@@ -11,6 +11,9 @@ command = root / "backend/scripts/cache-explore"
 
 with tempfile.TemporaryDirectory() as directory:
     source = Path(directory) / "input.c"
+    for flag in ("--v", "--verify"):
+        rejected = subprocess.run([command, "optimize", source, flag], capture_output=True)
+        assert rejected.returncode == 2 and b"unrecognized arguments" in rejected.stderr
     source.write_text(example)
     output = subprocess.check_output([command, "optimize", source, "--verify-trusted"], text=True,
                                      env=dict(os.environ, HARDWARE_EXPLORER_SAMPLE_RATE="4"))
@@ -92,3 +95,12 @@ void unused(void) {
         source.write_text(example.replace(old, new))
         report = subprocess.check_output([command, "optimize", source], text=True)
         assert "No supported" in report, report
+
+    operands = example.replace("int matrix[N][N];", "int matrix[N][N], a[N][N] = {{1}}, b[N][N] = {{2}};")
+    operands = operands.replace("matrix[i][j] = i + j;", "matrix[i][j] = a[i][j] + b[i][j];")
+    source.write_text(operands)
+    verified = subprocess.check_output([command, "optimize", source, "--verify-trusted"], text=True)
+    assert json.loads(verified.splitlines()[-1])["stdoutMatched"]
+    for operand in ("matrix[i][j]", "a[j][i]", "a[i][j + 1]", "a[i][j++]"):
+        source.write_text(operands.replace("a[i][j]", operand))
+        assert "No supported" in subprocess.check_output([command, "optimize", source], text=True)
