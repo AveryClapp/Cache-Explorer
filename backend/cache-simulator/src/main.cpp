@@ -234,7 +234,21 @@ static cache_explorer::CachedSegmentResult process_batch(
   using namespace cache_explorer;
   CachedSegmentResult skipped;
   if (!opts.cache_segments || batch.empty()) {
-    batch.drain(processor);
+    if constexpr (std::is_same_v<Processor, TraceProcessor>) {
+      // Stop once at the last data demand. Later instructions and prefetches
+      // affect final state but do not belong to a demand interval.
+      size_t tail = 0;
+      while (tail < batch.size()) {
+        const auto e = batch[batch.size() - 1 - tail];
+        if (!e.is_icache && !e.is_branch && !e.is_prefetch && e.size) break;
+        ++tail;
+      }
+      batch.drain(processor, tail);
+      const auto end = batch.size() - tail;
+      batch.replay(processor, 0, end);
+      processor.finish_demand_intervals();
+      batch.replay(processor, end, batch.size());
+    } else batch.drain(processor);
     return skipped;
   }
 

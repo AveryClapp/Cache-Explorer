@@ -235,8 +235,8 @@ function mockResult() {
       { address: '0x2000', accesses: 4, invalidatingWrites: 1, invalidatedCopies: 3, byCore: [1,1,1,1], invalidatedCopiesByWriter: [0,0,0,3] },
       { address: '0x1000', accesses: 3, invalidatingWrites: 2, invalidatedCopies: 2, byCore: [1,1,1,0], invalidatedCopiesByWriter: [0,1,1,0] },
     ] }, cacheEvidence: {
-      available: true, addresses: ['0x1000'], lineSize: 64,
-      lines: [{ file: 'unknown', line: 0, accesses: 4, misses: 4, intervalMisses: [0, 4],
+      available: true, trailingCycles: 37, addresses: ['0x1000'], lineSize: 64,
+      lines: [{ file: 'unknown', line: 0, accesses: 20, transitions: [0,19,0,0,0], misses: 4, intervalMisses: [0, 4],
         sample: { address: '0x1000', set: 0, tag: '0x1', hitLevel: 4, strideBytes: null, reuseGapAccesses: null } },
         { file: 'main.c', line: 6, accesses: 45, misses: 5, intervalMisses: [2, 3],
         sample: { address: '0x1000', set: 0, tag: '0x1', hitLevel: 4, strideBytes: null, reuseGapAccesses: null } }],
@@ -596,6 +596,8 @@ async function runVisualFlow(url, outputDir) {
   await toggle('Memory behavior')
   await toggle('Access timeline')
   await page.getByLabel('Access interval').press('ArrowRight')
+  await page.getByText(/37 estimated cycles after the last demand/).waitFor({ timeout: 5000 })
+  assert(!await page.locator('.memory-evidence-row').first().getByText(/Successive cache lines/).count(), 'Unattributed streams must not yield patterns')
   await page.getByText(/Interval cost 280 estimated cycles · 440 cumulative/).waitFor({ timeout: 5000 })
   await page.getByText('No source location for 4 misses.').waitFor({ timeout: 5000 })
   await page.getByText(/source summary omits 2 misses/).waitFor({ timeout: 5000 })

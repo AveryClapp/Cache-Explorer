@@ -16,6 +16,8 @@ const patterns = [
 
 function AccessPattern({ row, fullTrace }: { row: CacheEvidenceLine; fullTrace: boolean }) {
   const [recent, setRecent] = useState(false)
+  // Unattributed events can combine unrelated instruction streams.
+  if (!row.file || row.file === 'unknown' || row.line <= 0) return null
   const limited = recent && row.recentTransitions?.length === patterns.length
   const counts = limited ? row.recentTransitions : row.transitions
   const total = limited ? 999 : row.accesses - 1

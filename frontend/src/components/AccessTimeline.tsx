@@ -177,6 +177,8 @@ export function AccessTimeline({ evidence, cache, files, onJump, coverage, hasL3
     <input type="range" aria-label="Access interval" aria-valuetext={announcement} min="0" max={windows.length-1} value={selected}
       onChange={e => setIndex(e.target.valueAsNumber)} />
     <p aria-live="polite">{announcement}. Accesses {start+1}–{start+active.accesses} · {active.misses} L1 {active.misses === 1 ? 'miss' : 'misses'} · {active.fills} DRAM {active.fills === 1 ? 'fill' : 'fills'}</p>
+    {!!evidence.trailingCycles && selected === windows.length - 1 &&
+      <p>{evidence.trailingCycles.toLocaleString()} estimated cycles after the last demand are included in the run total.</p>}
     {elapsed != null && <p>Interval cost {elapsed.toLocaleString()} estimated cycles · {active.endCycles?.toLocaleString()} cumulative</p>}
     {sources.length > 0 && <div className="interval-sources">
       <strong>Most misses among retained lines</strong>

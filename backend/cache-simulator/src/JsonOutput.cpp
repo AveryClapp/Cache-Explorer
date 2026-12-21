@@ -354,14 +354,11 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     for (size_t i = 0; i < evidence.addresses.size(); ++i)
         out << (i ? "," : "") << '"' << hex_address(evidence.addresses[i]) << '"';
     out << "],\"windows\":[";
-    for (const auto &recorded : evidence.windows) {
-        if (!recorded.count) break;
-        auto w = recorded;
-        if (w.count < evidence.width)
-            w.snapshot(processor.get_cache_system(), evidence.addresses, pipeline.total_cycles());
-        else if (&recorded == &evidence.windows[(evidence.accesses - 1) / evidence.width])
-            w.end_cycles = pipeline.total_cycles(); // Preserve residency at the demand boundary.
-        if (&recorded != evidence.windows.data()) out << ',';
+    uint64_t last_demand = 0;
+    for (const auto &w : evidence.windows) {
+        if (!w.count) break;
+        last_demand = w.end_cycles;
+        if (&w != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
         for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
         out << "],\"resident\":[";
@@ -378,8 +375,10 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
         if (available) out << ",\"endCycles\":" << w.end_cycles;
         out << '}';
     }
-    out << "]"
-        << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
+    out << "]";
+    if (available && evidence.accesses && pipeline.total_cycles() > last_demand)
+        out << ",\"trailingCycles\":" << pipeline.total_cycles() - last_demand;
+    out << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
         << "\"caveats\":[\"Capacity/conflict classes are the existing simulator heuristic, not counterfactual proof.\","
         << "\"Reuse gap counts intervening demand accesses, not unique-line stack distance; history is bounded.\","
         << "\"A same-set competitor is an observation, not proof of eviction causality.\","

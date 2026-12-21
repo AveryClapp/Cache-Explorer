@@ -303,8 +303,9 @@ trace order. When every interval has a positive cycle estimate, select
 **Estimated cycles** for proportional widths. Each column still covers a
 demand range. Choose a source to jump to its code or expand the top three
 to see all retained sources with misses in the interval. Each count covers just the selected interval. The addresses
-table shows the occupied way in L1D, L2 and L3 after the last demand of each full
-interval, or at the end of replay for a partial interval. Victim buffers
+table shows the occupied way in L1D, L2 and L3 after the last demand in each
+interval. Work after the final demand contributes to the total estimate
+and appears separately as trailing cycles. Victim buffers
 are excluded. Unknown means the line had not been sampled yet. A prefetch
 can install a line before its first demand. Cycles are cumulative model estimates when the trace includes
 instructions. Zoom follows the selected interval without changing the sample.

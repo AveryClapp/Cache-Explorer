@@ -328,6 +328,7 @@ export interface CacheEvidenceLine {
     competitor: { address: string; file: string; line: number } | null }
 }
 export interface CacheEvidence {
+  trailingCycles?: number
   windows?: { accesses: number; misses: number; fills: number; touches: number[]; resident?: number[]; ways?: number[][]; endCycles?: number }[]
   addresses?: string[]
   available: boolean; reason?: string; model?: string; lineSize?: number

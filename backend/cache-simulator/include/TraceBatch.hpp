@@ -152,9 +152,11 @@ public:
   }
 
   template<class Processor>
-  void drain(Processor &processor) {
+  // Leave blocks overlapping a non-demand tail for the final interval snapshot.
+  void drain(Processor &processor, size_t tail = 0) {
     while (!blocks.empty()) {
       const auto n = blocks.front().rows.size();
+      if (count - n < tail) break;
       replay(processor, 0, n);
       blocks.pop_front();
       count -= n;

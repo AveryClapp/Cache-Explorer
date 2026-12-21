@@ -42,13 +42,15 @@ replay("--cores", "2", "--placement", "nine", error="single-core")
 replay("--l3-size", "0")
 replay("--placement", "nine", text=load + load.replace("T1", "T2"), error="single-thread trace")
 
-# The last full window must include work after the final demand.
-for n in (16, 17, 512, 1024):
+# Tail instructions contribute to the total, outside the final demand window.
+for n in (15, 16, 17, 512, 1024, 4096, 4097):
     tail = replay(config="educational", text=load * n + "I 0x1000 4 a.c:2 T1\n" * 64)
-    assert tail["subsystems"]["cacheEvidence"]["windows"][-1]["endCycles"] == tail["summary"]["estimatedCycles"]
+    evidence = tail["subsystems"]["cacheEvidence"]
+    assert evidence["trailingCycles"] > 0
+    assert evidence["windows"][-1]["endCycles"] + evidence["trailingCycles"] == tail["summary"]["estimatedCycles"]
 
 # Prefetches after a completed interval may evict the line but cannot rewrite history.
-for n in (16, 512, 1024):
+for n in (15, 16, 17, 512, 1024, 4096, 4097):
     tail = replay(config="educational", text=load * n + "P1 0x200 4 a.c:2 T1\nP1 0x400 4 a.c:2 T1\n")
     assert tail["subsystems"]["cacheEvidence"]["windows"][-1]["resident"][0] & 1
 
