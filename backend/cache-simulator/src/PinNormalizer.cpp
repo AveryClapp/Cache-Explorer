@@ -187,6 +187,9 @@ void normalize(const std::filesystem::path& raw, const std::filesystem::path& de
         if (event.site) output << " K" << event.site;
         output << '\n';
     }
+    // Pin validates emitted records, but cannot count omitted samples.
+    if (sample == 1 && events.size() < limit)
+        output << "# hardware-explorer-end " << events.size() << ' ' << events.size() << '\n';
     output.close();
     require(bool(output), "normalized trace write failed");
     std::cerr << "Normalized " << events.size() << " operands, " << portable_images.size()

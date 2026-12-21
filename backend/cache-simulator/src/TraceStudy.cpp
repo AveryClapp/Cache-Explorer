@@ -267,7 +267,7 @@ public:
         return;
       }
       if (thread.training) {
-        if (!event.is_write && !event.is_prefetch && !event.is_memset && !event.is_memcpy &&
+        if (!event.is_write && !event.is_atomic && !event.is_prefetch && !event.is_memset && !event.is_memcpy &&
             !event.is_memmove && !event.is_rmw && !event.is_cmpxchg) {
           if (successor.size() < 4096 || successor.count(*thread.training))
             successor[*thread.training] = event.address;

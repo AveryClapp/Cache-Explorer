@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import sys
 
 exe = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("backend/cache-simulator/build/hardware-explorer-study")
@@ -157,8 +158,25 @@ cold = "B 0x80 1 a.c:1 T1\nL 0x0 4 a.c:2 T1\n"
 assert study(cold, *infer)["inferredCandidates"] == 0
 history = "B 0x80 0 a.c:1 T1\nL 0x0 4 a.c:2 T1\n"
 history += "".join(f"L {4096*i:#x} 4 a.c:2 T1\n" for i in range(1, 9))
+assert study(history.replace("L ", "A ") + cold, *infer)["inferredCandidates"] == 0
 learned = study(history + cold, *infer)
 assert learned["inferredCandidates"] == learned["cores"][0]["savedDemandMisses"] == 1
 assert study(history + cold.replace("T1", "T2"), *infer)["inferredCandidates"] == 0
 study(trace, *infer, error=True)
+normalizer = exe.with_name("hardware-explorer-normalize-pin" + exe.suffix)
+if normalizer.exists():
+    with TemporaryDirectory() as temp:
+        raw, dest = Path(temp) / "pin", Path(temp) / "trace"
+        digest = "a" * 64
+        for sample, limit in [(1, 100), (1, 1), (2, 100)]:
+            raw.write_text(f"# hardware-explorer-pin-raw 1 32 {sample} {limit}\n"
+                           f"# image 1 {digest} 612e657865 0x1000 0x2000 1\n"
+                           "L 0x3000 4 T1 C0x1001 I1\n# end 1 0 0\n")
+            subprocess.run([normalizer, raw, dest, digest], check=True)
+            text = dest.read_text()
+            if sample == 1 and limit > 1:
+                assert study(text, *opts)["traffic"]["utilization"] == .25
+            else:
+                assert "hardware-explorer-end" not in text
+                study(text, *opts, error=True)
 print("Trace study checks passed")
