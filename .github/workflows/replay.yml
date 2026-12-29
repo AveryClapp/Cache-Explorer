@@ -111,7 +111,9 @@ jobs:
       - name: Measure build and matched replay
         run: |
           args=()
-          if [[ -d baseline/backend/cache-simulator ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule && ! -f baseline/benchmarks/continuous.cpp ]]; then
+            echo "::notice::No compatible scheduled baseline. Applying absolute replay budgets."
+          elif [[ -d baseline/backend/cache-simulator ]]; then
             cmake -S baseline/backend/cache-simulator -B previous -DCMAKE_BUILD_TYPE=Release
             cmake --build previous --parallel 3 --target cache-sim
             args+=(--base previous/cache-sim --max-rss-ratio 1.20)

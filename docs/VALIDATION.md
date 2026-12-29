@@ -132,6 +132,12 @@ a difference above 5 percentage points for L1 or 10 for L2 returns a nonzero
 status. A measured zero hit rate is valid when the denominator is positive.
 
 `--update-baseline` replaces a baseline only after the full suite passes.
+New measurements use `bounded-v1`. Sequential, linked-list and working-set
+benchmarks run 2, 20 and 50 repetitions respectively on both sides to stay
+within the event cap. Original iteration counts are preserved for old data.
+Older baselines that exceed the cap need new measurements. Never compare a
+shorter run to a historical full-length reference.
+
 The offline comparison checks both levels for new baselines and L1 for
 historical L1-only data. These checks compare GCC hardware runs against
 instrumented Clang simulations. Neither a passing threshold nor a saved

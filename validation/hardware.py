@@ -12,6 +12,12 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "backend/scripts"))
+from trace_evidence import full_trace, trace_environment
+
+# Keep all working sets intact. The historical suite has larger iteration
+# counts, so only use these settings for new measurements and their replays.
+BOUNDED_REPS = {"linked_list": 20, "sequential": 2, "working_set": 50}
 CLI = os.environ.get("CACHE_EXPLORE", ROOT.parent / "backend/scripts/cache-explore")
 BASELINES = ROOT / "baselines"
 SUITE = "sequential strided_16 strided_64 random matrix_row matrix_col linked_list working_set".split()
@@ -30,13 +36,9 @@ def rate(hits, misses):
 
 
 def simulate(source, profile, options):
-    command = [CLI, source, "--config", profile, "-O2", *options, "--json"]
-    result = json.loads(subprocess.check_output(command, timeout=120))
-    trace = result["traceCompleteness"]
-    events = result["events"]
-    if (trace.get("endMarker") is not True or trace.get("limitReached") is not False
-            or trace.get("countMismatch") or type(events) is not int or events <= 0
-            or events != trace.get("eventsEmitted") or events != trace.get("eventsObserved")):
+    command = [CLI, source, "--config", profile, "-O2", "--sample", "1", *options, "--json"]
+    result = json.loads(subprocess.check_output(command, env=trace_environment(), timeout=120))
+    if not full_trace(result):
         raise ValueError(f"{source.name} has a partial or unverified trace")
     return result["levels"]
 
@@ -57,12 +59,12 @@ def read_counts(text, names, mode):
     return {"l1": (loads - misses, misses), "l2": (first if mode == "hit_miss" else first - second, second)}
 
 
-def measure(source, vendor):
+def measure(source, vendor, flags):
     _, mode, hit, miss = COUNTERS[vendor]
     names = ["L1-dcache-loads", "L1-dcache-load-misses", hit, miss]
     with tempfile.TemporaryDirectory() as directory:
         binary, output = Path(directory) / "work", Path(directory) / "counters"
-        subprocess.run(["gcc", "-O2", source, "-o", binary], check=True, timeout=120)
+        subprocess.run(["gcc", "-O2", *flags, source, "-o", binary], check=True, timeout=120)
         subprocess.run(["perf", "stat", "--no-big-num", "-x", ";", "-o", output,
                         "-e", ",".join(names), "--", binary], stdout=subprocess.DEVNULL,
                        env=dict(os.environ, LC_ALL="C"), timeout=120, check=True)
@@ -80,7 +82,7 @@ def host(config):
     if vendor not in COUNTERS:
         raise ValueError("No L2 counters configured for this vendor")
     profile, mode, *_ = COUNTERS[vendor]
-    return dict(hardware=fields["Model name"].strip(), vendor=vendor, architecture=platform.machine(),
+    return dict(suite="bounded-v1", hardware=fields["Model name"].strip(), vendor=vendor, architecture=platform.machine(),
                 kernel=platform.release(), simulator_config=config or profile, l2_counter_mode=mode,
                 date=datetime.now(timezone.utc).isoformat(), benchmarks={})
 
@@ -93,15 +95,19 @@ def compare(report, live):
     if not profile:
         raise ValueError("missing simulator_config")
     records = report["benchmarks"]
-    both = live or any("l2" in row for row in records.values())
+    if report.get("suite") not in (None, "bounded-v1"):
+        raise ValueError("unknown hardware validation suite")
+    both = live or "l2_counter_mode" in report or "suite" in report or any("l2" in row for row in records.values())
     if both and report.get("l2_counter_mode") == "ref_miss":
         raise ValueError("Generic cache references do not measure L2")
     passed = True
     for name in SUITE:
         source = ROOT / "benchmarks" / (name + ".c")
-        levels = simulate(source, profile, options)
+        repeats = BOUNDED_REPS.get(name) if report.get("suite") == "bounded-v1" else None
+        flags = [f"-DREPS={repeats}"] if repeats else []
+        levels = simulate(source, profile, options + flags)
         if live:
-            hardware = measure(source, report["vendor"])
+            hardware = measure(source, report["vendor"], flags)
             records[name] = {}
         for level in LIMITS if both else ("l1",):
             data = levels["l1d" if level == "l1" else level]
@@ -117,7 +123,18 @@ def compare(report, live):
                 value = row["hardware_hit_rate"]
                 if type(value) not in (float, int) or not 0 <= value <= 100 or row.get("hardware_loads", 1) <= 0:
                     raise ValueError(f"{name} invalid {level} hardware rate")
-                actual = Fraction(str(value))
+                if both:
+                    misses = row["hardware_misses"]
+                    if level == "l1" and type(row["hardware_loads"]) is not int:
+                        raise ValueError(f"{name} invalid load count")
+                    hits = row["hardware_loads"] - misses if level == "l1" else row["hardware_hits"]
+                    actual = rate(hits, misses)
+                    # Older per-level baselines truncate their displayed rates to tenths.
+                    tolerance = 1e-10 if report.get("suite") else 0.1
+                    if abs(float(actual) - value) > tolerance:
+                        raise ValueError(f"{name} inconsistent {level} counters")
+                else:
+                    actual = Fraction(str(value))
             delta = predicted - actual
             ok = abs(delta) <= LIMITS[level]
             passed &= ok

@@ -6,7 +6,9 @@
 #include <stdlib.h>
 
 #define N 10000
+#ifndef REPS
 #define REPS 100
+#endif
 
 struct Node {
     int value;

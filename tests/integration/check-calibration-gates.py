@@ -336,12 +336,18 @@ class CalibrationGates(unittest.TestCase):
         compare = trial["compare"]
         for l1, l2, expected in [(5, 80, True), (6, 80, False), (5, 79, False)]:
             levels = dict(l1d=dict(hits=l1, misses=100-l1), l2=dict(hits=l2, misses=100-l2))
-            report = dict(simulator_config="graviton3", vendor="arm", benchmarks={})
+            report = dict(simulator_config="graviton3", vendor="arm", l2_counter_mode="access_refill", suite="bounded-v1", benchmarks={})
             with patch.dict(compare.__globals__, simulate=lambda *_: levels, measure=lambda *_: counts), \
                     redirect_stdout(StringIO()):
                 self.assertEqual(compare(report, True), expected)
                 self.assertEqual(compare(report, False), expected)
-                del report["benchmarks"]["random"]["l2"]
+                counts_row = report["benchmarks"]["random"]["l2"]
+                for invalid in ({"hardware_misses": 0, "hardware_hits": 0}, {"hardware_hit_rate": 42}):
+                    report["benchmarks"]["random"]["l2"] = {**counts_row, **invalid}
+                    with self.assertRaises(ValueError):
+                        compare(report, False)
+                for row in report["benchmarks"].values():
+                    del row["l2"]
                 with self.assertRaises(KeyError):
                     compare(report, False)
 
@@ -349,8 +355,8 @@ class CalibrationGates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             cli = Path(directory) / "cli"
             cli.write_text("""#!/bin/sh
-test "$3" = zen4 || exit 1
-echo '{"events":20,"traceCompleteness":{"endMarker":true,"limitReached":false,"eventsEmitted":20,"eventsObserved":20},"levels":{"l1d":{"hits":0,"misses":20}}}'
+test "$3" = zen4 && test "$5" = --sample && test "$6" = 1 || exit 1
+echo '{"events":20,"provenance":{"fidelity":{"trace":"full","sampleRate":1,"cacheSegments":false}},"traceCompleteness":{"endMarker":true,"limitReached":false,"eventsEmitted":20,"eventsObserved":20},"levels":{"l1d":{"hits":0,"misses":20}}}'
 """)
             cli.chmod(0o700)
             path = Path(directory) / "baseline.json"
