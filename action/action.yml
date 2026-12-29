@@ -260,6 +260,7 @@ runs:
       if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
       shell: bash
       env:
+        GATE: ${{ steps.analyze.outputs.gate }}
         COMPARISON: ${{ steps.analyze.outputs.comparison }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_SOURCE: ${{ inputs.source }}
@@ -278,20 +279,12 @@ runs:
         L2_PCT=$(percent "$L2_HIT_RATE")
         L3_PCT=$(percent "$L3_HIT_RATE")
 
-        # Determine status emoji
-        if (( $(echo "$L1_HIT_RATE >= 0.95" | bc -l) )); then
-          STATUS="✅"
-          STATUS_TEXT="Excellent"
-        elif (( $(echo "$L1_HIT_RATE >= 0.90" | bc -l) )); then
-          STATUS="🟡"
-          STATUS_TEXT="Good"
-        elif (( $(echo "$L1_HIT_RATE >= 0.70" | bc -l) )); then
-          STATUS="🟠"
-          STATUS_TEXT="Fair"
-        else
-          STATUS="🔴"
-          STATUS_TEXT="Poor"
-        fi
+        # Reflect the count-based decision, including regressions at high hit rates.
+        case "$GATE" in
+          fail) STATUS_TEXT="Failed configured checks" ;;
+          pass) STATUS_TEXT="Analysis complete" ;;
+          *) STATUS_TEXT="Checks unavailable" ;;
+        esac
 
         # Get hot lines
         HOT_LINES=$(jq -r '.hotLines[:5] | map("| \(.line) | \(.misses) | \((.missRate * 100) | floor)% |") | join("\n")' "$RESULT_FILE")
@@ -302,7 +295,7 @@ runs:
         <!-- hardware-explorer-analysis-$REPORT_ID -->
         ## Hardware Explorer CPU Analysis — Preview
 
-        **Status:** ${STATUS} ${STATUS_TEXT}
+        **Status:** ${STATUS_TEXT}
         **Source:** \`${INPUT_SOURCE}\`
         **Config:** \`${INPUT_CONFIG}\`
 
