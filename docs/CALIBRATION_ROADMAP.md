@@ -133,6 +133,12 @@ field graduates only when the evidence packet proves the expected relationship,
 the workload hash is stable, the run is reproducible, and the caveats are shown
 in the profile trust packet.
 
+Run **Calibration promotion check** on the proposed revision with the
+reviewed p95 limits for L1 data hit rate (fraction) and branch mispredictions
+(count). It requires all six measured datasets and retains the gate result
+as `coverage.json` even on failure. It cannot change a profile or publish
+a release. Preview CI separately checks packet integrity.
+
 ### Local observations before calibration
 
 With the project's upstream Clang on PATH, run
@@ -150,6 +156,15 @@ and elapsed cycles when available. Process-wide counters include work outside
 the simulated region. Neither those counters nor wall times measure L1 or
 branch misses. Keep this report outside the evidence directory. It is
 deliberately ineligible for calibration.
+
+On Linux, `--perf` requires separate cycles, instructions, branches,
+branch misses, L1 data loads and load misses for every trial. Unsupported
+or ambiguous counters fail the collection. These process-wide counters
+include startup, may be multiplexed, and cannot be directly equated with
+simulated demand traffic. Use `--cpu N` to pin to an allowed Linux CPU
+and record the visible governor and frequency bounds when available.
+`--power-mode NAME` records the operator's description without changing
+host settings. Missing policy data stays unknown.
 
 ### Submitting measured evidence
 

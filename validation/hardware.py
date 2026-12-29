@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "backend/scripts"))
-from trace_evidence import full_trace, trace_environment
+from trace_evidence import full_trace, perf_counts, trace_environment
 
 # Keep all working sets intact. The historical suite has larger iteration
 # counts, so only use these settings for new measurements and their replays.
@@ -44,17 +44,7 @@ def simulate(source, profile, options):
 
 
 def read_counts(text, names, mode):
-    # Match perf's delimited event column exactly. Prefixes such as l2d_cache
-    # and l2d_cache_refill must never select the same value.
-    values = {}
-    for line in text.splitlines():
-        columns = [field.strip() for field in line.split(";")]
-        if len(columns) < 3 or columns[2] not in names:
-            continue
-        name = columns[2]
-        if name in values or not columns[0].isdecimal():
-            raise ValueError(f"unavailable or ambiguous counter {name}")
-        values[name] = int(columns[0])
+    values = perf_counts(text, names)
     loads, misses, first, second = (values[name] for name in names)
     return {"l1": (loads - misses, misses), "l2": (first if mode == "hit_miss" else first - second, second)}
 

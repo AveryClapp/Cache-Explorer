@@ -1,0 +1,39 @@
+name: Calibration promotion check
+on:
+  workflow_dispatch:
+    inputs:
+      l1_p95:
+        description: Reviewed maximum p95 absolute L1 data hit-rate error (fraction)
+        type: string
+        required: true
+      branch_p95:
+        description: Reviewed maximum p95 absolute conditional branch misprediction error (count)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require measured cache and branch packets for all three vendors
+        env:
+          L1_LIMIT: ${{ inputs.l1_p95 }}
+          BRANCH_LIMIT: ${{ inputs.branch_p95 }}
+        run: |
+          node backend/scripts/cache-explore-calibration --require-coverage \
+            "--max-p95=levels.l1d.hitRate:$L1_LIMIT" \
+            "--max-p95=execution.branchPrediction.mispredictions:$BRANCH_LIMIT" \
+            --json > coverage.json || { cat coverage.json; exit 1; }
+          cat coverage.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: calibration-coverage
+          path: coverage.json

@@ -17,7 +17,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "backend/scripts/cache-explore"
 sys.path.insert(0, str(CLI.parent))
-from trace_evidence import full_trace, trace_environment
+from trace_evidence import full_trace, perf_counts, trace_environment
 # Only these trusted, checked-in programs and compiler defines are executable.
 CASES = {
     "image-blur-stencil": ("image_blur.c", [
@@ -31,10 +31,30 @@ CASES = {
 }
 
 
+PERF = {"cycles": "elapsedCycles", "instructions": "retiredInstructions",
+        "branches": "branches", "branch-misses": "branchMisses",
+        "L1-dcache-loads": "l1DataLoads", "L1-dcache-load-misses": "l1DataLoadMisses"}
+
+
+def linux_counters(text):
+    counts = perf_counts(text, PERF)
+    if not counts["instructions"] or not counts["cycles"]:
+        raise ValueError("empty CPU counters")
+    for total, misses in (("branches", "branch-misses"), ("L1-dcache-loads", "L1-dcache-load-misses")):
+        if not counts[total] or counts[misses] > counts[total]:
+            raise ValueError(f"inconsistent {total} counters")
+    return {key: counts[event] for event, key in PERF.items()}
+
+
 def measure(binary, expected, stats=None):
     command = [binary]
     if stats:
-        command = ["/usr/bin/time", "-l", "-o", stats, binary]
+        stats.unlink(missing_ok=True)
+        if platform.system() == "Linux":
+            command = ["perf", "stat", "--no-big-num", "-x", ";", "-o", stats,
+                       "-e", ",".join(PERF), "--", binary]
+        else:
+            command = ["/usr/bin/time", "-l", "-o", stats, binary]
     start = time.perf_counter_ns()
     output = subprocess.check_output(command, timeout=15, env=dict(os.environ, LC_ALL="C"))
     elapsed = time.perf_counter_ns() - start
@@ -42,7 +62,9 @@ def measure(binary, expected, stats=None):
         raise ValueError(f"unexpected output from {binary.name}")
     if not stats:
         return {"wallTimeNs": elapsed}
-    # Separate invocation keeps the macOS time utility out of the wall samples.
+    # Never include the counter tool in the wall samples.
+    if platform.system() == "Linux":
+        return linux_counters(stats.read_text())
     counters = {}
     for label, key in [("instructions retired", "retiredInstructions"), ("cycles elapsed", "elapsedCycles")]:
         match = re.search(rf"^ *([0-9]+) +{label} *$", stats.read_text(), re.MULTILINE)
@@ -79,7 +101,7 @@ def validate(result, compiler, config, flags):
             "branchMispredictions": result["execution"]["branchPrediction"]["mispredictions"]}
 
 
-def collect(family, compiler, runs, directory):
+def collect(family, compiler, runs, directory, perf=False):
     filename, variants = CASES[family]
     source = "examples/" + filename
     profiles = {}
@@ -106,7 +128,7 @@ def collect(family, compiler, runs, directory):
         for key, _, expected in (variants if trial % 2 == 0 else reversed(variants)):
             binary = directory / key
             samples = measure(binary, expected)
-            if platform.system() == "Darwin":
+            if perf or platform.system() == "Darwin":
                 samples.update(measure(binary, expected, directory / "time.txt"))
             for metric, value in samples.items():
                 results[key]["native"].setdefault(metric, []).append(value)
@@ -125,7 +147,18 @@ def collect(family, compiler, runs, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=7)
+    parser.add_argument("--perf", action="store_true", help="require separate Linux perf stat samples")
+    parser.add_argument("--cpu", type=int, help="pin the collector and its subprocesses to an allowed Linux CPU")
+    parser.add_argument("--power-mode", help="record the operator-reported power policy without changing it")
     args = parser.parse_args()
+    if args.perf and (platform.system() != "Linux" or not shutil.which("perf")):
+        parser.error("--perf requires Linux perf")
+    if args.cpu is not None:
+        if not hasattr(os, "sched_getaffinity") or args.cpu not in os.sched_getaffinity(0):
+            parser.error("--cpu must name a CPU in the allowed Linux affinity mask")
+        os.sched_setaffinity(0, {args.cpu})
+        if os.sched_getaffinity(0) != {args.cpu}:
+            parser.error("could not confirm the requested CPU affinity")
     if not 5 <= args.runs <= 100:
         parser.error("expected 5 to 100 trials")
     compiler = shutil.which("clang")
@@ -137,15 +170,31 @@ def main():
     cpu = platform.processor()
     if platform.system() == "Darwin":
         cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+    host = {"cpu": cpu, "arch": platform.machine(), "os": platform.system(), "release": platform.release(),
+            "reportedPowerMode": args.power_mode, "affinity": None}
+    if platform.system() == "Linux":
+        host["affinity"] = sorted(os.sched_getaffinity(0))
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            model = re.search(r"^model name\s*:\s*(.+)", cpuinfo.read_text(), re.MULTILINE)
+            if model:
+                host["cpu"] = model[1].strip()
+        if args.cpu is not None:
+            policy = Path(f"/sys/devices/system/cpu/cpu{args.cpu}/cpufreq")
+            for field in ("scaling_governor", "scaling_min_freq", "scaling_max_freq"):
+                try:
+                    host[field] = (policy / field).read_text().strip()
+                except OSError:
+                    host[field] = None
     with tempfile.TemporaryDirectory() as tmp:
         print(json.dumps({
             "kind": "local-workload-observations", "calibrationEligible": False,
             "capturedAt": datetime.now(timezone.utc).isoformat(),
-            "host": {"cpu": cpu, "arch": platform.machine(), "os": platform.system(), "release": platform.release()},
+            "host": host, "perfEvents": list(PERF) if args.perf else [],
             "compiler": version, "optLevel": "-O2", "runs": args.runs,
             "scope": "One warmup, alternating whole-process wall times including launch. "
-                     "macOS time -l counters use separate invocations. No hardware cache or branch miss claims.",
-            "workloads": {name: collect(name, compiler, args.runs, Path(tmp)) for name in CASES},
+                     "Counters use separate invocations and include startup. No hardware accuracy claim.",
+            "workloads": {name: collect(name, compiler, args.runs, Path(tmp), args.perf) for name in CASES},
         }, indent=2))
 
 

@@ -315,6 +315,16 @@ class CalibrationGates(unittest.TestCase):
                 measurement["hardwareCounters"] = {"hitRate": measurement["simulator"]["levels.l1d.hitRate"]}
             self.assertNotEqual(check(), 0)
 
+    def test_linux_counters_are_complete_and_consistent(self):
+        tools = runpy.run_path(str(ROOT / "benchmarks/calibration/collect-local.py"))
+        parse = tools["linux_counters"]
+        lines = "".join(f"10;;{name};123;100.00\n" for name in tools["PERF"])
+        self.assertEqual(parse(lines)["l1DataLoadMisses"], 10)
+        for invalid in (lines + lines, lines.replace("10;;cycles", "<not counted>;;cycles"),
+                        lines.replace("10;;branches", "1;;branches"), "", lines.replace("10;;instructions", "0;;instructions")):
+            with self.assertRaises(ValueError):
+                parse(invalid)
+
     def test_measured_rates_and_missing_counters(self):
         from contextlib import redirect_stdout
         from io import StringIO
