@@ -8,7 +8,7 @@ export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvid
     <div className="panel-content">
       {!topology.available ? <p>{topology.reason}</p> : <>
         <p>{topology.activeCores} modeled {topology.activeCores === 1 ? 'core' : 'cores'} · L1 {topology.l1Scope} · L2 {topology.l2Scope} · L3 {topology.l3Scope}</p>
-        <p>Threads use {topology.threadMapping}.</p>
+        {topology.threadMapping && <p>Thread mapping · {topology.threadMapping}</p>}
         {coherence?.modifiedForwards != null && <p>{coherence.invalidations} invalidating writes · {coherence.modifiedForwards} modified-data forwards on reads</p>}
         {!!topology.contention?.length && <details>
           <summary>Contended lines · ranked by copies invalidated per access</summary>
@@ -62,7 +62,7 @@ function CoherenceHistory({ events }: { events: NonNullable<TopologyEvidence['ev
     </label>
     <div className="report-scroll coherence-timeline" role="region" tabIndex={0} aria-label="Peer state changes">
       <table>
-        <thead><tr><th>Event</th><th>Core → peer</th><th>Peer state</th></tr></thead>
+        <thead><tr><th>Event</th><th>From → to</th><th>Target L1</th></tr></thead>
         <tbody>{rows.map(event => <tr key={event.sequence}>
           <td>#{event.sequence} {event.type === 'invalidate-for-write' ? 'Invalidate' :
             event.type === 'read-shared' ? 'Read' : event.type === 'modified-data-forward' ? 'Forward' : event.type}
@@ -73,6 +73,11 @@ function CoherenceHistory({ events }: { events: NonNullable<TopologyEvidence['ev
         </tr>)}</tbody>
       </table>
     </div>
-    <p>M modified · E exclusive · S shared · I invalid. A forward records the data transfer separately.</p>
+    <div className="coherence-key">
+      {['Modified', 'Exclusive', 'Shared', 'Invalid'].map(state =>
+        <span key={state}><code>{state[0]}</code> {state}</span>)}
+    </div>
+    {rows.some(row => row.type === 'modified-data-forward') &&
+      <p>A forward records the data transfer separately from the change in state.</p>}
   </>
 }

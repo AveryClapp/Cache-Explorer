@@ -341,6 +341,15 @@
 .memory-evidence-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .coherence-line { display: flex; align-items: center; gap: var(--space-2); margin-block: var(--space-2); }
 .coherence-line select { min-width: 0; font-family: var(--font-code); }
+.coherence-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding-block: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.coherence-key code { color: var(--text-bright); }
 .coherence-timeline { max-height: 320px; overflow: auto; }
 .coherence-timeline table { width: 100%; text-align: left; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .coherence-timeline :is(th, td) { padding: var(--space-2); border-bottom: 1px solid var(--border); }

@@ -662,6 +662,7 @@ async function runVisualFlow(url, outputDir) {
   await toggle('Coherence timeline')
   const history = page.getByRole('region', { name: 'Peer state changes' })
   await history.getByText('E → S').waitFor({ timeout: 5000 })
+  await history.locator('..').screenshot({ path: join(outputDir, 'coherence-history.png') })
   await page.getByRole('combobox', { name: 'Cache line', exact: true }).selectOption('0x2000')
   assert(await history.locator('tbody tr').count() === 1 && (await history.textContent()).includes('M → I'), 'peer state by line')
   await toggle('Coherence timeline')
