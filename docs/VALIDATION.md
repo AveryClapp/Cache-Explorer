@@ -90,8 +90,8 @@ The validation script auto-detects CPU vendor (Intel, AMD, ARM) and selects the 
 # 1. Install perf
 sudo apt install linux-tools-generic linux-tools-$(uname -r)
 
-# 2. Enable perf counters
-echo 0 | sudo tee /proc/sys/kernel/perf_event_paranoid
+# 2. Verify that your account can use perf on this measurement host
+perf stat true
 
 # 3. Build Hardware Explorer
 ./scripts/build.sh
@@ -111,7 +111,7 @@ echo 0 | sudo tee /proc/sys/kernel/perf_event_paranoid
 | Platform | Instance Type | Simulator Config | L2 Counters |
 |----------|---------------|------------------|-------------|
 | **Intel Xeon** | AWS c7i | `xeon8488c` | `l2_rqsts.*` |
-| **AMD EPYC** | AWS c6a/m6a | `zen4` | `l2_cache_*` or generic |
+| **AMD EPYC** | AWS c6a/m6a | `zen4` | `l2_cache_*` |
 | **ARM Graviton** | AWS c7g/m7g | `graviton3` | `l2d_cache*` |
 
 ```bash
@@ -125,11 +125,17 @@ echo 0 | sudo tee /proc/sys/kernel/perf_event_paranoid
 ./validation/validate-hardware.sh --update-baseline
 ```
 
-The script will:
-1. Auto-detect vendor from `lscpu`
-2. Select matching simulator config
-3. Use vendor-specific perf counters
-4. Save baseline with vendor metadata
+The Linux script chooses the default profile and counters from `lscpu`. It
+requires Python 3, GCC, Linux perf and access to the selected counters. Generic
+last-level counters cannot substitute for L2. Missing data, a partial trace or
+a difference above 5 percentage points for L1 or 10 for L2 returns a nonzero
+status. A measured zero hit rate is valid when the denominator is positive.
+
+`--update-baseline` replaces a baseline only after the full suite passes.
+The offline comparison checks both levels for new baselines and L1 for
+historical L1-only data. These checks compare GCC hardware runs against
+instrumented Clang simulations. Neither a passing threshold nor a saved
+baseline is sufficient evidence to promote a profile to calibrated.
 
 ### On macOS/Windows (no perf)
 

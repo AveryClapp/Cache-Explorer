@@ -315,12 +315,42 @@ class CalibrationGates(unittest.TestCase):
                 measurement["hardwareCounters"] = {"hitRate": measurement["simulator"]["levels.l1d.hitRate"]}
             self.assertNotEqual(check(), 0)
 
+    def test_measured_rates_and_missing_counters(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        trial = runpy.run_path(str(ROOT / "validation/hardware.py"))
+        read = trial["read_counts"]
+        names = ["loads", "misses", "l2d_cache", "l2d_cache_refill"]
+        rows = "100;;loads\n100;;misses\n10;;l2d_cache_refill\n100;;l2d_cache\n"
+        counts = read(rows, names, "access_refill")
+        self.assertEqual(counts, {"l1": (0, 100), "l2": (90, 10)})
+        for invalid in (rows * 2, rows.replace("100;;loads", "<not counted>;;loads"), ""):
+            with self.assertRaises((KeyError, ValueError)):
+                read(invalid, names, "access_refill")
+        for pair in [(0, 0), (-1, 4), (True, 0)]:
+            with self.assertRaises(ValueError):
+                trial["rate"](*pair)
+
+        compare = trial["compare"]
+        for l1, l2, expected in [(5, 80, True), (6, 80, False), (5, 79, False)]:
+            levels = dict(l1d=dict(hits=l1, misses=100-l1), l2=dict(hits=l2, misses=100-l2))
+            report = dict(simulator_config="graviton3", vendor="arm", benchmarks={})
+            with patch.dict(compare.__globals__, simulate=lambda *_: levels, measure=lambda *_: counts), \
+                    redirect_stdout(StringIO()):
+                self.assertEqual(compare(report, True), expected)
+                self.assertEqual(compare(report, False), expected)
+                del report["benchmarks"]["random"]["l2"]
+                with self.assertRaises(KeyError):
+                    compare(report, False)
+
     def test_baseline_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             cli = Path(directory) / "cli"
             cli.write_text("""#!/bin/sh
 test "$3" = zen4 || exit 1
-echo '{"traceCompleteness":{"endMarker":true},"levels":{"l1d":{"hits":0,"misses":20}}}'
+echo '{"events":20,"traceCompleteness":{"endMarker":true,"limitReached":false,"eventsEmitted":20,"eventsObserved":20},"levels":{"l1d":{"hits":0,"misses":20}}}'
 """)
             cli.chmod(0o700)
             path = Path(directory) / "baseline.json"
@@ -336,6 +366,9 @@ echo '{"traceCompleteness":{"endMarker":true},"levels":{"l1d":{"hits":0,"misses"
             records["random"] = {"hardware_hit_rate": 5}
             self.assertEqual(check(), 0)
             records["random"]["hardware_hit_rate"] = 6
+            self.assertNotEqual(check(), 0)
+            records["random"]["hardware_hit_rate"] = 0
+            cli.write_text(cli.read_text().replace('"eventsObserved":20', '"eventsObserved":21'))
             self.assertNotEqual(check(), 0)
             records.clear()
             self.assertNotEqual(check(), 0)
