@@ -27,11 +27,11 @@ thread reports its initial and final core. The ordered `migrationHistory`
 lists each triggering event, thread ID and destination core.
 Private caches stay with their cores and pages keep their homes.
 Override private L1 capacities with `--p-l1-kib` and `--e-l1-kib`.
-Each accepts powers of two between 1 and 256 KiB.
+Each accepts powers of two between 1 and 256 KiB, or 48 KiB.
 Use `--interleave` to assign each 4 KiB page to its page number modulo
 the socket count. Compare the same mapping with first-touch placement.
 
-- Each letter denotes a core. Commas separate sockets. Threads map to cores
+- In the default model, each letter denotes a core. Commas separate sockets. Threads map to cores
   round-robin in order of first data access or prefetch record. P and E select hypothetical
   32 KiB and 16 KiB eight-way private L1 caches with 64-byte lines. A store
   invalidates peer copies. There is no SMT, shared LLC, package power
@@ -100,12 +100,24 @@ per core class. Dividing picojoules by nanoseconds yields milliwatts.
 These estimates omit idle, compute, shared fabric and DRAM costs. No coefficient
 is inferred from a CPU name. Change one input at a time and document its source.
 
+## Single-socket hybrid model
+
+Run `backend/scripts/cache-explore study --hybrid --layout PPEE < events.trace`.
+The default hybrid layout is PE. P and E have private L1 caches of 48 and
+32 KiB and private L2 caches of 1280 and 2048 KiB. They share a 30720 KiB
+L3. Override capacities with `--p-l2-kib`, `--e-l2-kib` and `--l3-kib`.
+These are hypothetical, non-inclusive lower-level tags. Stores invalidate
+peer private copies. Dirty L1 writebacks go directly to memory. There is no
+cluster sharing or lower-level latency estimate. Read `l2Hits`, `l3Hits` and
+`memoryFills` as the destinations of L1 demand misses. Service cycles and
+traffic count memory transfers only.
+
 ## Inferred speculation and traffic
 
 With `--learn-wrong-path --predictor gshare`, omit explicit prefetch records.
-For each branch outcome in a thread, remember the first ordinary load when
-it is the next data record. A misprediction can issue one candidate using
-the last observed address on the predicted edge. No future data is consulted.
+For each branch outcome in a thread, remember up to `--window N` consecutive
+ordinary loads (default 1, maximum 32). A misprediction can issue those
+candidates in order from the previous visit to the predicted edge. No future data is consulted.
 A new branch supersedes training and a migration discards pending training.
 The first 4,096 edges are tracked. `skippedTraining` counts dropped updates.
 Compare `inferredCandidates` with fills and saved or added misses. A predicted
@@ -117,3 +129,12 @@ For a complete unsampled capture, `--elapsed-ns 500000 --peak-mbps 51200`
 divides the transfer rate by an assumed 51.2 GB/s. Utilization can exceed
 one when the assumptions disagree. Mean bandwidth cannot prove saturation
 or identify short bursts.
+
+For interval rates, supply measured cumulative boundaries, for example
+`--time-point 10:32 --time-point 40:128 --peak-mbps 2000` for a 40-event
+trace. Both event numbers and elapsed nanoseconds must increase. The last
+boundary must match the complete capture and any explicit duration.
+`above80TimeFraction` weights intervals strictly above 80% by their duration.
+`bandwidthPressure` compares the whole-run average with the assumed peak.
+A low average can hide bursts, so check `peakIntervalGBps` and the individual
+intervals before attributing a slowdown to available bandwidth.

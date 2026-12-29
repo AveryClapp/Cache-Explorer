@@ -153,6 +153,7 @@ main_usage() {
   echo "  profiles          List modeled hardware profiles"
   echo "  optimize          Suggest loop interchange for standalone C initialization"
   echo "  workloads         List benchmark workload snapshots"
+  echo "  study             Replay an offline trace from stdin (--hybrid, --layout, --time-point)"
   echo "  calibration       Validate calibration evidence packets"
   echo "  latency           Compare paired latency captures and enforce tail budgets"
   echo "  report            Generate HTML report from analysis"
@@ -217,6 +218,15 @@ case "$1" in
     if [[ "$command_name" == c++ ]]; then command_name=cxx; fi
     shift
     exec "$SCRIPT_DIR/cache-explore-$command_name" "$@"
+    ;;
+  study)
+    shift
+    study="$(select_latest_existing "$BACKEND_DIR/cache-simulator/build/hardware-explorer-study" "$PROJECT_ROOT/build/backend/cache-simulator/hardware-explorer-study")"
+    if [[ ! -x "$study" ]]; then
+      echo "Build the hardware-explorer-study target before replaying a trace." >&2
+      exit 2
+    fi
+    exec "$study" "$@"
     ;;
   latency)
     shift

@@ -26,8 +26,10 @@ unsigned number(std::string_view text, unsigned max, unsigned min = 1) {
 }
 
 struct Options {
-  unsigned p_kib = 32, e_kib = 16;
-  std::string layout = "PE,PE";
+  unsigned p_kib = 0, e_kib = 0, p_l2 = 0, e_l2 = 0, shared_l3 = 0;
+  bool hybrid = false;
+  std::vector<std::pair<unsigned, unsigned>> boundaries;
+  std::string layout;
   unsigned local = 180, remote = 300, buffers = 0;
   bool speculative = false, wrong_path = false;
   bool interleave = false, learn = false;
@@ -46,11 +48,25 @@ struct Options {
       else if (option == "--wrong-path-prefetches") speculative = wrong_path = true;
       else if (option == "--learn-wrong-path") speculative = wrong_path = learn = true;
       else if (option == "--interleave") interleave = true;
+      else if (option == "--hybrid") hybrid = true;
       else if (i + 1 >= argc) throw std::invalid_argument("expected option value");
       else if (option == "--p-l1-kib" || option == "--e-l1-kib") {
         const auto size = number(argv[++i], 256);
-        if (size & (size - 1)) throw std::invalid_argument("L1 KiB must be a power of two");
+        if (size != 48 && (size & (size - 1))) throw std::invalid_argument("unsupported L1 geometry");
         (option == "--p-l1-kib" ? p_kib : e_kib) = size;
+      }
+      else if (option == "--p-l2-kib") p_l2 = number(argv[++i], 4096);
+      else if (option == "--e-l2-kib") e_l2 = number(argv[++i], 4096);
+      else if (option == "--l3-kib") shared_l3 = number(argv[++i], 65536);
+      else if (option == "--time-point") {
+        const std::string_view point = argv[++i];
+        const auto sep = point.find(':');
+        if (sep == point.npos || boundaries.size() >= 1024) throw std::invalid_argument("expected up to 1024 event:ns boundaries");
+        const auto event = number(point.substr(0, sep), 2000000);
+        const auto ns = number(point.substr(sep+1), 4000000000u);
+        if (!boundaries.empty() && (event <= boundaries.back().first || ns <= boundaries.back().second))
+          throw std::invalid_argument("time points must increase");
+        boundaries.emplace_back(event, ns);
       }
       else if (option == "--scheduler") scheduler = argv[++i];
       else if (option == "--peak-mbps") peak_mbps = number(argv[++i], 1000000000);
@@ -68,7 +84,10 @@ struct Options {
       else if (option == "--elapsed-ns") elapsed_ns = number(argv[++i], 4000000000u);
       else if (option == "--p-pj") p_pj = number(argv[++i], 1000000);
       else if (option == "--e-pj") e_pj = number(argv[++i], 1000000);
-      else if (option == "--layout") layout = argv[++i];
+      else if (option == "--layout") {
+        layout = argv[++i];
+        if (layout.empty()) throw std::invalid_argument("empty layout");
+      }
       else if (option == "--local") local = number(argv[++i], 100000);
       else if (option == "--remote") remote = number(argv[++i], 100000);
       else if (option == "--combine-stores") buffers = number(argv[++i], 8);
@@ -76,7 +95,26 @@ struct Options {
     }
     if (scheduler != "round-robin" && scheduler != "performance" && scheduler != "efficiency")
       throw std::invalid_argument("unknown scheduler");
-    if (learn && window) throw std::invalid_argument("learned speculation uses one candidate");
+    if (learn && window > 32) throw std::invalid_argument("learned speculation is limited to 32 loads per edge");
+    if (learn && !window) window = 1;
+    if (!boundaries.empty()) {
+      if (elapsed_ns && elapsed_ns != boundaries.back().second)
+        throw std::invalid_argument("elapsed time must match the last time point");
+      elapsed_ns = boundaries.back().second;
+    }
+    if (!p_kib) p_kib = hybrid ? 48 : 32;
+    if (!e_kib) e_kib = hybrid ? 32 : 16;
+    if (layout.empty()) layout = hybrid ? "PE" : "PE,PE";
+    if (hybrid) {
+      if (!p_l2) p_l2 = 1280;
+      if (!e_l2) e_l2 = 2048;
+      if (!shared_l3) shared_l3 = 30720;
+    }
+    if ((p_l2 || e_l2 || shared_l3) && (!hybrid || layout.find(',') != layout.npos))
+      throw std::invalid_argument("L2/L3 require --hybrid with a single socket --layout");
+    auto power_or = [](unsigned size, unsigned extra) { return size == extra || !(size & (size - 1)); };
+    if (!power_or(p_l2, 1280) || !power_or(e_l2, 1280) || !power_or(shared_l3, 30720))
+      throw std::invalid_argument("unsupported L2/L3 geometry");
     if (peak_mbps && !elapsed_ns) throw std::invalid_argument("peak MB/s requires --elapsed-ns");
     if ((p_pj == 0) != (e_pj == 0))
       throw std::invalid_argument("specify both per-access energy assumptions");
@@ -141,7 +179,10 @@ struct Core {
   unsigned socket, assigned = 0;
   char kind;
   CacheLevel l1;
-  std::optional<CacheLevel> demand_only;
+  std::optional<CacheLevel> demand_only, l2;
+  uint64_t l2_hits = 0, l3_hits = 0, memory_fills = 0, speculative_memory = 0;
+  uint64_t read_bytes() const { return (memory_fills + speculative_memory) * 64; }
+  uint64_t write_bytes() const { return (dirty_evictions + peer_writebacks) * 64; }
   uint64_t saved_misses = 0, added_misses = 0;
   std::unordered_set<uint64_t> outstanding;
   uint64_t accesses = 0, misses = 0, remote = 0, service = 0;
@@ -150,12 +191,18 @@ struct Core {
   WriteCombiningBuffer stores;
 
   static CacheConfig geometry(char type, const Options &opt) {
-    return CacheConfig{type == 'P' ? opt.p_kib : opt.e_kib, 8, 64, EvictionPolicy::LRU};
+    const auto size = type == 'P' ? opt.p_kib : opt.e_kib;
+    return CacheConfig::data(size, size == 48 ? 12 : 8, EvictionPolicy::LRU);
   }
 
   Core(unsigned s, char type, const Options &opt)
       : socket(s), kind(type), l1(geometry(type, opt)) {
     l1.set_track_3c_misses(false);
+    if (opt.hybrid) {
+      const auto size = kind == 'P' ? opt.p_l2 : opt.e_l2;
+      l2.emplace(CacheConfig::data(size, size == 1280 ? 10 : 8, EvictionPolicy::LRU));
+      l2->set_track_3c_misses(false);
+    }
     if (opt.speculative) {
       demand_only.emplace(geometry(type, opt));
       demand_only->set_track_3c_misses(false);
@@ -165,6 +212,7 @@ struct Core {
   void discard(uint64_t address) {
     unused += outstanding.erase(address);
     l1.invalidate(address);
+    if (l2) l2->invalidate(address);
     if (demand_only) demand_only->invalidate(address);
   }
 };
@@ -176,6 +224,9 @@ struct Socket {
 class Study {
   const Options &opt;
   std::vector<Core> cores;
+  std::optional<CacheLevel> shared;
+  struct Sample { unsigned event, ns; uint64_t bytes; };
+  std::vector<Sample> samples;
   // Once used, a core remains a possible owner even after migration.
   // Construction finishes before observation, so addresses stay stable.
   std::vector<Core *> owners;
@@ -185,10 +236,11 @@ class Study {
   BranchPredictor predictor;
   using Edge = std::tuple<uint32_t, uint64_t, bool>;
   // Learn only from prior loads. Stop admitting new edges at the budget.
-  std::map<Edge, uint64_t> successor;
+  std::map<Edge, std::vector<uint64_t>> successor;
   uint64_t inferred = 0, skipped = 0;
   struct Thread {
     std::optional<Edge> training;
+    unsigned trained = 0;
     std::optional<unsigned> core, remaining;
     unsigned initial = 0;
   };
@@ -229,6 +281,10 @@ class Study {
 
 public:
   explicit Study(const Options &options) : opt(options), sockets(1), predictor(1024, opt.policy) {
+    if (opt.hybrid) {
+      shared.emplace(CacheConfig::data(opt.shared_l3, opt.shared_l3 == 30720 ? 15 : 16, EvictionPolicy::LRU));
+      shared->set_track_3c_misses(false);
+    }
     for (auto ch : opt.layout) {
       if (ch == ',') sockets.emplace_back();
       else cores.emplace_back(static_cast<unsigned>(sockets.size()-1), ch, opt);
@@ -258,11 +314,13 @@ public:
         const bool wrong = predictor.predict_and_update(event.branch_id, event.branch_taken, event.branch_backward);
         if (opt.learn) {
           thread.training.emplace(event.thread_id, event.branch_id, event.branch_taken);
+          thread.trained = 0;
+          if (auto it = successor.find(*thread.training); it != successor.end()) it->second.clear();
           if (wrong && thread.core) {
             auto prior = successor.find({event.thread_id, event.branch_id, !event.branch_taken});
-            if (prior != successor.end()) {
+            if (prior != successor.end()) for (auto address : prior->second) {
               TraceEvent candidate;
-              candidate.address = prior->second;
+              candidate.address = address;
               candidate.is_prefetch = true;
               visit(candidate, cores[*thread.core]);
               ++inferred;
@@ -276,11 +334,12 @@ public:
       if (thread.training) {
         if (!event.is_write && !event.is_atomic && !event.is_prefetch && !event.is_memset && !event.is_memcpy &&
             !event.is_memmove && !event.is_rmw && !event.is_cmpxchg) {
-          if (successor.size() < 4096 || successor.count(*thread.training))
-            successor[*thread.training] = event.address;
-          else ++skipped;
-        }
-        thread.training.reset();
+          if (successor.size() < 4096 || successor.count(*thread.training)) {
+            auto &loads = successor[*thread.training];
+            loads.push_back(event.address);
+          } else ++skipped;
+          if (++thread.trained == opt.window) thread.training.reset();
+        } else thread.training.reset();
       }
       if (event.is_prefetch) {
         if (opt.learn) throw std::invalid_argument("learned candidates require a trace without hints");
@@ -298,6 +357,21 @@ public:
   }
 
 private:
+  // The lower caches are non-inclusive clean backing tags. A dirty L1
+  // eviction drains to memory. Peer publication precedes every backing read.
+  bool from_memory(Core &core, uint64_t base, bool speculative) {
+    if (!shared) return true;
+    if (core.l2->access(base, false).result == AccessResult::Hit) {
+      if (!speculative) ++core.l2_hits;
+      return false;
+    }
+    if (shared->access(base, false).result == AccessResult::Hit) {
+      if (!speculative) ++core.l3_hits;
+      return false;
+    }
+    return true;
+  }
+
   void visit(const TraceEvent &event, Core &core) {
     const auto bit = uint32_t{1} << (&core - cores.data());
     if (!(visited & bit)) {
@@ -320,6 +394,7 @@ private:
         if (event.is_prefetch) {
           if (!core.l1.is_present(base)) {
             for (auto *other : owners) if (other != &core) publish(*other);
+            core.speculative_memory += from_memory(core, base, true);
             auto fill = core.l1.install(base);
             core.dirty_evictions += fill.had_eviction && fill.was_dirty;
             if (fill.had_eviction && !core.outstanding.erase(fill.evicted_address)) ++core.displaced;
@@ -360,6 +435,8 @@ private:
         }
         ++core.misses;
         core.store_misses += write;
+        if (!from_memory(core, base, false)) return;
+        ++core.memory_fills;
         if (home == core.socket) {
           ++sockets[home].local;
           core.service += opt.local;
@@ -375,12 +452,22 @@ private:
   }
 
 public:
-  void report(bool matched_end, bool unsampled) {
+  void sample(unsigned event) {
+    if (samples.size() == opt.boundaries.size() || opt.boundaries[samples.size()].first != event) return;
+    uint64_t bytes = 0;
+    for (const auto &c : cores) bytes += c.read_bytes() + c.write_bytes();
+    samples.push_back({event, opt.boundaries[samples.size()].second, bytes});
+  }
+
+  void report(bool matched_end, bool unsampled, unsigned events) {
+    if (!opt.boundaries.empty() && (!matched_end || !unsampled || opt.boundaries.back().first != events))
+      throw std::invalid_argument("time points require complete unsampled capture and a final event boundary");
     if (migrations.size() != opt.moves.size()) throw std::invalid_argument("move beyond end of trace");
     if (!lines) throw std::invalid_argument("expected data accesses or explicit fills");
     for (const auto &[tid, core] : opt.pins)
       if (!threads.count(tid) || !threads.at(tid).core) throw std::invalid_argument("pinned thread absent from trace");
-    std::cout << "{\"experimental\":true,\"model\":\"private L1 to memory\","
+    std::cout << "{\"experimental\":true,\"model\":\""
+              << (shared ? "private L1 and L2, shared L3" : "private L1 to memory") << "\","
               << "\"pagePolicy\":\"" << (opt.interleave ? "interleaved" : "first-touch") << "\","
               << "\"completeTrailer\":" << (matched_end ? "true" : "false")
               << ",\"samplingCoverage\":\"" << (unsampled ? "unsampled" : "unknown") << "\""
@@ -390,6 +477,7 @@ public:
               << ",\"wrongPathOnly\":" << (opt.wrong_path ? "true" : "false")
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
               << ",\"candidateWindow\":" << opt.window;
+    if (shared) std::cout << ",\"sharedL3KiB\":" << opt.shared_l3;
     if (opt.wrong_path) std::cout << ",\"predictor\":\"" << opt.policy << "\",\"mispredictions\":" << predictor.stats().mispredictions;
     if (opt.learn) std::cout << ",\"inferredCandidates\":" << inferred << ",\"skippedTraining\":" << skipped;
     const bool timed = opt.elapsed_ns && matched_end && unsampled;
@@ -412,10 +500,14 @@ public:
                 << ",\"displacedDemandLines\":" << c.displaced << ",\"storeFragments\":" << stores.fragments
                 << ",\"flushes\":" << stores.flushes << ",\"fullLines\":" << stores.full
                 << ",\"mergedFragments\":" << merged;
-      reads += (c.misses + c.issued) * 64;
-      writes += (c.dirty_evictions + c.peer_writebacks) * 64;
+      if (shared)
+        std::cout << ",\"l2KiB\":" << c.l2->get_size_kb() << ",\"l2Hits\":" << c.l2_hits
+                  << ",\"l3Hits\":" << c.l3_hits << ",\"memoryFills\":" << c.memory_fills
+                  << ",\"speculativeMemoryFills\":" << c.speculative_memory;
+      reads += c.read_bytes();
+      writes += c.write_bytes();
       if (timed)
-        std::cout << ",\"transferGBps\":" << (c.misses + c.issued + c.dirty_evictions + c.peer_writebacks)*64.0 / opt.elapsed_ns;
+        std::cout << ",\"transferGBps\":" << double(c.read_bytes() + c.write_bytes()) / opt.elapsed_ns;
       if (stores.fragments) {
         std::cout << ",\"coalescingFraction\":" << double(merged) / stores.fragments
                   << ",\"estimatedTransferBytesSaved\":" << merged * 64;
@@ -434,7 +526,36 @@ public:
         std::cout << ",\"peakGBps\":" << peak << ",\"utilization\":" << gbps / peak;
       }
     }
-    std::cout << "},\"coreTypes\":[";
+    std::cout << '}';
+    if (!samples.empty()) {
+      Sample last{};
+      double peak = 0;
+      uint64_t busy_ns = 0;
+      std::cout << ",\"trafficIntervals\":[";
+      for (const auto &s : samples) {
+        const auto duration = s.ns - last.ns;
+        const double rate = double(s.bytes - last.bytes) / duration;
+        peak = std::max(peak, rate);
+        if (last.event) std::cout << ',';
+        std::cout << "{\"throughEvent\":" << s.event << ",\"durationNs\":" << duration
+                  << ",\"bytes\":" << s.bytes - last.bytes << ",\"transferGBps\":" << rate;
+        if (opt.peak_mbps) {
+          const auto utilization = rate * 1000 / opt.peak_mbps;
+          if (utilization > 0.8) busy_ns += duration;
+          std::cout << ",\"utilization\":" << utilization;
+        }
+        std::cout << '}';
+        last = s;
+      }
+      std::cout << "],\"peakIntervalGBps\":" << peak;
+      if (opt.peak_mbps) std::cout << ",\"above80TimeFraction\":" << double(busy_ns) / opt.elapsed_ns;
+    }
+    if (timed && opt.peak_mbps) {
+      const auto ratio = double(reads + writes) * 1000 / opt.elapsed_ns / opt.peak_mbps;
+      std::cout << ",\"bandwidthPressure\":\"" << (ratio > 1 ? "exceeds-assumption" :
+          ratio > .8 ? "sustained" : "below-threshold") << "\"";
+    }
+    std::cout << ",\"coreTypes\":[";
     for (char kind : {'P', 'E'}) {
       uint64_t accesses = 0, misses = 0, count = 0;
       for (const auto &c : cores) if (c.kind == kind) {
@@ -490,6 +611,7 @@ int main(int argc, char **argv) {
       if (!row->event) continue;
       if (++count > 2000000) throw std::length_error("too many events");
       study.observe(*row->event, count);
+      if (!options.boundaries.empty()) study.sample(count);
     }
     const auto &end = parser.manifest().end;
     const auto &capture = parser.manifest().capture;
@@ -498,7 +620,7 @@ int main(int argc, char **argv) {
                      (capture->event_limit && count > capture->event_limit))))
       throw std::invalid_argument("expected a nonempty, untruncated trace");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
-    study.report(end.has_value(), capture.has_value());
+    study.report(end.has_value(), capture.has_value(), count);
   } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << '\n';
     return 2;

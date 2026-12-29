@@ -192,4 +192,25 @@ if normalizer.exists():
             else:
                 assert "hardware-explorer-end" not in text
                 study(text, *opts, error=True)
+assert study(history + cold, *infer, "--window", "3")["inferredCandidates"] == 3
+assert study(history + history.replace("L ", "A ") + cold, *infer)["inferredCandidates"] == 0
+study(history, *infer, "--window", "33", error=True)
+hybrid = study(history + cold, "--hybrid", "--p-l1-kib", "1")
+assert [c["l2KiB"] for c in hybrid["cores"]] == [1280, 2048]
+assert hybrid["cores"][0]["l2Hits"] == 1 and hybrid["traffic"]["readBytes"] == 9 * 64
+peer = demand.replace("T1", "T2")
+shared = study(demand + peer + demand.replace("L ", "S ") + peer, "--hybrid")
+assert shared["cores"][1]["l3Hits"] == 2 and shared["cores"][1]["l2Hits"] == 0
+for invalid in [("--hybrid", "--layout", "P,E"), ("--hybrid", "--l3-kib", "1280"), ("--e-l2-kib", "64")]:
+    study(demand, *invalid, error=True)
+pair = demand * 2 + "# hardware-explorer-end 2 2\n"
+points = ("--time-point", "1:32", "--time-point", "2:128")
+timed = study(header + pair, *opts, *points)
+assert [i["transferGBps"] for i in timed["trafficIntervals"]] == [2, 0]
+assert timed["above80TimeFraction"] == .25 and timed["peakIntervalGBps"] == 2
+assert timed["bandwidthPressure"] == "below-threshold"
+for final in ("1:128", "2:32", "2:127", "3:128", "2"):
+    study(header + pair, *opts, *points[:-1], final, error=True)
+for incomplete in (pair, header + demand * 2):
+    study(incomplete, *opts, *points, error=True)
 print("Trace study checks passed")
