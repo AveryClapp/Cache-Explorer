@@ -118,6 +118,16 @@ public:
     const uint64_t cycle_target;
     uint64_t accesses = 0, dram_fills = 0, store_fills = 0, omitted_accesses = 0;
     explicit MemoryEvidence(const CacheHierarchyConfig& config, unsigned cycles = 0) : config_(config), cycle_target(cycles) {}
+    MemoryEvidence(const MemoryEvidence &other)
+        : config_(other.config_), lines_(other.lines_), sets_(other.sets_), seen_(other.seen_),
+          functions(other.functions), windows(other.windows), addresses(other.addresses),
+          width(other.width), interval(other.interval), cycle_target(other.cycle_target),
+          accesses(other.accesses), dram_fills(other.dram_fills), store_fills(other.store_fills),
+          omitted_accesses(other.omitted_accesses) {
+        for (auto &window : windows)
+            for (auto &row : window.last_source)
+                if (row) row = &lines_.corresponding(*row);
+    }
     const CacheHierarchyConfig& config() const { return config_; }
     void reset() { windows = {}; width = 16; interval = 0; addresses.clear(); functions.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = store_fills = omitted_accesses = 0; }
     // Freeze a partial interval before unrelated work or an intermediate read.

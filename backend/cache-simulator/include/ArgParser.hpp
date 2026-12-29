@@ -40,6 +40,7 @@ struct SimulatorOptions {
     // '# hardware-explorer-end' trailer; report traceCompleteness in JSON.
     bool function_trace = false;
     unsigned timeline_cycles = 0;
+    std::string incremental_pair;
     bool expect_trace_end = false;
     bool require_events = false;
     std::vector<std::string> lab;

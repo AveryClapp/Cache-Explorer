@@ -61,6 +61,7 @@ void ArgParser::print_usage(const char* prog) {
               << "  --stream          Stream individual events as JSON (for real-time)\n"
               << "  --flamegraph      Output SVG flamegraph of cache misses\n"
               << "  --fast            Disable 3C miss classification for ~3x faster simulation\n"
+              << "  --incremental-pair FILE  Share an exact single-thread prefix with FILE (JSON)\n"
               << "  --expect-trace-end  Trace is from the LLVM runtime; report traceCompleteness\n"
               << "                    (end marker seen, event limit reached) in JSON output\n"
               << "  --parallel [n]    Enable parallel trace parsing with n threads (default: auto)\n"
@@ -264,6 +265,11 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.function_trace = true;
         } else if (arg == "--timeline-cycles" && i + 1 < argc) {
             opts.timeline_cycles = parse_int_value(argv[++i], "--timeline-cycles", 1, 1000000000);
+        } else if (arg == "--incremental-pair") {
+            if (++i >= argc || !*argv[i] || !opts.incremental_pair.empty())
+                throw std::invalid_argument("Specify exactly one second trace");
+            opts.incremental_pair = argv[i];
+            opts.expect_trace_end = true;
         } else if (arg == "--expect-trace-end") {
             opts.expect_trace_end = true;
         } else if (arg == "--l1-size" && i + 1 < argc) {

@@ -104,7 +104,19 @@ output only for a byte-identical ordered trace, simulator binary and argument
 list. Address randomization and scheduling differences can prevent hits.
 The reader checks the stored report checksum and skips non-private or non-regular slots.
 On a hit stderr includes `Incremental replay hit`. A changed function can change
-the cache state of every subsequent function, so changed traces replay in full.
+the cache state of every subsequent function, so this disk cache replays changed traces in full.
+
+To reuse part of two different captures, run
+`backend/scripts/cache-explore replay-pair before.trace after.trace --config educational`.
+This compares decoded events in order, including addresses, source locations,
+function IDs and branch outcomes. The simulator copies its state at the first
+difference and processes both tails independently, including any identical
+functions downstream. The JSON includes both full reports, `sharedPrefixEvents`
+and the combined `replayedEvents`. This mode holds up to two simulator states
+and does not write a replay cache. Use complete single-thread text traces with
+a final matching end marker, at least one event and deterministic eviction.
+Supply unsampled input. The pair reports `samplingCoverage` as `unknown` if
+either capture lacks sampling metadata, as is the case for legacy traces.
 
 The cache holds 16 reports of at most 2 MiB each and one staging file under
 `~/.cache/cache-explorer/replays/hardware-explorer-replay-v1`. Reports can include local paths and addresses.

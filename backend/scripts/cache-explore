@@ -153,6 +153,7 @@ main_usage() {
   echo "  profiles          List modeled hardware profiles"
   echo "  optimize          Suggest loop interchange for standalone C initialization"
   echo "  workloads         List benchmark workload snapshots"
+  echo "  replay-pair A B   Compare complete single-thread traces with exact prefix reuse"
   echo "  study             Replay an offline trace from stdin (--hybrid, --layout, --time-point)"
   echo "  calibration       Validate calibration evidence packets"
   echo "  latency           Compare paired latency captures and enforce tail budgets"
@@ -218,6 +219,16 @@ case "$1" in
     if [[ "$command_name" == c++ ]]; then command_name=cxx; fi
     shift
     exec "$SCRIPT_DIR/cache-explore-$command_name" "$@"
+    ;;
+  replay-pair)
+    if [[ $# -lt 3 ]]; then
+      echo "Usage: cache-explore replay-pair BASE.trace EDIT.trace [cache-sim options]" >&2
+      exit 2
+    fi
+    before=$2
+    after=$3
+    shift 3
+    exec "$CACHE_SIM" --json --incremental-pair "$after" "$@" < "$before"
     ;;
   study)
     shift

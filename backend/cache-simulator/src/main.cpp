@@ -16,6 +16,9 @@
 #include <unistd.h>
 #endif
 #include <iomanip>
+#include <fstream>
+#include <memory>
+#include "../include/ReplayPair.hpp"
 #include <iostream>
 #include <sstream>
 #include <unordered_set>
@@ -402,6 +405,104 @@ static void print_access(const EventResult &r) {
   std::cout << "\n";
 }
 
+static void write_single_result(const SimulatorOptions &opts, const TraceProcessor &processor,
+                                const TraceManifest &manifest, size_t event_count,
+                                const cache_explorer::CachedSegmentResult &skipped = {}) {
+  const auto &cfg = opts.cache_config;
+  const auto &config_name = opts.config_name;
+  const auto profile = ArgParser::get_profile_metadata(config_name);
+  const auto prefetch_policy = opts.prefetch_policy;
+  const auto prefetch_degree = opts.prefetch_degree;
+  const auto num_cores = std::max(1, opts.num_cores);
+  auto stats = processor.get_stats();
+  stats.l1d.hits += skipped.l1d.hits;
+  stats.l1i.hits += skipped.l1i.hits;
+  auto hot = processor.get_hot_lines(20);
+  std::cout << "{\n";
+  std::cout << "  \"config\": \"" << JsonOutput::escape(config_name) << "\",\n";
+  JsonOutput::write_profile_metadata(std::cout, profile, cfg,
+                                     ArgParser::prefetch_policy_name(prefetch_policy),
+                                     prefetch_degree, num_cores);
+  std::cout << ",\n";
+  std::cout << "  \"events\": " << event_count << ",\n";
+  if (!opts.cache_segments) {
+    auto summary = processor.get_bottleneck_summary();
+    const auto &end = manifest.end;
+    if (opts.expect_trace_end &&
+        (!end || end->events_emitted != event_count ||
+         end->events_observed != end->events_emitted))
+      summary.confidence = "low";
+    if (!event_count)
+      summary.reason = "No trace events available for a diagnosis.";
+    JsonOutput::write_bottleneck_summary(std::cout, summary);
+    std::cout << ",\n";
+  }
+
+  JsonOutput::write_cache_config(std::cout, cfg);
+  std::cout << "  \"levels\": {\n";
+  JsonOutput::write_cache_stats(std::cout, "l1d", stats.l1d, false);
+  JsonOutput::write_cache_stats(std::cout, "l1i", stats.l1i, false);
+  JsonOutput::write_cache_stats(std::cout, "l2", stats.l2, false);
+  JsonOutput::write_cache_stats(std::cout, "l3", stats.l3, true);
+
+  std::cout << "  },\n";
+
+  JsonOutput::write_tlb_stats(std::cout, with_skipped_segments(
+      processor.get_cache_system().get_tlb_stats(), skipped));
+  if (!opts.cache_segments)
+    JsonOutput::write_timing_stats(std::cout, stats.timing,
+        stats.l1d.total_accesses() + stats.l1i.total_accesses(),
+        processor.get_cache_system().get_latency_config());
+  JsonOutput::write_hot_lines(std::cout, processor.get_reported_lines(10), !opts.cache_segments);
+  if (!opts.cache_segments) {
+    JsonOutput::write_source_annotations(
+        std::cout, processor.get_source_annotations(12));
+    std::cout << ",\n";
+  }
+
+  JsonOutput::write_suggestions(std::cout, OptimizationSuggester::analyze(hot, stats.l1d, stats.l2));
+  if (prefetch_policy != PrefetchPolicy::NONE) {
+    JsonOutput::write_prefetch_stats(std::cout, ArgParser::prefetch_policy_name(prefetch_policy),
+                                     prefetch_degree, processor.get_prefetch_stats());
+  }
+  write_advanced_stats(std::cout, processor);
+
+  std::cout << ",\n";
+  if (opts.cache_segments) {
+    JsonOutput::write_execution_unavailable(
+        std::cout,
+        "Execution-engine estimates are disabled when segment caching is enabled.");
+    std::cout << ",\n";
+    JsonOutput::write_execution_subsystem_unavailable(
+        std::cout,
+        "Execution-engine estimates are disabled when segment caching is enabled.");
+  } else {
+    const auto branch_stats = processor.get_branch_prediction_stats();
+    const auto hot_branches = processor.get_branch_hot_mispredicts(10);
+    const auto pipeline_stats = processor.get_pipeline_stats();
+    JsonOutput::write_execution_stats(
+        std::cout, branch_stats, hot_branches, pipeline_stats);
+    std::cout << ",\n";
+    JsonOutput::write_execution_subsystem_stats(
+        std::cout, branch_stats, hot_branches, pipeline_stats, &processor);
+  }
+
+  // Output L1 cache state for visualization (single core = core 0)
+  write_trace_metadata(opts, manifest, processor, event_count);
+
+  std::cout << ",\n  \"cacheState\": {\"l1d\": [";
+  const auto& cache_sys = processor.get_cache_system();
+  JsonOutput::write_cache_state(std::cout, cache_sys.get_l1d(), 0, true, false);  // false = single-core mode
+  std::cout << "]}";
+  if (opts.victim_lines)
+    std::cout << ",\"victimCache\":{\"lines\":" << opts.victim_lines
+              << ",\"hits\":" << cache_sys.get_victim_hits()
+              << ",\"misses\":" << cache_sys.get_victim_misses()
+              << ",\"timingClass\":\"L2\"}";
+
+  std::cout << "\n}\n";
+}
+
 static int run_simulator(int argc, char *argv[]) {
   std::ios::sync_with_stdio(false);
   std::cin.tie(nullptr);
@@ -437,6 +538,26 @@ static int run_simulator(int argc, char *argv[]) {
   int prefetch_degree = opts.prefetch_degree;
   CacheHierarchyConfig cfg = opts.cache_config;
   HardwareProfileMetadata profile = ArgParser::get_profile_metadata(config_name);
+
+  if (!opts.incremental_pair.empty()) {
+    std::ifstream second(opts.incremental_pair, std::ios::binary);
+    if (!second) throw std::invalid_argument("Cannot open edited trace");
+    ReplayPair pair(opts, std::cin, second, kMaxTraceEvents);
+    const bool verified = pair.before.parser.manifest().capture && pair.after.parser.manifest().capture;
+    std::cout << "{\"samplingCoverage\":\"" << (verified ? "unsampled" : "unknown")
+              << "\",\"sharedPrefixEvents\":" << pair.shared
+              << ",\"replayedEvents\":" << pair.before.count + pair.after.count - pair.shared
+              << ",\"baseline\":";
+    const auto flags = std::cout.flags();
+    const auto precision = std::cout.precision();
+    write_single_result(opts, pair.original, pair.before.parser.manifest(), pair.before.count);
+    std::cout.flags(flags);
+    std::cout.precision(precision);
+    std::cout << ",\"edited\":";
+    write_single_result(opts, pair.edited(), pair.after.parser.manifest(), pair.after.count);
+    std::cout << "}\n";
+    return 0;
+  }
 
   // Streaming mode: process events as they arrive and output JSON for each
   // Uses MultiCoreTraceProcessor to handle both single and multi-threaded code
@@ -725,6 +846,10 @@ static int run_simulator(int argc, char *argv[]) {
     const auto skipped = process_batch(processor, events, opts);
     if (opts.timeline_cycles && !processor.get_pipeline_stats().instructions)
       throw std::invalid_argument("Cycle intervals require instruction counts");
+    if (json_output && !flamegraph_output) {
+      write_single_result(opts, processor, trace_parser.manifest(), event_count, skipped);
+      return 0;
+    }
     auto stats = processor.get_stats();
 
     stats.l1d.hits += skipped.l1d.hits;
@@ -736,91 +861,7 @@ static int run_simulator(int argc, char *argv[]) {
       return 0;
     }
 
-    if (json_output) {
-      std::cout << "{\n";
-      std::cout << "  \"config\": \"" << JsonOutput::escape(config_name) << "\",\n";
-      JsonOutput::write_profile_metadata(std::cout, profile, cfg,
-                                         ArgParser::prefetch_policy_name(prefetch_policy),
-                                         prefetch_degree, num_cores);
-      std::cout << ",\n";
-      std::cout << "  \"events\": " << event_count << ",\n";
-      if (!opts.cache_segments) {
-        auto summary = processor.get_bottleneck_summary();
-        const auto &end = trace_parser.manifest().end;
-        if (opts.expect_trace_end &&
-            (!end || end->events_emitted != event_count ||
-             end->events_observed != end->events_emitted))
-          summary.confidence = "low";
-        if (!event_count)
-          summary.reason = "No trace events available for a diagnosis.";
-        JsonOutput::write_bottleneck_summary(std::cout, summary);
-        std::cout << ",\n";
-      }
-
-      JsonOutput::write_cache_config(std::cout, cfg);
-      std::cout << "  \"levels\": {\n";
-      JsonOutput::write_cache_stats(std::cout, "l1d", stats.l1d, false);
-      JsonOutput::write_cache_stats(std::cout, "l1i", stats.l1i, false);
-      JsonOutput::write_cache_stats(std::cout, "l2", stats.l2, false);
-      JsonOutput::write_cache_stats(std::cout, "l3", stats.l3, true);
-
-      std::cout << "  },\n";
-
-      JsonOutput::write_tlb_stats(std::cout, with_skipped_segments(
-          processor.get_cache_system().get_tlb_stats(), skipped));
-      if (!opts.cache_segments)
-        JsonOutput::write_timing_stats(std::cout, stats.timing,
-            stats.l1d.total_accesses() + stats.l1i.total_accesses(),
-            processor.get_cache_system().get_latency_config());
-      JsonOutput::write_hot_lines(std::cout, processor.get_reported_lines(10), !opts.cache_segments);
-      if (!opts.cache_segments) {
-        JsonOutput::write_source_annotations(
-            std::cout, processor.get_source_annotations(12));
-        std::cout << ",\n";
-      }
-
-      JsonOutput::write_suggestions(std::cout, OptimizationSuggester::analyze(hot, stats.l1d, stats.l2));
-      if (prefetch_policy != PrefetchPolicy::NONE) {
-        JsonOutput::write_prefetch_stats(std::cout, ArgParser::prefetch_policy_name(prefetch_policy),
-                                         prefetch_degree, processor.get_prefetch_stats());
-      }
-      write_advanced_stats(std::cout, processor);
-
-      std::cout << ",\n";
-      if (opts.cache_segments) {
-        JsonOutput::write_execution_unavailable(
-            std::cout,
-            "Execution-engine estimates are disabled when segment caching is enabled.");
-        std::cout << ",\n";
-        JsonOutput::write_execution_subsystem_unavailable(
-            std::cout,
-            "Execution-engine estimates are disabled when segment caching is enabled.");
-      } else {
-        const auto branch_stats = processor.get_branch_prediction_stats();
-        const auto hot_branches = processor.get_branch_hot_mispredicts(10);
-        const auto pipeline_stats = processor.get_pipeline_stats();
-        JsonOutput::write_execution_stats(
-            std::cout, branch_stats, hot_branches, pipeline_stats);
-        std::cout << ",\n";
-        JsonOutput::write_execution_subsystem_stats(
-            std::cout, branch_stats, hot_branches, pipeline_stats, &processor);
-      }
-
-      // Output L1 cache state for visualization (single core = core 0)
-      write_trace_metadata(opts, trace_parser.manifest(), processor, event_count);
-
-      std::cout << ",\n  \"cacheState\": {\"l1d\": [";
-      const auto& cache_sys = processor.get_cache_system();
-      JsonOutput::write_cache_state(std::cout, cache_sys.get_l1d(), 0, true, false);  // false = single-core mode
-      std::cout << "]}";
-      if (opts.victim_lines)
-        std::cout << ",\"victimCache\":{\"lines\":" << opts.victim_lines
-                  << ",\"hits\":" << cache_sys.get_victim_hits()
-                  << ",\"misses\":" << cache_sys.get_victim_misses()
-                  << ",\"timingClass\":\"L2\"}";
-
-      std::cout << "\n}\n";
-    } else {
+    {
       std::cout << "\n=== Cache Simulation Results ===\n";
       std::cout << "Config: " << config_name << "\n";
       std::cout << "Events: " << event_count << "\n\n";

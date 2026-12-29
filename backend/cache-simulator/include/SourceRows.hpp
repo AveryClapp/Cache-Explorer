@@ -14,9 +14,14 @@ class SourceRows {
   Row *last_row = nullptr;
 
 public:
-  // Rows may reference stable map keys. Copying would alias the old table.
+  // A replay checkpoint must own both the rows and their interned keys.
   SourceRows() = default;
-  SourceRows(const SourceRows &) = delete;
+  SourceRows(const SourceRows &other) : files(other.files), rows(other.rows) {
+    for (auto &[key, row] : rows) row.file = files.find(std::string(row.file))->first;
+  }
+  const Row &corresponding(const Row &row) const {
+    return rows.at((uint64_t(files.at(std::string(row.file))) << 32) | row.line);
+  }
   SourceRows &operator=(const SourceRows &) = delete;
 
   Row *get(const TraceEvent &event, size_t limit = SIZE_MAX) {

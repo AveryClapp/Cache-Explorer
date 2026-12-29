@@ -359,7 +359,12 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     if (!evidence.functions.empty()) {
         out << ",\"functionCounts\":[";
         bool first = true;
-        for (const auto &[id, row] : evidence.functions) {
+        std::vector<uint64_t> ids;
+        ids.reserve(evidence.functions.size());
+        for (const auto &entry : evidence.functions) ids.push_back(entry.first);
+        std::sort(ids.begin(), ids.end());
+        for (auto id : ids) {
+            const auto &row = evidence.functions.at(id);
             if (!first) out << ',';
             first = false;
             out << "{\"id\":\"" << hex_address(id, 16).substr(2) << '"';
