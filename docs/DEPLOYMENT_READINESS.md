@@ -20,7 +20,10 @@ Recommended hosted defaults:
   secret/config system.
 - Set `HARDWARE_EXPLORER_DEPLOYMENT_MODE=hosted` and
   `HARDWARE_EXPLORER_ENABLE_SANDBOX=1`. Startup fails closed unless the Docker
-  sandbox image and daemon are available.
+  sandbox image and daemon are available. Before listening, the server runs
+  one fixed C program in the configured sandbox and requires a matching,
+  nonempty educational trace, L1 counters and an idle runner. This checks
+  operational readiness. Container isolation still requires independent tests.
 - Put the service behind a reverse proxy and set
   `HARDWARE_EXPLORER_TRUST_PROXY=1` so rate limits
   use the client-facing address rather than the proxy address.

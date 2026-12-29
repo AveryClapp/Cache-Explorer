@@ -16,7 +16,7 @@ import { listHardwareProfiles, getHardwareProfile } from './hardwareProfiles.js'
 
 import { prepareCompile, executeCompile, compileFlags, hardwareOptionError } from './services/compile.js';
 import { comparisonFidelity, experimentReport } from './services/comparison.js';
-import { runSandboxPlan, sandboxPlanResponse } from './services/sandboxPlan.js';
+import { runSandboxPlan, sandboxPlanResponse, verifySandboxExecution } from './services/sandboxPlan.js';
 import { CONFIG } from './config.js';
 import { createErrorResponse } from './services/errorParser.js';
 import { runProcess } from './services/processRunner.js';
@@ -288,7 +288,9 @@ async function initializeExecutionMode() {
   await verifyRunnerIdle();
   sandboxAvailable = await checkSandboxAvailable();
   if (sandboxAvailable) {
-    console.log('Docker sandbox: ENABLED (secure mode)');
+    await verifySandboxExecution();
+    await verifyRunnerIdle(undefined, true);
+    console.log('Docker sandbox: startup replay passed');
     return;
   }
 
@@ -941,6 +943,7 @@ wss.on('connection', (ws) => {
 
 async function startServer() {
   await initializeExecutionMode();
+  if (closing) return;
 
   try {
     initDb(CONFIG.persistence.shareMaxAgeDays);
@@ -962,6 +965,7 @@ async function startServer() {
 }
 
 startServer().catch(err => {
+  if (closing) return; // Shutdown owns the runner cleanup and exit status.
   console.error(`Server startup refused: ${err.message}`);
   process.exit(1);
 });

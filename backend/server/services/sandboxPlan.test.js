@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
-import { runSandboxPlan, sandboxPlanResponse } from './sandboxPlan.js';
+import { runSandboxPlan, sandboxPlanResponse, verifySandboxExecution } from './sandboxPlan.js';
 
 const api = load(readFileSync(new URL('../openapi.yaml', import.meta.url), 'utf8'));
 const { schemas, responses } = api.components;
@@ -177,4 +177,22 @@ test('profile identity is checked before provenance can replace it', async () =>
   assert.equal(decorated, 1);
   assert.deepEqual(report.failures, [{ variant: 'baseline', config: 'intel', type: 'profile_mismatch' }]);
   assert.deepEqual(Object.keys(report.configs), ['amd']);
+});
+
+
+test('startup requires an actual nonempty matching sandbox replay', async () => {
+  const data = { profile: { id: 'educational' }, events: 2, levels: { l1d: { hits: 1, misses: 1 } },
+    traceCompleteness: { endMarker: true, eventsEmitted: 2, eventsObserved: 2, limitReached: false } };
+  await verifySandboxExecution(async probe => {
+    assert.equal(probe.config, 'educational');
+    assert.ok(probe.eventLimit <= 4096 && probe.timeout <= 15000);
+    return { stdout: JSON.stringify(data) };
+  });
+  for (const patch of [{ profile: { id: 'intel' } }, { levels: {} }, { events: 1 },
+    { levels: { l1d: { hits: 0, misses: 0 } } }, { traceCompleteness: {} }, { error: 'compile' }]) {
+    await assert.rejects(verifySandboxExecution(async () => ({ stdout: JSON.stringify({ ...data, ...patch }) })),
+      /Sandbox startup check/);
+  }
+  await assert.rejects(verifySandboxExecution(async () => { throw new Error('private diagnostic'); }),
+    { message: 'Sandbox startup check did not produce a complete educational trace.' });
 });

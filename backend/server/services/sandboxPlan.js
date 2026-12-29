@@ -45,6 +45,28 @@ function consistentTrace(data, { eventLimit: limit }) {
     end.limitReached === (end.eventsObserved > data.events);
 }
 
+// Image inspection alone cannot establish that the runner can mount source,
+// compile, capture a trace and replay it under the configured limits.
+export async function verifySandboxExecution(execute = runInSandbox) {
+  const probe = {
+    code: 'int main(void) { volatile int x = 1; return x - 1; }',
+    language: 'c', config: 'educational', optLevel: '-O0',
+    eventLimit: 4096, sampleRate: 1, timeout: 15000, maxOutputBytes: 1024 * 1024,
+  };
+  try {
+    const { stdout } = await execute(probe);
+    const data = JSON.parse(stdout);
+    const level = data?.levels?.l1d;
+    if (!data.error && data.profile?.id === probe.config && consistentTrace(data, probe) &&
+        !data.traceCompleteness.limitReached && data.events > 0 &&
+        [level?.hits, level?.misses].every(n => Number.isSafeInteger(n) && n >= 0) &&
+        level.hits + level.misses > 0) return;
+  } catch {
+    // Never forward Docker diagnostics, source paths or arbitrary process output.
+  }
+  throw new Error('Sandbox startup check did not produce a complete educational trace.');
+}
+
 // Preserve partial successes. An all-failed plan reports the first cause.
 export function sandboxPlanResponse(report) {
   if (report.summary.length) return { status: 200, body: report };

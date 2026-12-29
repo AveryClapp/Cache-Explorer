@@ -56,12 +56,18 @@ const unavailable = message => Object.assign(new Error(message), { statusCode: 5
 
 // Fail closed on a previous instance's live containers. Never remove a sibling
 // runner's work on startup. Docker --rm clears exited jobs automatically.
-export async function verifyRunnerIdle(run = docker) {
+export async function verifyRunnerIdle(run = docker, afterReplay = false) {
   if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(runnerId)) {
     throw unavailable('Invalid sandbox runner identity');
   }
-  const { stdout } = await run(['ps', '-aq', '--filter', 'label=' + ownerLabel]);
-  if (stdout.trim()) throw unavailable('Outstanding sandbox jobs. Confirm cleanup before restarting.');
+  // Successful --rm jobs can still appear briefly after the attach client exits.
+  // Only allow that grace period immediately after our own readiness replay.
+  for (const delay of afterReplay ? [0, 50, 150, 300] : [0]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const { stdout } = await run(['ps', '-aq', '--filter', 'label=' + ownerLabel]);
+    if (!stdout.trim()) return;
+  }
+  throw unavailable('Outstanding sandbox jobs. Confirm cleanup before restarting.');
 }
 
 const removals = new Map();
