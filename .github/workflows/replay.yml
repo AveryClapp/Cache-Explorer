@@ -12,6 +12,7 @@ on:
       - benchmarks/continuous.cpp
       - benchmarks/replay_history.py
       - tests/integration/check-replay-gates.py
+      - tests/integration/check-replay-pair.py
       - .github/workflows/replay.yml
   schedule:
     - cron: '17 4 * * *'
@@ -69,6 +70,7 @@ jobs:
       - run: cmake --build build --config Release --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - run: python tests/integration/check-hierarchy.py build/Release/cache-sim.exe
+      - run: python tests/integration/check-replay-pair.py build/Release/cache-sim.exe
   model-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

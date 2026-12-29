@@ -91,7 +91,9 @@ jobs:
         run: python3 tests/integration/check-trace-input.py backend/cache-simulator/build/cache-sim
 
       - name: Check replay cache identity, completeness and permissions
-        run: python3 tests/integration/check-incremental.py
+        run: |
+          python3 tests/integration/check-incremental.py
+          python3 tests/integration/check-replay-pair.py
 
       - name: Check trace capture and action result gates
         run: bash tests/integration/test-trace-contracts.sh

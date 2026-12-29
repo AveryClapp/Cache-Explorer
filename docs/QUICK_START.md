@@ -97,6 +97,7 @@ Continue to the [user guide](USER_GUIDE.md), [contributor checks](../CONTRIBUTIN
 ```bash
 backend/scripts/cache-explore examples/matrix_row.c --json --incremental
 python3 tests/integration/check-incremental.py
+python3 tests/integration/check-replay-pair.py
 ```
 
 This opt-in mode still compiles and executes the program. It reuses the simulator
@@ -108,8 +109,9 @@ the cache state of every subsequent function, so this disk cache replays changed
 
 To reuse part of two different captures, run
 `backend/scripts/cache-explore replay-pair before.trace after.trace --config educational`.
-This compares decoded events in order, including addresses, source locations,
-function IDs and branch outcomes. The simulator copies its state at the first
+This compares complete text records in order, including headers, addresses,
+source locations, function IDs and branch outcomes. Formatting changes can
+shorten the shared prefix. The simulator copies its state at the first
 difference and processes both tails independently, including any identical
 functions downstream. The JSON includes both full reports, `sharedPrefixEvents`
 and the combined `replayedEvents`. This mode holds up to two simulator states

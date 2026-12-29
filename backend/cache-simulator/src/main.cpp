@@ -1,5 +1,7 @@
 #include "../include/ArgParser.hpp"
+#include "../include/BatchInput.hpp"
 #include "../include/JsonOutput.hpp"
+#include "../include/ReplayPair.hpp"
 #include "../include/MultiCoreTraceProcessor.hpp"
 #include "../include/OptimizationSuggester.hpp"
 #include "../include/SegmentCache.hpp"
@@ -7,18 +9,9 @@
 #include "../include/TraceBatch.hpp"
 #include "../include/TraceProcessor.hpp"
 #include <algorithm>
-#include <cerrno>
-#include <cstdio>
-#include <cstring>
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
 #include <iomanip>
 #include <fstream>
 #include <memory>
-#include "../include/ReplayPair.hpp"
 #include <iostream>
 #include <sstream>
 #include <unordered_set>
@@ -27,41 +20,6 @@
 #include <vector>
 
 constexpr size_t kMaxTraceEvents = 2'000'000;
-
-// Amortize input overhead without waiting for a full block on an open pipe.
-// A malformed record must fail even if its producer is still running.
-class BatchInput final : public std::streambuf {
-  char bytes[64 * 1024];
-  std::istream input{this};
-
-public:
-  // Most records fit in one block. Only split records and the unterminated
-  // final line need the parser's bounded copying reader.
-  std::optional<TraceLineResult> next(TraceParser &parser) {
-    if (sgetc() == traits_type::eof()) return std::nullopt;
-    auto end = static_cast<const char *>(std::memchr(gptr(), '\n', egptr() - gptr()));
-    if (!end) return parser.next(input);
-    std::string_view line(gptr(), end - gptr());
-    gbump(static_cast<int>(line.size() + 1));
-    return parser.parse_line(line);
-  }
-
-private:
-  int_type underflow() override {
-    for (;;) {
-#ifdef _WIN32
-      const auto n = _read(_fileno(stdin), bytes, sizeof bytes);
-#else
-      const auto n = ::read(STDIN_FILENO, bytes, sizeof bytes);
-#endif
-      if (n < 0 && errno == EINTR) continue;
-      if (n < 0) throw std::ios_base::failure("trace input failed");
-      if (!n) return traits_type::eof();
-      setg(bytes, bytes, bytes + n);
-      return traits_type::to_int_type(*bytes);
-    }
-  }
-};
 
 std::string escape_svg_text(std::string_view value) {
   std::string escaped;
@@ -552,7 +510,7 @@ static int run_simulator(int argc, char *argv[]) {
   if (!opts.incremental_pair.empty()) {
     std::ifstream second(opts.incremental_pair, std::ios::binary);
     if (!second) throw std::invalid_argument("Cannot open edited trace");
-    ReplayPair pair(opts, std::cin, second, kMaxTraceEvents);
+    ReplayPair pair(opts, second, kMaxTraceEvents);
     const bool verified = pair.before.parser.manifest().capture && pair.after.parser.manifest().capture;
     std::cout << "{\"samplingCoverage\":\"" << (verified ? "unsampled" : "unknown")
               << "\",\"sharedPrefixEvents\":" << pair.shared
