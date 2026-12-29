@@ -83,7 +83,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -94,6 +94,20 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline
           persist-credentials: false
+      - name: Find the last successful scheduled baseline
+        id: nightly
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh run list --workflow replay.yml --event schedule --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.nightly.outputs.sha != ''
+        with:
+          ref: ${{ steps.nightly.outputs.sha }}
+          path: baseline
+          persist-credentials: false
       - name: Measure build and matched replay
         run: |
           args=()
@@ -101,8 +115,13 @@ jobs:
             cmake -S baseline/backend/cache-simulator -B previous -DCMAKE_BUILD_TYPE=Release
             cmake --build previous --parallel 3 --target cache-sim
             args+=(--base previous/cache-sim --max-rss-ratio 1.20)
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              cmake --build previous --parallel 3 --target continuous-replay
+            fi
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             args+=(--long)
+            export REPLAY_BASE_SHA="${{ steps.nightly.outputs.sha }}"
           fi
           cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
           /usr/bin/time -f %e -o build-seconds.txt cmake --build build --parallel 3 --target cache-sim

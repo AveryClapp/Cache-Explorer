@@ -82,7 +82,11 @@ on every handoff. Vary `--seed` to repeat a specific mixed trace.
 The PR check fails above 1.10 times the base median for one million events.
 Paired reports also include candidate/base ratios for binary size and peak RSS.
 Add `--max-rss-ratio 1.20` to reject a missing RSS reading or more than 20%
-peak memory growth on the million-event replay. Compare equivalent builds
+peak memory growth on sustained replays (1M and, with `--long`, 100M).
+A paired long run uses up to three measured 100M trials per binary. Three
+trials enable the same 10% median timing gate as the 1M run. Scheduled
+runs build the last successful scheduled revision on the same runner when
+available and use absolute budgets alone on the first run. Compare equivalent builds
 on the same host. Each peak is the maximum across measured trials.
 Shorter trials include startup and are informational. For nightly `--long` build the `continuous-replay` target
 beside `cache-sim`. One process parses and replays a million-event chunk

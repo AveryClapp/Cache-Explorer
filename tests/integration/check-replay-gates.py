@@ -69,6 +69,31 @@ with TemporaryDirectory() as folder:
             assert exc.code == 2 and "distinct continuous-replay" in err.getvalue()
         else:
             raise AssertionError("accepted identical continuous runners")
+    # The same 1M gate must apply independently to the 100M continuous binary.
+    candidate = Path(folder).resolve() / "candidate" / "cache-sim"
+    candidate.parent.mkdir()
+    candidate.write_bytes(path.read_bytes())
+    candidate.with_name("continuous-replay").write_bytes(path.read_bytes())
+    for latency, rss, expected in [(1.1, 120, None), (1.11, 120, "10% slower"),
+                                   (1, 121, "peak RSS"), (1, 0, "peak RSS")]:
+        calls = []
+
+        def measure(binary, trace, count, pattern, totals):
+            if count == 100_000_000 and binary == candidate:
+                calls.append(count)
+                return latency, rss
+            return (.01 if count == 10_000 else 1), 100
+
+        args = ["regression", str(candidate), "--base", str(path), "--runs", "3", "--long", "--max-rss-ratio", "1.2"]
+        with patch.object(sys, "argv", args), patch.object(sys, "platform", "linux"), redirect_stdout(StringIO()), \
+                patch.dict(main.__globals__, workload=lambda *args: (1, 1), run=measure):
+            try:
+                main()
+            except SystemExit as error:
+                assert expected and "100M" in str(error) and expected in str(error), error
+            else:
+                assert expected is None
+        assert len(calls) == 3
     report = check(bench / "regression.py")
     assert report["target_arch"] == "aarch64"
     path = Path(folder) / "replay.json"

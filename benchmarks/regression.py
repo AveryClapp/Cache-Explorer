@@ -101,7 +101,7 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-rss-ratio", type=float,
-                        help="fail if peak RSS for 1M events exceeds this multiple of the paired base")
+                        help="fail if peak RSS for sustained replays exceeds this multiple of the paired base")
     parser.add_argument("--long", action="store_true")
     args = parser.parse_args()
     if args.runs < 1:
@@ -146,6 +146,8 @@ def main():
     report.update(timestamp=datetime.now(timezone.utc).isoformat(), commit=os.getenv("GITHUB_SHA", "local"),
                   host_arch=host, target_arch=target, translated=translated,
                   platform=platform.system() + "-" + target + ("-on-" + host if translated else ""))
+    if args.base and os.getenv("REPLAY_BASE_SHA"):
+        report["base_commit"] = os.environ["REPLAY_BASE_SHA"]
     if os.getenv("REPLAY_BUILD_SECONDS"):
         report["build_seconds"] = float(os.environ["REPLAY_BUILD_SECONDS"])
     failures = []
@@ -170,7 +172,11 @@ def main():
             else:
                 expected = workload(path, pattern, chunk, args.seed)
             trials = {k: [] for k in binaries}
-            repeats = 1 if count > chunk else args.runs
+            repeats = args.runs
+            if count > chunk:
+                repeats = min(3, args.runs) if args.base else 1
+            sustained = count >= 1_000_000
+            label = f"{count // 1_000_000}M"
             invalid = None
             for trial in range(int(count > chunk), repeats + 1):
                 for key in (reversed(binaries) if trial % 2 else binaries):
@@ -192,7 +198,7 @@ def main():
             for key, samples in trials.items():
                 if key == "base" and invalid:
                     case["base_error"] = invalid
-                    if count == 1000000 and (repeats >= 3 or args.max_rss_ratio is not None):
+                    if sustained and (repeats >= 3 or args.max_rss_ratio is not None):
                         failures.append("invalid 1M replay baseline")
                     continue
                 duration = median(s[0] for s in samples)
@@ -204,15 +210,15 @@ def main():
                 ratio = case["candidate"]["seconds"] / case["base"]["seconds"]
                 case["time_ratio"] = ratio
                 # Process startup dominates the 10K probes. Only gate sustained replay.
-                if count == 1000000 and repeats >= 3 and ratio > 1.10:
-                    failures.append("1M replay more than 10% slower")
+                if sustained and repeats >= 3 and ratio > 1.10:
+                    failures.append(f"{label} replay more than 10% slower")
                 base_rss = case["base"]["peak_rss_bytes"]
                 candidate_rss = case["candidate"]["peak_rss_bytes"]
                 rss_ratio = candidate_rss / base_rss if base_rss and candidate_rss else None
                 case["peak_rss_ratio"] = rss_ratio
-                if count == 1000000 and args.max_rss_ratio is not None:
+                if sustained and args.max_rss_ratio is not None:
                     if rss_ratio is None or rss_ratio > args.max_rss_ratio:
-                        failures.append("1M peak RSS unavailable or over the configured ratio")
+                        failures.append(f"{label} peak RSS unavailable or over the configured ratio")
             report["cases"].append(case)
     print(json.dumps(report, indent=2))
     if failures:
