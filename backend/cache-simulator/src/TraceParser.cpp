@@ -238,11 +238,12 @@ TraceLineResult TraceParser::parse_metadata(const std::string &line) {
 
 TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   ++line_number_;
+  if (terminal_marker_ && manifest_.end) return fail("record after end marker");
   // Legacy (v1) traces share stdout with the analyzed program, so oversized or
   // binary lines are program output, not trace records: skip them.
   const bool strict = manifest_.version == 2;
   if (raw_line.size() > kMaxLineBytes)
-    return strict ? fail("record exceeds the 16384-byte safety limit") : ignored();
+    return (strict || terminal_marker_) ? fail("record exceeds the 16384-byte safety limit") : ignored();
   if (raw_line.find('\0') != std::string::npos)
     return strict ? fail("record contains a NUL byte") : ignored();
   auto line = raw_line;
@@ -281,7 +282,7 @@ std::optional<TraceLineResult> TraceParser::next(std::istream &input) {
     return fail("input failed");
   }
   if (input.fail() && !input.eof()) {
-    if (manifest_.version == 2 || input.gcount() == 0) {
+    if (manifest_.version == 2 || terminal_marker_ || input.gcount() == 0) {
       ++line_number_;
       return fail("input failed or record exceeds the 16384-byte safety limit");
     }

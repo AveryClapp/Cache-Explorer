@@ -359,3 +359,16 @@ multiple peer copies. The percentage counts that store only once. The per-core c
 offsets before inferring false sharing. Small local runs can also inspect the
 final L1 grid by core under **Cache and timing**. Grids larger than 4,096
 entries, bulk comparisons and sandbox responses omit that snapshot.
+
+Under **Coherence timeline**, select a cache line to follow the peer's
+state before and after each retained snoop. The sequence counts cross-core
+events. A modified-data forward is a separate transfer, without a second
+state transition. The most recent 256 events are available.
+
+To inspect the full L1 grid after an individual trace event, run
+`backend/cache-simulator/build/cache-sim --json --at-event 120 < run.trace`.
+The simulator reads the entire input to preserve core assignment, then
+replays through event 120 inclusive. It requires a matching end marker.
+`replayBoundary` distinguishes the prefix from the input. Trace completeness
+refers to the input. These are one-based trace records including instructions
+and branches, distinct from snoop sequence numbers or hardware cycles.

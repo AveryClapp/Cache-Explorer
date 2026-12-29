@@ -503,7 +503,12 @@ void JsonOutput::write_topology(std::ostream& out, const MultiCoreCacheSystem* c
         first = false;
         const char* type = event.type == CoherenceEvent::Invalidate ? "invalidate-for-write" : event.type == CoherenceEvent::Writeback ? "modified-data-forward" : "read-shared";
         out << "{\"sequence\":" << event.sequence << ",\"type\":\"" << type << "\",\"address\":\"" << hex_address(event.address)
-            << "\",\"sourceCore\":" << event.source_core << ",\"targetCore\":" << event.target_core << '}';
+            << "\",\"sourceCore\":" << event.source_core << ",\"targetCore\":" << event.target_core;
+        if (event.type == CoherenceEvent::Invalidate || event.type == CoherenceEvent::BusRead) {
+            out << ",\"targetBefore\":\"" << coherence_state_char(event.peer_before)
+                << "\",\"targetAfter\":\"" << (event.type == CoherenceEvent::Invalidate ? "I" : "S") << '"';
+        }
+        out << '}';
     }
     out << "],\"contention\":[";
     first = true;

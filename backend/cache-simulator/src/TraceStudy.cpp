@@ -606,7 +606,7 @@ int main(int argc, char **argv) {
   try {
     Options options(argc, argv);
     Study study(options);
-    TraceParser parser;
+    TraceParser parser(true);
     unsigned count = 0;
     while (auto row = parser.next(std::cin)) {
       if (row->kind == TraceLineKind::Error) throw std::invalid_argument(row->error);
@@ -617,9 +617,7 @@ int main(int argc, char **argv) {
     }
     const auto &end = parser.manifest().end;
     const auto &capture = parser.manifest().capture;
-    if (!count || (end && (end->events_emitted != count || end->events_observed != count)) ||
-        (capture && (capture->truncated || capture->sample_rate != 1 ||
-                     (capture->event_limit && count > capture->event_limit))))
+    if (!parser.manifest().matches_capture(count, false))
       throw std::invalid_argument("expected a nonempty, untruncated trace");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
     study.report(end.has_value(), capture.has_value(), count);

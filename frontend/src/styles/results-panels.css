@@ -339,8 +339,14 @@
 }
 
 .memory-evidence-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
-.coherence-timeline { max-height: 320px; overflow: auto; padding: var(--space-3) var(--space-6); }
-.coherence-timeline li { margin: var(--space-2) 0; line-height: 1.6; overflow-wrap: anywhere; }
+.coherence-line { display: flex; align-items: center; gap: var(--space-2); margin-block: var(--space-2); }
+.coherence-line select { min-width: 0; font-family: var(--font-code); }
+.coherence-timeline { max-height: 320px; overflow: auto; }
+.coherence-timeline table { width: 100%; text-align: left; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.coherence-timeline :is(th, td) { padding: var(--space-2); border-bottom: 1px solid var(--border); }
+.coherence-timeline th { position: sticky; top: 0; background: var(--surface); }
+.coherence-timeline code { display: block; color: var(--text-secondary); overflow-wrap: anywhere; }
+.coherence-timeline td:last-child { white-space: nowrap; font-family: var(--font-code); }
 .memory-evidence-row summary { cursor: pointer; }
 .memory-evidence-row p { line-height: 1.6; margin: var(--space-2) 0; overflow-wrap: anywhere; }
 

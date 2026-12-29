@@ -39,6 +39,7 @@ struct SimulatorOptions {
     // Trace comes from the LLVM runtime, which ends a clean run with a
     // '# hardware-explorer-end' trailer; report traceCompleteness in JSON.
     bool function_trace = false;
+    unsigned at_event = 0;
     unsigned timeline_cycles = 0;
     std::string incremental_pair;
     bool expect_trace_end = false;

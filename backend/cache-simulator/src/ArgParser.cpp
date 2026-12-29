@@ -65,6 +65,7 @@ void ArgParser::print_usage(const char* prog) {
               << "  --expect-trace-end  Trace is from the LLVM runtime; report traceCompleteness\n"
               << "                    (end marker seen, event limit reached) in JSON output\n"
               << "  --parallel [n]    Enable parallel trace parsing with n threads (default: auto)\n"
+              << "  --at-event N     Inspect L1 state after event N in a complete batch trace (JSON)\n"
               << "  --timeline-cycles N  Sample after N estimated cycles at the next data demand (batch JSON)\n"
               << "  --cache-segments  Reuse repeated all-hit segments (approximate replacement order)\n"
               << "  --segment-size n  Number of events per cached segment (default: 20)\n"
@@ -263,6 +264,9 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.require_events = true;
         } else if (arg == "--function-trace") {
             opts.function_trace = true;
+        } else if (arg == "--at-event" && i + 1 < argc) {
+            opts.at_event = parse_int_value(argv[++i], "--at-event", 1, 2000000);
+            opts.expect_trace_end = true;
         } else if (arg == "--timeline-cycles" && i + 1 < argc) {
             opts.timeline_cycles = parse_int_value(argv[++i], "--timeline-cycles", 1, 1000000000);
         } else if (arg == "--incremental-pair") {

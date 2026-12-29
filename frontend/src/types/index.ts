@@ -339,7 +339,7 @@ export interface TopologyEvidence {
   contention?: { address: string; invalidatingWrites: number; accesses: number; byCore: number[]; invalidatedCopies?: number; invalidatedCopiesByWriter?: number[] }[]
   available: boolean; reason?: string; activeCores?: number; l1Scope?: string; l2Scope?: string; l3Scope?: string
   threadMapping?: string; caveats?: string[]; observedEvents?: number; omittedEvents?: number
-  events?: { sequence: number; type: string; address: string; sourceCore: number; targetCore: number }[]
+  events?: { sequence: number; type: string; address: string; sourceCore: number; targetCore: number; targetBefore?: string; targetAfter?: string }[]
 }
 
 // =============================================================================

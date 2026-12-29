@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { TopologyEvidence, CacheResult } from '../types'
 
 export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvidence; coherence?: CacheResult['coherence'] }) {
@@ -6,8 +7,8 @@ export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvid
     <div className="panel-header"><h3 className="panel-title">Topology &amp; coherence</h3><span className="execution-badge">{topology.available ? 'Modeled' : 'Unavailable'}</span></div>
     <div className="panel-content">
       {!topology.available ? <p>{topology.reason}</p> : <>
-        <p>{topology.activeCores} modeled core(s). L1: {topology.l1Scope}; L2: {topology.l2Scope}; L3: {topology.l3Scope}.</p>
-        <p>Thread assignment: {topology.threadMapping}.</p>
+        <p>{topology.activeCores} modeled {topology.activeCores === 1 ? 'core' : 'cores'} · L1 {topology.l1Scope} · L2 {topology.l2Scope} · L3 {topology.l3Scope}</p>
+        <p>Threads use {topology.threadMapping}.</p>
         {coherence?.modifiedForwards != null && <p>{coherence.invalidations} invalidating writes · {coherence.modifiedForwards} modified-data forwards on reads</p>}
         {!!topology.contention?.length && <details>
           <summary>Contended lines · ranked by copies invalidated per access</summary>
@@ -36,13 +37,42 @@ export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvid
           </details>)}
         </details>}
         <details><summary>Coherence timeline · {topology.observedEvents || 0} observed cross-core events</summary>
-          {topology.events?.length ? <ol className="coherence-timeline">{topology.events.map(event => <li key={event.sequence}>
-            #{event.sequence} · Core {event.sourceCore} → core {event.targetCore} · {event.type} · <code>{event.address}</code>
-          </li>)}</ol> : <p>No cross-core snoops observed in this run. This is not proof that the program is free of contention.</p>}
-          {!!topology.omittedEvents && <p>{topology.omittedEvents} earlier events omitted; only the latest 256 are retained.</p>}
+          {topology.events?.length ? <CoherenceHistory events={topology.events} /> :
+            <p>No cross-core snoops observed. Contention may still occur in other runs.</p>}
+          {!!topology.omittedEvents && <p>{topology.omittedEvents} earlier events omitted. Only the latest 256 are retained.</p>}
         </details>
         <details><summary>Topology limits</summary>{topology.caveats?.map(note => <p key={note}>{note}</p>)}</details>
       </>}
     </div>
   </section>
+}
+
+function CoherenceHistory({ events }: { events: NonNullable<TopologyEvidence['events']> }) {
+  const [selected, setSelected] = useState('')
+  const addresses = [...new Set(events.map(event => event.address))]
+  const address = addresses.includes(selected) ? selected : ''
+  const rows = address ? events.filter(event => event.address === address) : events
+
+  return <>
+    <label className="coherence-line">Cache line
+      <select value={address} onChange={e => setSelected(e.target.value)}>
+        <option value="">All lines</option>
+        {addresses.map(line => <option key={line}>{line}</option>)}
+      </select>
+    </label>
+    <div className="report-scroll coherence-timeline" role="region" tabIndex={0} aria-label="Peer state changes">
+      <table>
+        <thead><tr><th>Event</th><th>Core → peer</th><th>Peer state</th></tr></thead>
+        <tbody>{rows.map(event => <tr key={event.sequence}>
+          <td>#{event.sequence} {event.type === 'invalidate-for-write' ? 'Invalidate' :
+            event.type === 'read-shared' ? 'Read' : event.type === 'modified-data-forward' ? 'Forward' : event.type}
+            {!address && <code>{event.address}</code>}
+          </td>
+          <td>{event.sourceCore} → {event.targetCore < 0 ? 'Memory' : event.targetCore}</td>
+          <td>{event.targetBefore && event.targetAfter ? `${event.targetBefore} → ${event.targetAfter}` : '—'}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <p>M modified · E exclusive · S shared · I invalid. A forward records the data transfer separately.</p>
+  </>
 }

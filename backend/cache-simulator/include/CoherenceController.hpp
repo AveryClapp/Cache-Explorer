@@ -21,6 +21,7 @@ struct CoherenceEvent {
   int source_core;
   int target_core = -1;
   uint64_t sequence = 0;
+  CoherenceState peer_before = CoherenceState::Invalid;
 };
 
 class CoherenceController {
@@ -31,9 +32,10 @@ private:
   SnoopResult snoop(int requester, uint64_t address, bool exclusive);
   std::deque<CoherenceEvent> history_;
   uint64_t observed_events_ = 0;
-  void record(CoherenceEvent::Type type, uint64_t address, int source, int target) {
+  void record(CoherenceEvent::Type type, uint64_t address, int source, int target,
+              CoherenceState before = CoherenceState::Invalid) {
     if (history_.size() == 256) history_.pop_front();
-    history_.push_back({type, address, source, target, ++observed_events_});
+    history_.push_back({type, address, source, target, ++observed_events_, before});
   }
 
 public:

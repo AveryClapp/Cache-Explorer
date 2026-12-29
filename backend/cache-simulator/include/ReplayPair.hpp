@@ -10,14 +10,12 @@
 // even a byte-identical later function may see different cache and predictor state.
 class ReplayPair {
   struct Input {
-    TraceParser parser;
+    TraceParser parser{true};
     size_t count = 0;
     std::optional<uint32_t> thread;
 
     std::optional<TraceEvent> next(std::istream &stream, const SimulatorOptions &opts, size_t limit) {
-      while (!parser.manifest().end) {
-        auto line = parser.next(stream);
-        if (!line) break;
+      while (auto line = parser.next(stream)) {
         if (line->kind == TraceLineKind::Error) throw std::invalid_argument(line->error);
         if (!line->event) continue;
         auto &event = *line->event;
@@ -30,12 +28,7 @@ class ReplayPair {
         if (opts.function_trace || parser.manifest().function_tags) event.decode_function_tag();
         return std::move(line->event);
       }
-      const auto &m = parser.manifest();
-      if (m.end && parser.next(stream))
-        throw std::invalid_argument("Paired replay requires a terminal end marker");
-      if (!count || !m.end || m.end->events_emitted != count || m.end->events_observed != count ||
-          (m.capture && (m.capture->sample_rate != 1 || m.capture->truncated ||
-                         (m.capture->event_limit && count > m.capture->event_limit))))
+      if (!parser.manifest().matches_capture(count))
         throw std::invalid_argument("Paired replay requires complete, unsampled traces with matching trailers");
       return std::nullopt;
     }

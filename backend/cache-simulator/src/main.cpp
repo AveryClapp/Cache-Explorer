@@ -393,6 +393,12 @@ static void write_trace_metadata(const SimulatorOptions &opts, const TraceManife
   }
   if (opts.expect_trace_end) {
     std::cout << separator;
+    if (opts.at_event) {
+      std::cout << "\"replayBoundary\":{\"throughEvent\":" << event_count
+                << ",\"inputEvents\":" << manifest.end->events_emitted << "}" << separator;
+      // Completeness describes the input. The report itself covers only the prefix.
+      event_count = manifest.end->events_emitted;
+    }
     JsonOutput::write_trace_completeness(std::cout, manifest, event_count);
   }
 }
@@ -428,7 +434,7 @@ static void write_single_result(const SimulatorOptions &opts, const TraceProcess
   if (!opts.cache_segments) {
     auto summary = processor.get_bottleneck_summary();
     const auto &end = manifest.end;
-    if (opts.expect_trace_end &&
+    if (opts.expect_trace_end && !opts.at_event &&
         (!end || end->events_emitted != event_count ||
          end->events_observed != end->events_emitted))
       summary.confidence = "low";
@@ -538,6 +544,10 @@ static int run_simulator(int argc, char *argv[]) {
   int prefetch_degree = opts.prefetch_degree;
   CacheHierarchyConfig cfg = opts.cache_config;
   HardwareProfileMetadata profile = ArgParser::get_profile_metadata(config_name);
+
+  if (opts.at_event && (!json_output || stream_mode || flamegraph_output || opts.cache_segments ||
+                        !opts.incremental_pair.empty()))
+    throw std::invalid_argument("Historical state requires one batch JSON replay without segment caching");
 
   if (!opts.incremental_pair.empty()) {
     std::ifstream second(opts.incremental_pair, std::ios::binary);
@@ -663,12 +673,13 @@ static int run_simulator(int argc, char *argv[]) {
 
   // Batch mode: Read all events first to detect thread count
   TraceBatch events(opts.function_trace);
+  size_t input_events = 0;
   bool has_code_locations = false;
   std::unordered_set<uint32_t> threads;
   uint32_t last_thread = 0;
 
   BatchInput buffer;
-  TraceParser trace_parser;
+  TraceParser trace_parser(opts.at_event != 0);
   while (auto input = buffer.next(trace_parser)) {
     auto &parsed = *input;
     if (parsed.kind == TraceLineKind::Error) {
@@ -677,7 +688,7 @@ static int run_simulator(int argc, char *argv[]) {
     }
     if (parsed.kind == TraceLineKind::Event) {
       TraceEvent &event = *parsed.event;
-      if (events.size() >= kMaxTraceEvents) {
+      if (++input_events > kMaxTraceEvents) {
         std::cerr << "Error: trace exceeds the " << kMaxTraceEvents
                   << " event safety limit\n";
         return 2;
@@ -691,10 +702,14 @@ static int run_simulator(int argc, char *argv[]) {
         threads.insert(last_thread);
       }
       has_code_locations |= event.code_location.has_value();
-      events.append(event);
+      // Discover the same thread topology as a whole replay, but only retain
+      // and simulate events through the requested historical boundary.
+      if (!opts.at_event || input_events <= opts.at_event) events.append(event);
     }
   }
 
+  if (opts.at_event && (opts.at_event > input_events || !trace_parser.manifest().matches_capture(input_events)))
+    throw std::invalid_argument("Historical replay requires an in-range event and a complete trace");
   if (trace_parser.manifest().function_tags) events.enable_function_tags();
   if (opts.cache_segments && has_code_locations) {
     std::cerr << "Warning: segment caching is disabled for attributed traces "
@@ -752,7 +767,7 @@ static int run_simulator(int argc, char *argv[]) {
       std::cout << ",\n";
       std::cout << "  \"multicore\": true,\n";
       std::cout << "  \"cores\": " << num_cores << ",\n";
-      std::cout << "  \"threads\": " << threads.size() << ",\n";
+      std::cout << "  \"threads\": " << (opts.at_event ? processor.get_thread_count() : threads.size()) << ",\n";
       std::cout << "  \"events\": " << event_count << ",\n";
 
       write_multicore_analysis(std::cout, opts, processor, stats, hot, skipped);

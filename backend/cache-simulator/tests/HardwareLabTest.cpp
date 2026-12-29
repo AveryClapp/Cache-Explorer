@@ -155,6 +155,13 @@ static void coherence_history() {
     readers.read(0x1000, 2);
     for (int core : {0, 1})
         assert(readers.get_l1_coherence_state(core, 0x1000) == CoherenceState::Shared);
+    const auto &events = readers.get_coherence_controller().history();
+    assert(events.back().peer_before == CoherenceState::Exclusive);
+    readers.write(0x1000, 1);
+    assert(events.back().peer_before == CoherenceState::Shared);
+    readers.read(0x1000, 2);
+    assert(events[2].peer_before == CoherenceState::Modified);
+    assert(events[3].type == CoherenceEvent::Writeback);
     for (int i = 0; i < 400; ++i) cache.write(0x1000 + (i % 2) * 4, i % 2 + 1, "sharing.c", 5);
     const auto& controller = cache.get_coherence_controller();
     assert(controller.observed_events() == 399);
@@ -166,6 +173,7 @@ static void coherence_history() {
     std::ostringstream json;
     JsonOutput::write_topology(json, &cache, true);
     assert(json.str().find("\"omittedEvents\":143") != std::string::npos);
+    assert(json.str().find("\"targetBefore\":\"M\",\"targetAfter\":\"I\"") != std::string::npos);
     assert(json.str().find("invalidate-for-write") != std::string::npos);
 }
 int main() {

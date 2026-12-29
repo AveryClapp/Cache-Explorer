@@ -6,6 +6,28 @@ import sys
 sim = sys.argv[1]
 header = b"# hardware-explorer-trace 2\n"
 
+# Inspect a prefix without losing the multicore mapping established later.
+history = b"L 0x1000 4 a.c:1 T1\nL 0x1000 4 a.c:2 T2\nS 0x1000 4 a.c:3 T2\n"
+complete = history + b"# hardware-explorer-end 3 3\n"
+for boundary, expected in enumerate([["E"], ["S", "S"], ["M"]], 1):
+    report = json.loads(subprocess.check_output([sim, "--json", "--config", "educational",
+                                                 "--at-event", str(boundary)], input=complete))
+    assert report["threads"] == min(2, boundary)
+    assert report["events"] == boundary and report["cores"] == 2
+    assert report["replayBoundary"] == {"throughEvent": boundary, "inputEvents": 3}
+    assert report["traceCompleteness"]["eventsObserved"] == 3
+    states = [line["st"] for core in report["cacheState"]["l1d"] for line in core["lines"] if line["v"]]
+    assert states == expected, states
+for length in (17000, 66000):
+    oversized = b"x" * length + b"\n" + complete
+    rejected = subprocess.run([sim, "--json", "--at-event", "1"], input=oversized, capture_output=True)
+    assert rejected.returncode == 2 and not rejected.stdout
+for trace, flags in [(history, ["1"]), (complete, ["4"]), (complete + b"# hardware-explorer-end 3 3\n", ["1"]), (complete, ["2", "--stream"]),
+                     (complete.replace(b"3 3", b"3 4"), ["1"])]:
+    rejected = subprocess.run([sim, "--json", "--at-event", *flags], input=trace, capture_output=True)
+    assert rejected.returncode == 2 and not rejected.stdout, rejected
+
+
 # A producer may wait on the reader before it sends more bytes or closes.
 with subprocess.Popen([sim, "--json"], stdin=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
     try:

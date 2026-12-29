@@ -231,7 +231,12 @@ function mockResult() {
       l2: mockCacheLevel(5200, 800),
       l3: mockCacheLevel(700, 100),
     },
-    subsystems: { topology: { available: true, activeCores: 4, contention: [
+    subsystems: { topology: { available: true, activeCores: 4,
+      l1Scope: 'private', l2Scope: 'shared', l3Scope: 'shared', threadMapping: 'round-robin mapping',
+      observedEvents: 2, events: [
+        { sequence: 1, address: '0x1000', type: 'read-shared', sourceCore: 0, targetCore: 1, targetBefore: 'E', targetAfter: 'S' },
+        { sequence: 2, address: '0x2000', type: 'invalidate-for-write', sourceCore: 2, targetCore: 0, targetBefore: 'M', targetAfter: 'I' },
+      ], contention: [
       { address: '0x2000', accesses: 4, invalidatingWrites: 1, invalidatedCopies: 3, byCore: [1,1,1,1], invalidatedCopiesByWriter: [0,0,0,3] },
       { address: '0x1000', accesses: 3, invalidatingWrites: 2, invalidatedCopies: 2, byCore: [1,1,1,0], invalidatedCopiesByWriter: [0,1,1,0] },
     ] }, cacheEvidence: {
@@ -654,6 +659,12 @@ async function runVisualFlow(url, outputDir) {
   await page.getByRole('row', { name: /0x1000 7 L2 way 3 · L3 way 2 Set 0 · absent/ }).waitFor({ state: 'visible', timeout: 5000 })
   await toggle('Memory behavior')
   await toggle('Hardware model')
+  await toggle('Coherence timeline')
+  const history = page.getByRole('region', { name: 'Peer state changes' })
+  await history.getByText('E → S').waitFor({ timeout: 5000 })
+  await page.getByRole('combobox', { name: 'Cache line', exact: true }).selectOption('0x2000')
+  assert(await history.locator('tbody tr').count() === 1 && (await history.textContent()).includes('M → I'), 'peer state by line')
+  await toggle('Coherence timeline')
   await toggle('Contended lines')
   const scores = await page.locator('summary').filter({ hasText: 'copies per access' }).allTextContents()
   assert(scores[0].includes('0.75') && scores[1].includes('0.67'), 'copy ranking')
