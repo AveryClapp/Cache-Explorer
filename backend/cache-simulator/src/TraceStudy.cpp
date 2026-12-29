@@ -493,6 +493,7 @@ public:
                 << ",\"accesses\":" << c.accesses << ",\"misses\":" << c.misses
                 << ",\"remoteFills\":" << c.remote << ",\"summedServiceCycles\":" << c.service
                 << ",\"loadFillBytes\":" << (c.misses - c.store_misses)*64 << ",\"storeFillBytes\":" << c.store_misses*64
+                << ",\"memoryReadBytes\":" << c.read_bytes() << ",\"memoryWriteBytes\":" << c.write_bytes()
                 << ",\"peerWritebackBytes\":" << c.peer_writebacks*64
                 << ",\"speculativeBytes\":" << c.issued*64 << ",\"dirtyEvictionBytes\":" << c.dirty_evictions*64
                 << ",\"speculativeFills\":" << c.issued << ",\"useful\":" << c.useful
@@ -541,7 +542,8 @@ public:
                   << ",\"bytes\":" << s.bytes - last.bytes << ",\"transferGBps\":" << rate;
         if (opt.peak_mbps) {
           const auto utilization = rate * 1000 / opt.peak_mbps;
-          if (utilization > 0.8) busy_ns += duration;
+          // bytes / ns > 0.8 * MB/s / 1000. Keep exact equality out.
+          if ((s.bytes - last.bytes) * 1250 > uint64_t(duration) * opt.peak_mbps) busy_ns += duration;
           std::cout << ",\"utilization\":" << utilization;
         }
         std::cout << '}';
@@ -551,9 +553,9 @@ public:
       if (opt.peak_mbps) std::cout << ",\"above80TimeFraction\":" << double(busy_ns) / opt.elapsed_ns;
     }
     if (timed && opt.peak_mbps) {
-      const auto ratio = double(reads + writes) * 1000 / opt.elapsed_ns / opt.peak_mbps;
-      std::cout << ",\"bandwidthPressure\":\"" << (ratio > 1 ? "exceeds-assumption" :
-          ratio > .8 ? "sustained" : "below-threshold") << "\"";
+      const auto capacity = uint64_t(opt.elapsed_ns) * opt.peak_mbps;
+      std::cout << ",\"bandwidthPressure\":\"" << ((reads + writes) * 1000 > capacity ? "exceeds-assumption" :
+          (reads + writes) * 1250 > capacity ? "sustained" : "below-threshold") << "\"";
     }
     std::cout << ",\"coreTypes\":[";
     for (char kind : {'P', 'E'}) {

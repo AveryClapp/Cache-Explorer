@@ -201,6 +201,14 @@ assert hybrid["cores"][0]["l2Hits"] == 1 and hybrid["traffic"]["readBytes"] == 9
 peer = demand.replace("T1", "T2")
 shared = study(demand + peer + demand.replace("L ", "S ") + peer, "--hybrid")
 assert shared["cores"][1]["l3Hits"] == 2 and shared["cores"][1]["l2Hits"] == 0
+assert sum(c["memoryReadBytes"] for c in shared["cores"]) == shared["traffic"]["readBytes"] == 64
+assert sum(c["memoryWriteBytes"] for c in shared["cores"]) == shared["traffic"]["writeBytes"] == 64
+peer_store = peer.replace("L ", "S ")
+evicted = study(history + peer_store + demand, "--hybrid", "--p-l1-kib", "1")
+assert evicted["cores"][0]["l3Hits"] == 1 and evicted["cores"][0]["l2Hits"] == 0
+assert evicted["cores"][1]["peerWritebackBytes"] == 64
+unused = study(candidate + peer_store, "--hybrid", "--speculative-prefetches")
+assert unused["cores"][0]["unused"] == 1
 for invalid in [("--hybrid", "--layout", "P,E"), ("--hybrid", "--l3-kib", "1280"), ("--e-l2-kib", "64")]:
     study(demand, *invalid, error=True)
 pair = demand * 2 + "# hardware-explorer-end 2 2\n"
@@ -209,6 +217,11 @@ timed = study(header + pair, *opts, *points)
 assert [i["transferGBps"] for i in timed["trafficIntervals"]] == [2, 0]
 assert timed["above80TimeFraction"] == .25 and timed["peakIntervalGBps"] == 2
 assert timed["bandwidthPressure"] == "below-threshold"
+equal = header + "".join(burst.splitlines(True)[:41]) + "# hardware-explorer-end 41 41\n"
+for peak, fraction in [(5247, 1), (5248, 0), (5249, 0)]:
+    boundary = study(equal, "--time-point", "41:625", "--peak-mbps", str(peak))
+    assert boundary["above80TimeFraction"] == fraction
+    assert boundary["bandwidthPressure"] == ("sustained" if fraction else "below-threshold")
 for final in ("1:128", "2:32", "2:127", "3:128", "2"):
     study(header + pair, *opts, *points[:-1], final, error=True)
 for incomplete in (pair, header + demand * 2):

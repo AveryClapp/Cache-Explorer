@@ -73,10 +73,11 @@ the socket count. Compare the same mapping with first-touch placement.
   addresses explicitly. The replay cannot reconstruct them, simulate a reorder
   window or infer branch recovery latency.
 
-Each core separates load and store fills, explicit speculative fills and
-dirty evictions in bytes. Before a peer fills a dirty line, the owner writes
+Each core reports L1 fill traffic as `loadFillBytes`, `storeFillBytes` and
+`speculativeBytes`. These can include lower-level hits. For off-chip traffic
+sum `memoryReadBytes` and `memoryWriteBytes` across cores. Before a peer fills a dirty line, the owner writes
 it back to memory once (`peerWritebackBytes`). A later clean eviction adds
-no traffic. The model has no direct cache-to-cache forwarding. `transferGBps` divides their sum by the supplied
+no traffic. The model has no direct cache-to-cache forwarding. `transferGBps` divides memory reads plus writes by the supplied
 duration for complete unsampled captures. This excludes invalidations, final
 dirty lines and protocol overhead. Socket demand rates exclude speculative
 traffic and dirty evictions.
