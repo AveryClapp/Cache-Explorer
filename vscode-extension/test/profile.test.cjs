@@ -107,6 +107,37 @@ test('an edit or close while connecting prevents reading or sending source', asy
   }
 });
 
+test('timeout and cancellation release resources exactly once and ignore late responses', async t => {
+  const { EventEmitter } = require('node:events');
+  let socket, cancel, timeout, closed = 0, disposed = 0;
+  t.mock.method(global, 'setTimeout', fn => { timeout = fn; });
+  class Socket extends EventEmitter {
+    constructor() { super(); socket = this; }
+    close() { closed++; this.emit('close'); }
+  }
+  const commands = loadCommands({
+    EventEmitter, ThemeColor: class {}, ProgressLocation: {},
+    workspace: { getConfiguration: () => ({ get() {} }) },
+    window: {
+      createTextEditorDecorationType() {},
+      withProgress: (_, run) => run({ report() {} }, {
+        onCancellationRequested(fn) { cancel = fn; return { dispose() { disposed++; } }; },
+      }),
+    },
+  }, Socket);
+  const doc = { version: 1 };
+  const first = commands.profileCurrentFile(doc);
+  cancel();
+  socket.emit('message', 'invalid');
+  assert.equal(await first, null);
+  const second = commands.profileCurrentFile(doc);
+  timeout();
+  socket.emit('error', new Error('late error'));
+  await assert.rejects(second, /timed out/);
+  assert.equal(closed, 2);
+  assert.equal(disposed, 2);
+});
+
 test('line advice is read-only, scoped to current results, and expires on edit', async () => {
   const { EventEmitter } = require('node:events');
   let socket, explain, provider, edit, shown;

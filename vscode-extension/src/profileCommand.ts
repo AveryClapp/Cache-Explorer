@@ -43,153 +43,68 @@ export async function profileCurrentFile(
     async (progress, token) => {
       if (stale() || token.isCancellationRequested) return null;
       return new Promise<CacheResult | null>((resolve, reject) => {
-        let ws: WebSocket | null = null;
-        let resolved = false;
-        let timeoutHandle: NodeJS.Timeout | undefined;
+        progress.report({ message: 'Connecting to server...' });
+        const ws = new WebSocket(endpoint.toString());
+        let settled = false;
+        let cancellation: vscode.Disposable | undefined;
+        const timer = setTimeout(() => finish(null, new Error('Profile request timed out')), 300000);
 
-        const cleanup = () => {
-          if (timeoutHandle) {
-            clearTimeout(timeoutHandle);
-            timeoutHandle = undefined;
-          }
-          if (ws) {
-            try {
-              ws.close();
-            } catch {
-              // Ignore close errors
-            }
-            ws = null;
-          }
-        };
+        function finish(result: CacheResult | null, error?: unknown) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cancellation?.dispose();
+          try { ws.close(); } catch { /* transport already closed */ }
+          if (error) reject(error);
+          else resolve(result);
+        }
 
-        token.onCancellationRequested(() => {
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'cancel' }));
-          }
-          cleanup();
-          if (!resolved) {
-            resolved = true;
-            resolve(null);
-          }
+        ws.on('error', error => finish(null, new Error(`Connection failed: ${error.message}`)));
+        ws.on('close', () => finish(null, new Error('Connection closed unexpectedly')));
+        cancellation = token.onCancellationRequested(() => {
+          if (settled) return;
+          try {
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel' }));
+          } catch { /* cancellation still wins if the socket is closing */ }
+          finish(null);
         });
 
-        try {
-          progress.report({ message: 'Connecting to server...' });
-
-          ws = new WebSocket(endpoint.toString());
-
-          ws.on('open', () => {
-            if (resolved || stale() || token.isCancellationRequested) {
-              resolved = true;
-              cleanup();
-              resolve(null);
-              return;
-            }
+        ws.on('open', () => {
+          if (settled || stale() || token.isCancellationRequested) return finish(null);
+          try {
             progress.report({ message: 'Sending code...' });
+            ws.send(JSON.stringify({
+              code: document.getText(), language: document.languageId, config: hardwarePreset, optLevel: '-O2',
+            }));
+          } catch (error) { finish(null, error); }
+        });
 
-            const code = document.getText();
-            const language = document.languageId;
-
-            ws!.send(
-              JSON.stringify({
-                code,
-                language,
-                config: hardwarePreset,
-                optLevel: '-O2',
-              })
-            );
-          });
-
-          ws.on('message', (data: WebSocket.Data) => {
-            try {
-              const message = JSON.parse(data.toString());
-
-              switch (message.type) {
-                case 'status':
-                  progress.report({ message: `${message.stage}...` });
-                  break;
-
-                case 'progress':
-                  if (message.eventsProcessed != null || message.events != null) {
-                    progress.report({
-                      message: `Processing ${(message.eventsProcessed ?? message.events).toLocaleString()} events...`,
-                    });
-                  }
-                  break;
-
-                case 'result':
-                  cleanup();
-                  if (!resolved) {
-                    if (stale()) {
-                      resolved = true;
-                      resolve(null);
-                      return;
-                    }
-                    // Multicore profiles aggregate L1 data under the l1 key.
-                    const levels = message.data?.levels;
-                    if (levels) levels.l1d ??= levels.l1;
-                    if (!levels?.l1d || !levels?.l2) {
-                      resolved = true;
-                      reject(new Error('Invalid cache analysis result'));
-                      return;
-                    }
-                    // Apply inline decorations if enabled
-                    if (config.get('showInlineAnnotations')) {
-                      applyDecorations(document, message.data);
-                    }
-
-                    resolved = true;
-                    resolve(message.data as CacheResult);
-                  }
-                  break;
-
-                case 'error':
-                  cleanup();
-                  if (!resolved) {
-                    resolved = true;
-                    reject(new Error(message.error || message.message || 'Unknown error'));
-                  }
-                  break;
+        ws.on('message', (data: WebSocket.Data) => {
+          if (settled || stale() || token.isCancellationRequested) return finish(null);
+          try {
+            const message = JSON.parse(data.toString());
+            switch (message.type) {
+              case 'status':
+                progress.report({ message: `${message.stage}...` });
+                break;
+              case 'progress': {
+                const events = message.eventsProcessed ?? message.events;
+                if (events != null) progress.report({ message: `Processing ${events.toLocaleString()} events...` });
+                break;
               }
-            } catch (parseError) {
-              cleanup();
-              if (!resolved) {
-                resolved = true;
-                reject(parseError);
+              case 'result': {
+                const levels = message.data?.levels;
+                if (levels) levels.l1d ??= levels.l1; // Multicore aggregate.
+                if (!levels?.l1d || !levels?.l2) throw new Error('Invalid cache analysis result');
+                if (config.get('showInlineAnnotations')) applyDecorations(document, message.data);
+                finish(message.data);
+                break;
               }
+              case 'error':
+                throw new Error(message.error || message.message || 'Unknown error');
             }
-          });
-
-          ws.on('error', (error) => {
-            cleanup();
-            if (!resolved) {
-              resolved = true;
-              reject(new Error(`Connection failed: ${error.message}`));
-            }
-          });
-
-          ws.on('close', () => {
-            if (!resolved) {
-              resolved = true;
-              reject(new Error('Connection closed unexpectedly'));
-            }
-          });
-
-          // Timeout after 5 minutes
-          timeoutHandle = setTimeout(() => {
-            if (!resolved) {
-              cleanup();
-              resolved = true;
-              reject(new Error('Profile request timed out'));
-            }
-          }, 300000);
-        } catch (error) {
-          cleanup();
-          if (!resolved) {
-            resolved = true;
-            reject(error);
-          }
-        }
+          } catch (error) { finish(null, error); }
+        });
       });
     }
   );
