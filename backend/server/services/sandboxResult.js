@@ -24,7 +24,8 @@ export function sandboxResultError(data, options) {
       (capture.eventLimit != null && capture.eventLimit !== options.eventLimit))) return 'incomplete_trace';
   const catalog = getHardwareProfile(options.config);
   const expected = options.config === 'custom' ? 'custom' : catalog?.id;
-  if (!expected || data.profile?.id !== expected) return 'profile_mismatch';
+  const actual = data.profile?.id;
+  if (!expected || (actual !== expected && getHardwareProfile(actual)?.id !== expected)) return 'profile_mismatch';
   const emitted = data.profile.details?.prefetch;
   // Custom geometry has no catalog entry. Cross-check the two reported surfaces.
   const defaults = options.prefetch === 'preset' && (catalog?.details.prefetch ?? emitted);

@@ -93,7 +93,11 @@ def compare(report, live):
     if report.get("suite") not in (None, "bounded-v1"):
         raise ValueError("unknown hardware validation suite")
     both = live or "l2_counter_mode" in report or "suite" in report or any("l2" in row for row in records.values())
-    if both and report.get("l2_counter_mode") == "ref_miss":
+    if report.get("suite") == "bounded-v1":
+        counters = COUNTERS.get(report.get("vendor"))
+        if not counters or report.get("l2_counter_mode") != counters[1]:
+            raise ValueError("Expected the vendor-specific L2 counter mode")
+    elif both and report.get("l2_counter_mode") == "ref_miss":
         raise ValueError("Generic cache references do not measure L2")
     passed = True
     for name in SUITE:

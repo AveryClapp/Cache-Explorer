@@ -82,6 +82,16 @@ test('share expiry cannot be extended and revocation requires the original secre
   assert.equal(pruneShortUrls(0).deleted, 1);
 });
 
+test('legacy writers after migration use the configured retention window', t => {
+  t.after(closeDb);
+  const db = initDb();
+  const insert = db.prepare('INSERT INTO short_urls (code, data, created_at) VALUES (?, ?, ?)');
+  insert.run('recent', '{}', Date.now());
+  insert.run('old', '{}', Date.now() - 86400000);
+  assert.deepEqual(getShortUrl('recent', 1), {});
+  assert.equal(getShortUrl('old', 1), null);
+});
+
 test('invalid retention fails before migration and failed pruning rolls back the insert', t => {
   t.after(closeDb);
   for (const days of [-1, 0, NaN, 1.5, 36501]) assert.throws(() => initDb(days), /retention/);

@@ -277,7 +277,7 @@ export function getShortUrl(code, maxAgeDays = null) {
 
   if (row) {
     const now = Date.now();
-    if (row.expires_at <= now || (maxAgeDays !== null && row.created_at <= now - maxAgeDays * DAY)) {
+    if ((row.expires_at != null && row.expires_at <= now) || (maxAgeDays !== null && row.created_at <= now - maxAgeDays * DAY)) {
       db.prepare('DELETE FROM short_urls WHERE code = ?').run(code);
       return null;
     }

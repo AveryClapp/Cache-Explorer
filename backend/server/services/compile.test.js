@@ -22,6 +22,16 @@ test('sandbox runs require matching evidence, allowing intentional limits and tr
   await run({ traceCompleteness: null }, 'zig');
 });
 
+test('sandbox aliases must resolve to the requested profile', async () => {
+  const run = (config, id) => executeCompile(prepareCompile({ code: body.code, config, limit: 2 }, true), {
+    isolated: async () => ({ stdout: JSON.stringify({ ...valid, profile: { id } }) }),
+  });
+  await run('intel12', 'intel12');
+  await run('intel', 'intel12');
+  await run('intel12', 'intel');
+  await assert.rejects(run('intel12', 'amd'), { type: 'profile_mismatch' });
+});
+
 test('CPU defaults preserve the native prefetch distance while explicit overrides stay explicit', () => {
   for (const prefetch of ['preset', 'none', 'adaptive']) {
     const args = compileFlags(prepareCompile({ code: body.code, config: 'intel', prefetch }, false));

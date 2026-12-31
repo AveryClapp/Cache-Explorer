@@ -277,10 +277,14 @@ class CalibrationGates(unittest.TestCase):
                 gate = subprocess.run([CHECK, '--json', f'--max-p95={metric}:0{cap}', path], capture_output=True)
                 self.assertEqual(gate.returncode == 0, passes)
                 self.assertEqual(bool(json.loads(gate.stdout)['failedLimits']), not passes)
+            invalid = subprocess.run([CHECK, "--max-p95=levels.l1d.hitRate:2", path], capture_output=True)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn(b"0.02", invalid.stderr)
             self.verify_synthetic_coverage(packet, Path(directory))
             self.verify_prefetch_commands(packet, Path(directory))
             alias = Path(directory) / "alias.json"
             alias.write_text(json.dumps({**packet, "profileId": "intel12",
+                                         "machine": {**packet["machine"], "cpu": "12th Gen Intel Core i9-12900K"},
                                          "packetId": "synthetic-alias"}).replace("levels.l1d.", "l1d."))
             repeated = subprocess.run([CHECK, "--json", path, alias], capture_output=True)
             self.assertEqual(repeated.returncode, 1)
@@ -371,6 +375,9 @@ class CalibrationGates(unittest.TestCase):
                     redirect_stdout(StringIO()):
                 self.assertEqual(compare(report, True), expected)
                 self.assertEqual(compare(report, False), expected)
+                for mode in (None, "cache-references", "hit_miss"):
+                    with self.assertRaises(ValueError):
+                        compare({**report, "l2_counter_mode": mode}, False)
                 counts_row = report["benchmarks"]["random"]["l2"]
                 for invalid in ({"hardware_misses": 0, "hardware_hits": 0}, {"hardware_hit_rate": 42}):
                     report["benchmarks"]["random"]["l2"] = {**counts_row, **invalid}

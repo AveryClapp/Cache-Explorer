@@ -14,7 +14,7 @@ Validate calibration evidence packets without running benchmarks.
 Options:
   --validate   Validate packets (default)
   --list       List bundled evidence packets
-  --max-p95=METRIC:VALUE  Cap absolute p95 error per profile for one normalized metric
+  --max-p95=METRIC:VALUE  Cap absolute p95 error per profile for one normalized metric (rates use fractions, e.g. 0.02)
   --require-coverage  Require measured cache and branch evidence for Intel, AMD and Apple
   --json       Emit JSON summary
   --help       Show this help
@@ -383,6 +383,8 @@ async function main() {
     const match = /^--max-p95=([a-zA-Z][a-zA-Z0-9.]*):(\d+(?:\.\d+)?)$/.exec(option)
     if (list || !match || !Number.isFinite(Number(match[2])) || limits.has(match[1]))
       throw new Error('Expected one --max-p95=METRIC:VALUE per metric during validation')
+    if (/(?:hitRate|missRate)$/i.test(match[1]) && Number(match[2]) > 1)
+      throw new Error('Rate limits must be fractions between 0 and 1. Use 0.02 for two percentage points.')
     limits.set(match[1], Number(match[2]))
   }
   const requireCoverage = args.includes('--require-coverage')
@@ -424,8 +426,7 @@ async function main() {
         for (const { relationship: { metric }, hardwareCounters, simulator, variant, wallTimeNs } of packet.measurements) {
           const name = metric.replace(/^levels\.execution\./, 'execution.').replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
           // Packet names and metric aliases do not identify independent observations.
-          const cpu = packet.machine.cpu.trim().toLowerCase().replace(/\s+/g, ' ')
-          const scope = [packet.profileId, cpu, packet.workload.manifestSha256, variant, name]
+          const scope = [packet.profileId, packet.workload.manifestSha256, variant, name]
           const stamp = JSON.stringify([...scope, Date.parse(packet.capturedAt)])
           const samples = sha(JSON.stringify([...scope, hardwareCounters[metric], wallTimeNs]))
           if (captures.has(stamp) || captures.has(samples)) errors.push('Duplicate capture for ' + variant + ' ' + name)

@@ -180,10 +180,12 @@ coherence = data.get('coherence', {})
 false_sharing = data.get('falseSharing', [])
 
 def rate(level):
-    hits, misses = level.get('hits', 0), level.get('misses', 0)
-    if 'hits' in level and 'misses' in level and hits + misses:
-        return 100 * hits / (hits + misses)
-    value = level.get('hitRate', 0)
+    hits, misses = level.get('hits'), level.get('misses')
+    if hits is not None and misses is not None:
+        return 100 * hits / (hits + misses) if hits + misses else None
+    value = level.get('hitRate')
+    if value is None:
+        return None
     return value * 100 if value <= 1 else value
 
 emit(f'''
@@ -214,15 +216,22 @@ emit(f'''
   </div>
 ''')
 for name, level in caches:
+    percentage = rate(level)
+    label = 'N/A' if percentage is None else f'{percentage:.1f}%'
+    detail = 'No counts available'
+    if level.get('hits') is not None and level.get('misses') is not None:
+        detail = f'{level["hits"]:,} hits / {level["misses"]:,} misses'
     emit(f'''
   <div class="card">
     <div class="card-title">{name} Cache</div>
-    <div class="card-value">{rate(level):.1f}%</div>
-    <div class="card-subtitle">{level.get("hits", 0):,} hits / {level.get("misses", 0):,} misses</div>
+    <div class="card-value">{label}</div>
+    <div class="card-subtitle">{detail}</div>
   </div>''')
 emit('</div><h2>Cache Hit Rates</h2><div class="card">')
 for name, level in caches:
     percentage = rate(level)
+    if percentage is None:
+        continue
     emit(f'''
   <strong>{name} Cache</strong>
   <div class="cache-bar">

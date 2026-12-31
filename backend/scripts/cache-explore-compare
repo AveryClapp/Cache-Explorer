@@ -3,10 +3,6 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# Direct invocations use the same toolchain and cached pass resolution as the launcher.
-if [[ -z "$CACHE_EXPLORER_PASS" || -z "$CACHE_EXPLORER_RUNTIME" || -z "$CACHE_EXPLORER_SIM" ]]; then
-  exec "$SCRIPT_DIR/cache-explore" compare "$@"
-fi
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PASS="$CACHE_EXPLORER_PASS"
 RUNTIME="$CACHE_EXPLORER_RUNTIME"
@@ -49,6 +45,11 @@ usage() {
   echo "  cache-explore compare matrix.c --configs intel,xeon,epyc --json"
 }
 
+if [[ "$1" == --help || "$1" == -h ]]; then usage; exit 0; fi
+# Direct invocations use the same toolchain and cached pass resolution as the launcher.
+if [[ -z "$CACHE_EXPLORER_PASS" || -z "$CACHE_EXPLORER_RUNTIME" || -z "$CACHE_EXPLORER_SIM" ]]; then
+  exec "$SCRIPT_DIR/cache-explore" compare "$@"
+fi
 CONFIGS="intel,amd,apple,educational"
 source "$SCRIPT_DIR/comparison-options.sh"
 parse_comparison_options compare "$@"
