@@ -14,6 +14,7 @@ interface ExperimentResultsModalProps {
   onEditSource: () => void
   variantsText: string
   sources: ExperimentVariantSource[] | null
+  editorFiles: { code: string }[]
   variantSourceLabel?: string | null
   hardwareConfigIds: string[]
   onToggleProfile: (id: string) => void
@@ -55,7 +56,7 @@ function resultForSummaryRow(result: HardwareExperimentResult, row: HardwareExpe
 }
 
 export function ExperimentResultsModal({
-  result, running, error, onOpenPair, onEditSource, variantsText, variantSourceLabel, sources,
+  result, running, error, onOpenPair, onEditSource, variantsText, variantSourceLabel, sources, editorFiles,
   hardwareConfigIds, onToggleProfile, onVariantsTextChange, onRun, onExportCSV, onExportJSON,
 }: ExperimentResultsModalProps) {
   const assessment = result && assessExperiment(result, hardwareConfigIds)
@@ -68,9 +69,15 @@ export function ExperimentResultsModal({
   const [reviewed, setReviewed] = useState<Set<string>>(() => new Set())
   const review = new Map<string, string[]>()
   if (!variantSourceLabel) {
+    const fromEditor: string[] = []
     for (const v of sources ?? []) {
       const code = v.files?.[0].code ?? v.code
-      if (code !== undefined) review.set(code, [...(review.get(code) ?? []), v.id])
+      if (code === undefined) fromEditor.push(v.id)
+      else review.set(code, [...(review.get(code) ?? []), v.id])
+    }
+    if (!sources || fromEditor.length) {
+      for (const { code } of editorFiles)
+        review.set(code, [...(review.get(code) ?? []), ...(sources ? fromEditor : ['Shared editor'])])
     }
   }
   const pending = [...review.keys()].some(code => !reviewed.has(code))

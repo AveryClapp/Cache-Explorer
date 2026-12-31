@@ -1459,6 +1459,7 @@ function App() {
                 variantsText={experimentVariants}
                 variantSourceLabel={experimentVariantSourceLabel}
                 sources={experimentVariantSources}
+                editorFiles={files}
                 hardwareConfigIds={hardwareConfigsOrDefault(runHardwareConfigIds)}
                 onToggleProfile={toggleRunHardwareConfig}
                 onVariantsTextChange={setExperimentVariants}

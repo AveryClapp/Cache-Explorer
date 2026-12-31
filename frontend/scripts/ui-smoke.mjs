@@ -2319,6 +2319,9 @@ async function verifyExperimentShareReopen(url) {
   await assertVisible(modal.locator('.comparison-profiles summary').getByText('Intel 12th Gen', { exact: true }), 'shared experiment intel chip')
   await assertVisible(modal.locator('.comparison-profiles summary').getByText('AMD Zen 4', { exact: true }), 'shared experiment amd chip')
 
+  assert(await modal.locator('.experiment-run').isDisabled(), 'Editor fallback needs review')
+  await modal.locator('.build-review summary').click()
+  await modal.locator('.build-review input').check()
   await modal.getByRole('button', { name: 'Compare builds', exact: true }).click()
   await assertVisible(modal.getByText('Lowest total across CPUs', { exact: true }), 'shared experiment result')
   await assertVisible(modal.locator("tbody").getByText('Intel 14th Gen', { exact: true }).first(), 'experiment intel winner')
@@ -2354,13 +2357,13 @@ async function verifyExperimentShareReopen(url) {
   await closeModal()
   const alternate = 'int main(void) { return 42; }'
   shortenedState.experimentVariantSources = [
-    { id: 'a', code: alternate }, { id: 'b', code: alternate, files: [{ name: 'main.c', code: 'int main() {}' }] },
+    { id: 'a', code: alternate }, { id: 'fallback' }, { id: 'b', code: alternate, files: [{ name: 'main.c', code: 'int main() {}' }] },
   ]
   await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
   await openHeaderTool('Experiment')
   const submit = modal.locator('.experiment-run')
   assert(await submit.isDisabled(), 'Unreviewed builds cannot run')
-  for (const [index, code] of [alternate, 'int main() {}'].entries()) {
+  for (const [index, code] of [alternate, 'int main() {}', sharedState.code].entries()) {
     const review = modal.locator('.build-review').nth(index)
     await review.locator('summary').click()
     assert(await review.locator('pre').textContent() === code && await submit.isDisabled(), 'Review submitted source')
