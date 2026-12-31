@@ -94,7 +94,10 @@ version. The versions in `frontend/package.json`, `backend/server/package.json`,
 build artifacts and do not define the GitHub release version.
 
 Preview tags such as `v1.8.0-preview.1` are automatically published as GitHub
-prereleases. Manual releases default to prerelease as well. Stable semantic-version
+prereleases. Manual releases default to prerelease as well. Select the release
+tag as both the workflow ref and the tag input. The revision must match for
+attestation verification. The default branch must contain the release asset
+verifier before dispatching validation. Stable semantic-version
 tags are the only releases that should be marked Latest.
 
 1. Confirm the open stable Release Please PR is based on the intended product
