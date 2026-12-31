@@ -52,16 +52,18 @@ jobs:
       - name: Verify matrix and checksums against the tag
         run: |
           commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
-          python3 scripts/release_assets.py release-validation "$commit"
+          python3 scripts/release_assets.py release-validation "$commit" --tag "$RELEASE_TAG"
 
       - name: Verify release attestations
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
           cd release-validation
-          commit=$(cat SOURCE_COMMIT)
-          for asset in SOURCE_COMMIT CacheProfiler-*.so; do
+          assets=(CacheProfiler-*.so)
+          if [[ -f SOURCE_COMMIT ]]; then assets+=(SOURCE_COMMIT); fi
+          for asset in "${assets[@]}"; do
             gh attestation verify "$asset" --repo "$REPO" \
               --signer-workflow "$REPO/.github/workflows/release.yml" \
               --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$commit"

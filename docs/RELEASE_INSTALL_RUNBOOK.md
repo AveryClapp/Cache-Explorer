@@ -114,6 +114,11 @@ tags are the only releases that should be marked Latest.
 
 ## Artifact Trust
 
+Revalidation of the existing v1.7.0 and v0.8.0-hardware-preview tags checks
+their original ten passes against pinned commits, checksums and attestations.
+All new releases require twelve passes and a signed SOURCE_COMMIT file.
+
+
 The release chain should provide:
 
 - `SHA256SUMS` for LLVM pass assets.

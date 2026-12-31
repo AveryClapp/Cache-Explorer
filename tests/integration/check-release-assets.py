@@ -7,7 +7,8 @@ import tempfile
 from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from release_assets import check, PASSES
+from release_assets import check, PASSES, LEGACY_PASSES, HISTORICAL
+from hashlib import sha256
 
 # Expand both the cross-product entries and the two single-version jobs.
 workflow = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
@@ -43,3 +44,16 @@ with tempfile.TemporaryDirectory() as tmp:
     (src / asset.name).unlink()
     (src / "nested" / asset.name).unlink()
     rejects(ValueError, check, Path(tmp) / "missing", commit, src)
+
+    legacy = Path(tmp) / "historical"
+    legacy.mkdir()
+    for name in LEGACY_PASSES:
+        (legacy / name).write_bytes(name.encode())
+    (legacy / "SHA256SUMS").write_text("".join(
+        f"{sha256(name.encode()).hexdigest()}  {name}\n" for name in sorted(LEGACY_PASSES)))
+    for tag, revision in HISTORICAL.items():
+        check(legacy, revision, tag=tag)
+        rejects(ValueError, check, legacy, commit, tag=tag)
+        rejects(ValueError, check, legacy, revision, tag="v2.0.0")
+    (legacy / name).write_bytes(b"changed")
+    rejects(ValueError, check, legacy, revision, tag=tag)
