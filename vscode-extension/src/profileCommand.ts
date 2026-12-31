@@ -14,9 +14,7 @@ export async function profileCurrentFile(
   options: { allowRemotePrompt?: boolean } = {},
 ): Promise<CacheResult | null> {
   const generation = ++nextRequest;
-  pending.set(document, generation);
   const version = document.version;
-  const stale = () => pending.get(document) !== generation || document.version !== version || document.isClosed;
   const config = vscode.workspace.getConfiguration('cacheExplorer');
   const serverUrl = config.get<string>('serverUrl') || 'ws://localhost:3001/ws';
   const endpoint = validatedServerUrl(serverUrl);
@@ -31,6 +29,10 @@ export async function profileCurrentFile(
     );
     if (choice !== 'Send Source') return null;
   }
+  // Rejected automatic requests must not invalidate a confirmed manual run.
+  if ((pending.get(document) ?? 0) > generation || document.version !== version || document.isClosed) return null;
+  pending.set(document, generation);
+  const stale = () => pending.get(document) !== generation || document.version !== version || document.isClosed;
   const configuredProfile = config.get<string>('hardwarePreset') || 'educational';
   const hardwarePreset = LEGACY_PROFILE_ALIASES[configuredProfile] || configuredProfile;
 

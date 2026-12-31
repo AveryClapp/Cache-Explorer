@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { autoProfileEnabled } from './profileData';
 import { CacheExplorerProvider } from './cacheExplorerProvider';
 import { profileCurrentFile, registerAnnotations } from './profileCommand';
 
@@ -60,8 +61,8 @@ export function activate(context: vscode.ExtensionContext) {
   // Auto-profile on save if enabled
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument(async (document) => {
-      const config = vscode.workspace.getConfiguration('cacheExplorer');
-      if (vscode.workspace.isTrusted && config.inspect<boolean>('autoProfile')?.globalValue === true && ['c', 'cpp', 'rust'].includes(document.languageId)) {
+      const config = vscode.workspace.getConfiguration('cacheExplorer', document.uri);
+      if (vscode.workspace.isTrusted && autoProfileEnabled(config.inspect<boolean>('autoProfile')) && ['c', 'cpp', 'rust'].includes(document.languageId)) {
         try {
           await cacheExplorerProvider.profile(document, doc => profileCurrentFile(doc, { allowRemotePrompt: false }));
         } catch (error) {

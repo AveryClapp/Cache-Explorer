@@ -98,10 +98,10 @@
           "description": "Show cache hit/miss annotations inline in the editor"
         },
         "cacheExplorer.autoProfile": {
-          "scope": "application",
+          "scope": "resource",
           "type": "boolean",
           "default": false,
-          "description": "Automatically profile file on save"
+          "description": "Profile on save with a local server. Enable in User settings. A workspace can turn this off."
         }
       }
     },

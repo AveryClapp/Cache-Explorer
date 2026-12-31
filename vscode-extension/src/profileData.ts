@@ -151,3 +151,10 @@ export function lineHints(result: CacheResult, language: string, lineCount: numb
   }
   return [...hints.values()];
 }
+
+// Workspace settings can veto a user opt-in, never grant one.
+export function autoProfileEnabled(setting?: {
+  globalValue?: boolean; workspaceValue?: boolean; workspaceFolderValue?: boolean;
+}) {
+  return setting?.globalValue === true && setting.workspaceValue !== false && setting.workspaceFolderValue !== false;
+}

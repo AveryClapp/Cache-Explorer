@@ -46,12 +46,12 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   }
 
   // Inline hints belong to individual documents. The shared sidebar
-  // belongs to the latest request, regardless of completion order.
+  // belongs to the newest successful request. Declined runs cannot supersede it.
   public async profile(document: vscode.TextDocument, run: (doc: vscode.TextDocument) => Promise<CacheResult | null>) {
     const request = ++this.requested;
     const version = document.version;
     const result = await run(document);
-    if (!result || request !== this.requested || document.isClosed || version !== document.version) return;
+    if (!result || request <= this.displayed || document.isClosed || version !== document.version) return;
     this.displayed = request;
     this._document = document;
     this._version = document.version;

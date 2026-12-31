@@ -7,6 +7,15 @@ const complete = {
   provenance: { fidelity: { trace: 'full', sampleRate: 1, cacheSegments: false } },
 };
 
+test('automatic profiling requires user opt-in and respects workspace vetoes', () => {
+  const { autoProfileEnabled } = require('../out/profileData');
+  assert.equal(autoProfileEnabled(), false);
+  assert.equal(autoProfileEnabled({ workspaceValue: true }), false);
+  assert.equal(autoProfileEnabled({ globalValue: true }), true);
+  assert.equal(autoProfileEnabled({ globalValue: true, workspaceValue: false, workspaceFolderValue: true }), false);
+  assert.equal(autoProfileEnabled({ globalValue: true, workspaceFolderValue: false }), false);
+});
+
 test('only loopback URLs qualify for automatic profiling', () => {
   for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     assert.equal(isLoopbackServer(validatedServerUrl(`ws://${host}:3001/ws`)), true);
@@ -222,6 +231,12 @@ test('only the newest document owns the sidebar and accepts its navigation', asy
   const result = { levels: { l1d: { hits: 0, misses: 10, hitRate: 0 }, l2: { hits: 0, misses: 0, hitRate: 0 } } };
   await provider.profile(a, async () => result);
   let finish;
+  const manual = provider.profile(a, () => new Promise(resolve => { finish = resolve; }));
+  await assert.rejects(provider.profile(b, async () => { throw new Error('remote'); }), /remote/);
+  finish(result);
+  await manual;
+  assert.equal(sent.length, 2);
+  sent.pop();
   const pending = provider.profile(a, () => new Promise(resolve => { finish = resolve; }));
   await provider.profile(b, async () => result);
   finish(result);

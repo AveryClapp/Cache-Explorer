@@ -15,7 +15,7 @@ The server compiles the current editor contents at `-O2` and runs the resulting 
 
 - `cacheExplorer.hardwarePreset` selects the simulated CPU.
 - `cacheExplorer.showInlineAnnotations` controls editor hints. Editing or closing the analyzed document clears its report.
-- `cacheExplorer.autoProfile` defaults to off. Enabling it sends and executes supported files on save in trusted workspaces, using loopback servers only.
+- `cacheExplorer.autoProfile` defaults to off. Only User settings can enable it. A workspace or folder can turn it off. Enabling it sends and executes supported files on save in trusted workspaces, using loopback servers only.
 - `cacheExplorer.serverUrl` selects the WebSocket endpoint. Manual profiling asks for confirmation before sending source to a remote host. Use only servers you trust and control. In an SSH or container workspace, localhost refers to the extension host.
 
 ## Build from source
