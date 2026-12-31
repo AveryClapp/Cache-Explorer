@@ -81,11 +81,11 @@ export function SharedReport({ encoded, returnToWorkspace }: { encoded: string; 
     }).catch(() => { if (!controller.signal.aborted) setRemote('') })
     return () => controller.abort()
   }, [stored])
-  if (stored && remote === undefined) return <p>Opening report…</p>
+  const opening = stored && remote === undefined
   const runs = read(stored ? remote ?? '' : encoded)
   return <main className="run-report shared-report">
     <p>Shared snapshot · Unverified values supplied by the link author</p>
-    {runs.length ? <Sheet runs={runs} /> : <p>Invalid or expired report format.</p>}
+    {opening ? <p role="status">Opening report…</p> : runs.length ? <Sheet runs={runs} /> : <p>Invalid or expired report format.</p>}
     {returnToWorkspace ? <a href="#">Return to workspace</a>
       : <a href={location.pathname}>Open Hardware Explorer</a>}
   </main>
@@ -168,7 +168,7 @@ export function RunReport({ current, selected, close, sources, baseline }: {
   }
   const [uploading, setUploading] = useState(false)
   async function upload() {
-    if (!window.confirm('Upload numbered summaries, settings and metrics to this server? Anyone with the link can read them. Revoke from the command palette before reloading.')) return
+    if (!window.confirm('Upload numbered summaries, settings and metrics to this server? Anyone with the link can read them. To revoke before reloading, close the report and use More → Manage shared links.')) return
     setUploading(true)
     try {
       const summary = runs.map(({ setup, quality, values }, i) => ({ label: 'Run ' + (i + 1), setup, quality, values }))
@@ -179,14 +179,14 @@ export function RunReport({ current, selected, close, sources, baseline }: {
       })
       if (!response.ok) throw new Error()
       const { code, expiresAt, revokeToken } = await response.json() ?? {}
-      try { rememberShare({ id: code, expiresAt, revokeToken }) }
+      try { rememberShare({ id: code, expiresAt, revokeToken }, response) }
       catch { setMessage('The server may have stored the upload, but revocation is unavailable. No link was copied.'); return }
       const link = location.origin + location.pathname + '#report=stored-' + code
       try {
         await navigator.clipboard.writeText(link)
         setMessage('View-only link copied. Expires ' + new Date(expiresAt).toLocaleString() + '.')
       } catch {
-        setMessage('Clipboard unavailable. Revoke …' + code.slice(-6) + ' in the command palette.')
+        setMessage('Clipboard unavailable. Revoke …' + code.slice(-6) + ' under More → Manage shared links.')
       }
     } catch { setMessage('Could not confirm an expiring link. Check server availability.') }
     finally { setUploading(false) }

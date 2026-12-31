@@ -22,6 +22,8 @@ export function CoreModel({ config }: { config: string }) {
       <div><dt>Reorder window</dt><dd>{core.robSize} instructions</dd></div>
       <div><dt>Branch predictor</dt><dd>{core.branchPredictor}</dd></div>
       <div><dt>DRAM latency</dt><dd>{details.memory.dramCycles} cycles</dd></div>
+      {details.prefetch && <div><dt>Default prefetch</dt><dd>{details.prefetch.activePolicy}
+        {details.prefetch.activePolicy !== 'none' && ' ×' + details.prefetch.activeDegree}</dd></div>}
     </dl>
   )
 }

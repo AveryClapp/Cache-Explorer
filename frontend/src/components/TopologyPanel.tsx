@@ -3,6 +3,7 @@ import type { TopologyEvidence, CacheResult } from '../types'
 
 export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvidence; coherence?: CacheResult['coherence'] }) {
   if (!topology) return null
+  const copies = topology.contention?.every(row => row.invalidatedCopies != null)
   return <section className="panel">
     <div className="panel-header"><h3 className="panel-title">Topology &amp; coherence</h3><span className="execution-badge">{topology.available ? 'Modeled' : 'Unavailable'}</span></div>
     <div className="panel-content">
@@ -11,7 +12,7 @@ export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvid
         {topology.threadMapping && <p>Thread mapping · {topology.threadMapping}</p>}
         {coherence?.modifiedForwards != null && <p>{coherence.invalidations} invalidating writes · {coherence.modifiedForwards} modified-data forwards on reads</p>}
         {!!topology.contention?.length && <details>
-          <summary>Contended lines · ranked by copies invalidated per access</summary>
+          <summary>Contended lines · ranked by {copies ? 'copies invalidated' : 'invalidating writes'} per access</summary>
           <p>Up to 12 retained lines. A store that invalidates several peer copies counts once. This can include true sharing.</p>
           {topology.contention.some(row => row.invalidatedCopiesByWriter) && <div className="report-scroll" tabIndex={0} role="region" aria-label="Contention by writing core">
             <table className="contention-map">
@@ -28,7 +29,7 @@ export function TopologyPanel({ topology, coherence }: { topology?: TopologyEvid
             </table>
           </div>}
           {topology.contention.map(row => <details key={row.address}>
-            <summary><code>{row.address}</code> · {((row.invalidatedCopies ?? row.invalidatingWrites)/row.accesses).toFixed(2)} copies per access
+            <summary><code>{row.address}</code> · {((copies ? row.invalidatedCopies! : row.invalidatingWrites) / row.accesses).toFixed(2)} {copies ? 'copies' : 'invalidating writes'} per access
             </summary>
             <p>{row.invalidatingWrites} invalidating writes / {row.accesses} accesses ({(100*row.invalidatingWrites/row.accesses).toFixed(1)}%)</p>
             <div className="core-shares">{row.byCore.map((n, i) => n > 0 && <label key={i}>

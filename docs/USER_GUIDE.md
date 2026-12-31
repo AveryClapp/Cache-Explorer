@@ -83,8 +83,8 @@ before distributing them. A shared workspace sends source and settings to the
 configured server. Anyone with the link may be able to read them.
 **Upload expiring summary** sends numbered metrics and settings only. The
 server defaults to 30 days, configurable with `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS`.
-Storage quotas can evict links sooner. To delete a server link, open the
-command palette on the creating page before refreshing and search for
+Storage quotas can evict links sooner. To delete a server link, use **More → Manage shared links**
+on the creating page before refreshing, or search the command palette for
 **Revoke shared link**. Check the last six characters. Only that page has
 the deletion token. Existing copies and embedded report links remain readable.
 

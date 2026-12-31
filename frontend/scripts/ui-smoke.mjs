@@ -1020,6 +1020,12 @@ function mockComparisonResponse() {
 }
 
 async function verifyResultTrustPanel(url) {
+  let discoverCompiler
+  const discovery = new Promise(resolve => { discoverCompiler = resolve })
+  await page.route('**/api/compilers', async route => {
+    await discovery
+    await route.fulfill({ json: { default: 'clang-21', compilers: [{ id: 'clang-21' }] } })
+  })
   let submittedSource
   await page.route('**/compile', async route => {
     submittedSource = route.request().postDataJSON().files?.find(file => file.name === 'second.c')?.code
@@ -1060,6 +1066,10 @@ async function verifyResultTrustPanel(url) {
 
   const panel = page.locator('.result-provenance-panel')
   await assertVisible(panel.getByText('Run details', { exact: true }), 'evidence and fidelity panel')
+  discoverCompiler()
+  await assertVisible(page.locator('.status-bar').getByText('clang-21', { exact: true }), 'late compiler discovery')
+  await assertVisible(panel, 'discovery preserves the default run')
+  await page.unroute('**/api/compilers')
   const after = await lines.boundingBox()
   assert(before.x === after.x && before.y === after.y, 'line metrics must not shift the source')
   assert(await lines.textContent() === initialText, 'run shortcut must not insert a line')
@@ -1988,10 +1998,10 @@ async function verifyInlineSplit(url) {
     await page.route('**/api/share', async route => {
       if (!uploaded) {
         uploaded = true
-        return route.fulfill({ json: { code, expiresAt: Date.now() - 1, revokeToken: 'b'.repeat(64) } })
+        return route.fulfill({ headers: { Date: new Date().toUTCString() }, json: { code, expiresAt: Date.now() - 60000, revokeToken: 'b'.repeat(64) } })
       }
       uploaded = route.request().postDataJSON().data
-      await route.fulfill({ json: { code, expiresAt: Date.now() + 86400000, revokeToken: 'b'.repeat(64) } })
+      await route.fulfill({ headers: { Date: new Date(Date.now() - 172800000).toUTCString() }, json: { code, expiresAt: Date.now() - 86400000, revokeToken: 'b'.repeat(64) } })
     })
     page.once('dialog', d => d.accept())
     await report.getByText('Upload expiring summary').click()
@@ -2087,6 +2097,7 @@ async function verifyInlineSplit(url) {
   page.on('request', countRequests)
   await page.evaluate(id => { location.hash = 'report=stored-' + id }, savedCode)
   await assertVisible(page.getByText('Opening report…'), 'pending report')
+  await assertVisible(page.getByRole('link', { name: 'Return to workspace' }), 'cancel pending report')
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
   release()
@@ -2103,8 +2114,13 @@ async function verifyInlineSplit(url) {
       : { status: attempts === 2 ? 200 : 204 })
   })
   for (let i = 1; i <= 3; i++) {
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
-    await page.locator('.command-input').fill('Revoke shared link')
+    if (i === 1) {
+      await page.locator('.header-more > summary').click()
+      await page.getByRole('button', { name: 'Manage shared links' }).click()
+    } else {
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+      await page.locator('.command-input').fill('Revoke shared link')
+    }
     const sent = page.waitForEvent(i === 1 ? 'requestfailed' : 'response', {
       predicate: event => event.url().endsWith('/api/share/' + savedCode), timeout: 5000,
     })
