@@ -86,6 +86,15 @@ analysis, then tear the stack down. GitHub Actions remains the independent Linux
 check for simulator tests, workload snapshots, Docker provenance/SBOMs, and
 release validation.
 
+## Intel macOS build
+
+CI and release builds use the same temporary x86-64 toolchain. To refresh the
+lock, create a clean osx-64 conda-forge environment with matching llvmdev and
+clang 21.1.8 packages. Export the resolved package URLs with
+`micromamba list --explicit --sha256` under an `@EXPLICIT` header in
+`scripts/llvm21-osx-64.lock`. Review the package origins and hashes and run the
+native plugin fixture before committing a change.
+
 ## Release Flow
 
 The repository uses the root Release Please manifest as the canonical product

@@ -85,18 +85,26 @@ jobs:
       - name: Install LLVM (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install llvm@${{ matrix.llvm-version }} ninja
+          if [[ $RUNNER_ARCH == X64 ]]; then
+            bash scripts/install-intel-llvm.sh
+            prefix="$RUNNER_TEMP/llvm"
+            echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          else
+            brew install llvm@${{ matrix.llvm-version }} ninja
+            prefix=$(brew --prefix llvm@${{ matrix.llvm-version }})
+          fi
+          echo "LLVM_PREFIX=$prefix" >> "$GITHUB_ENV"
 
       - name: Build CacheProfiler.so
         run: |
-          chmod +x ./backend/scripts/build-passes.sh
-          ./backend/scripts/build-passes.sh ${{ matrix.llvm-version }} ./passes
+          major=${{ matrix.llvm-version }}
+          prefix="${LLVM_PREFIX:-/usr/lib/llvm-$major}"
+          ./backend/scripts/build-passes.sh "$major" ./passes "$prefix/lib/cmake/llvm"
 
       - name: Verify packaged architecture and instrument a trusted fixture
         run: |
           major=${{ matrix.llvm-version }}
-          prefix=/usr/lib/llvm-$major
-          if [[ $RUNNER_OS == macOS ]]; then prefix=$(brew --prefix "llvm@$major"); fi
+          prefix="${LLVM_PREFIX:-/usr/lib/llvm-$major}"
           cmake -S backend/runtime -B rt -DCMAKE_BUILD_TYPE=Release
           cmake --build rt --target cache-explorer-rt --parallel 2
           bash tests/integration/check-built-pass.sh "$prefix/bin/clang" \

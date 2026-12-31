@@ -6,6 +6,8 @@ on:
       - backend/runtime/**
       - backend/llvm-pass/**
       - backend/scripts/build-passes.sh
+      - scripts/install-intel-llvm.sh
+      - scripts/llvm21-osx-64.lock
       - tests/integration/check-built-pass.sh
       - tests/integration/check-model-sanitizers.sh
       - benchmarks/regression.py
@@ -48,8 +50,9 @@ jobs:
         if: matrix.os != 'ubuntu-22.04'
         run: |
           if [[ $RUNNER_OS == macOS ]]; then
-            brew install llvm@21 ninja
-            prefix=$(brew --prefix llvm@21)
+            bash scripts/install-intel-llvm.sh
+            prefix="$RUNNER_TEMP/llvm"
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
             major=21
           else
             sudo apt-get update
@@ -57,7 +60,7 @@ jobs:
             prefix=/usr/lib/llvm-18
             major=18
           fi
-          backend/scripts/build-passes.sh "$major" passes
+          backend/scripts/build-passes.sh "$major" passes "$prefix/lib/cmake/llvm"
           bash tests/integration/check-built-pass.sh "$prefix/bin/clang" passes/*.so rt/libcache-explorer-rt.a
   windows-native:
     runs-on: windows-2022
