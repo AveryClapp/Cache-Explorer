@@ -22,6 +22,25 @@ test('cache enforces its byte budget when storing, replacing and pruning', t => 
   assert.equal(getCache('d'), '123456');
 });
 
+test('sandbox cache requires consistent evidence on both reads and writes', async t => {
+  const { generateCacheKey, cacheResult, getCachedResult } = await import('../cache.js');
+  t.after(closeDb);
+  initDb();
+  const plan = { executor: 'sandbox', files: [{ name: 'main.c', code: 'int main() {}' }],
+    language: 'c', config: 'intel', eventLimit: 2, prefetch: 'preset' };
+  const report = { profile: { id: 'intel' }, levels: {}, events: 2, prefetch: { policy: 'adaptive', degree: 4 },
+    traceCompleteness: { endMarker: true, limitReached: true, eventsEmitted: 2, eventsObserved: 3 } };
+  for (const change of [{ events: 1 }, { profile: { id: 'amd' } }, { prefetch: { policy: 'adaptive', degree: 2 } }]) {
+    const bad = { ...report, ...change };
+    assert.equal(cacheResult(plan, bad), false);
+    setCache(generateCacheKey(plan), JSON.stringify(bad));
+    assert.equal(getCachedResult(plan), null);
+  }
+  assert.equal(cacheResult(plan, report), true);
+  assert.deepEqual(getCachedResult(plan), report);
+  assert.equal(cacheResult({ ...plan, language: 'zig' }, report), false);
+});
+
 test('expired cache entries miss before the periodic sweep', t => {
   t.after(closeDb);
   const db = initDb();

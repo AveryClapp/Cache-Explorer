@@ -1492,8 +1492,8 @@ components:
           example: 60000
         prefetch:
           type: string
-          description: Prefetch policy to simulate
-          enum: [none, next-line, stride, stream]
+          description: Use preset for the selected CPU's native policy and distance, or select an explicit policy.
+          enum: [preset, none, next, next-line, stride, stream, adaptive, intel]
           default: none
           example: none
         customConfig:
@@ -1538,7 +1538,7 @@ components:
           default: 1000000
         prefetch:
           type: string
-          description: Prefetch policy to simulate
+          description: Use preset for the selected CPU's native policy and distance, or select an explicit policy.
           enum: [preset, none, next, next-line, stride, stream, adaptive, intel]
           default: none
         fast:
@@ -1883,6 +1883,7 @@ components:
           properties:
             trace:
               type: string
+              description: Full, sampled, limited, incomplete or unverified when no end marker is available.
               example: full
             sampleRate:
               type: integer
@@ -1906,6 +1907,14 @@ components:
               type: string
               description: Effective policy or mixed when policies differ across variants.
               example: none
+            requestedPrefetch:
+              type: string
+              description: Set to preset when the CPU supplies the policy and distance.
+              example: preset
+            prefetchDegree:
+              type: integer
+              description: Effective prefetch distance when known.
+              example: 4
         caveats:
           type: array
           items:

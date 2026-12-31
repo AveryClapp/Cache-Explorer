@@ -17,6 +17,7 @@ export function coverageIssue(result?: CacheResult | null) {
   if (trace?.limitReached || fidelity?.trace === 'limited') return 'Limited'
   if (fidelity?.sampleRate && fidelity.sampleRate > 1) return 'Sampled'
   if (fidelity?.trace === 'sampled') return 'Sampled'
+  if (fidelity && fidelity.trace !== 'full') return 'Unverified'
   return null
 }
 

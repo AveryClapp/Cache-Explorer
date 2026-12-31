@@ -32,7 +32,8 @@ test('websocket reports use event counts, fractional hit rates and partial trace
   const warning = traceCompleteness => reportView({ ...result, traceCompleteness }).warning;
   assert.match(warning({ endMarker: false }), /Incomplete/);
   assert.match(warning({ countMismatch: true }), /Incomplete/);
-  assert.match(warning({ limitReached: true }), /limit reached/);
+  assert.match(warning({ ...complete.traceCompleteness, limitReached: true, eventsObserved: 3000 }), /limit reached/);
+  assert.match(warning({ limitReached: true, countMismatch: true }), /Incomplete/);
 });
 
 test('line hints belong to this input, omit partial traces, and cover middle rates', () => {

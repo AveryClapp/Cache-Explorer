@@ -516,6 +516,7 @@ export interface ResultProvenance {
     fastMode: boolean
     cacheSegments: boolean
     prefetch: string
+    requestedPrefetch?: string
     prefetchDegree?: number
   }
   source?: ResultSourceProvenance

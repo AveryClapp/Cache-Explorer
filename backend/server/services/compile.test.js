@@ -13,6 +13,9 @@ test('sandbox runs require matching evidence, allowing intentional limits and tr
     isolated: async () => ({ stdout: JSON.stringify({ ...valid, ...fields }) }),
   });
   await assert.rejects(run({ profile: { id: 'amd' } }), { type: 'profile_mismatch' });
+  await assert.rejects(run({ prefetch: { policy: 'adaptive', degree: 4 } }), { type: 'profile_mismatch' });
+  await assert.rejects(run({ capture: { sampleRate: 2, truncated: false } }), { type: 'incomplete_trace' });
+  await assert.rejects(run({ capture: { sampleRate: 1, truncated: true } }), { type: 'incomplete_trace' });
   for (const bad of [{ traceCompleteness: null }, { events: 1 }, { events: 3 }])
     await assert.rejects(run(bad), { type: 'incomplete_trace' });
   await run({ traceCompleteness: { ...valid.traceCompleteness, eventsObserved: 3, limitReached: true } });

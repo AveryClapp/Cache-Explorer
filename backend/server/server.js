@@ -14,6 +14,7 @@ import { incCounter, recordDuration, getPrometheusMetrics, getHealthStatus } fro
 import { discoverCompilers, getDefaultCompiler } from './compilers.js';
 import { listHardwareProfiles, getHardwareProfile } from './hardwareProfiles.js';
 
+import { canonicalPolicy } from './services/sandboxResult.js';
 import { prepareCompile, executeCompile, compileFlags, hardwareOptionError } from './services/compile.js';
 import { comparisonFidelity, experimentReport } from './services/comparison.js';
 import { runSandboxPlan, sandboxPlanResponse, verifySandboxExecution } from './services/sandboxPlan.js';
@@ -157,14 +158,21 @@ function attachHardwareProfile(result, config) {
 
 function attachResultProvenance(result, options) {
   if (!result || typeof result !== 'object') return result;
+  const active = result.profile?.details?.prefetch;
   attachHardwareProfile(result, options.config);
   result.provenance = resultProvenance(options, result.provenance || {});
-  if (result.prefetch) result.provenance.fidelity.prefetchDegree = result.prefetch.degree;
-  const coverage = result.traceCompleteness;
-  if (coverage?.endMarker === false || coverage?.countMismatch || coverage?.limitReached) {
-    result.provenance.fidelity.trace = coverage.countMismatch || !coverage.endMarker ? 'incomplete' : 'limited';
+  const { fidelity } = result.provenance;
+  if (options.prefetch === 'preset') {
+    fidelity.requestedPrefetch = 'preset';
+    fidelity.prefetch = canonicalPolicy(result.prefetch?.policy ?? active?.activePolicy ?? 'none');
   }
-  if (result.summary && (result.provenance.fidelity.trace !== 'full' || !result.events)) {
+  if (result.prefetch || active) fidelity.prefetchDegree = result.prefetch?.degree ?? active?.activeDegree;
+  const coverage = result.traceCompleteness;
+  if (!coverage && options.language === 'zig') fidelity.trace = 'unverified';
+  if (coverage?.endMarker === false || coverage?.countMismatch || coverage?.limitReached) {
+    fidelity.trace = coverage.countMismatch || !coverage.endMarker ? 'incomplete' : 'limited';
+  }
+  if (result.summary && (fidelity.trace !== 'full' || !result.events)) {
     result.summary.confidence = 'low';
   }
   return applyHardwareLabTrust(result);

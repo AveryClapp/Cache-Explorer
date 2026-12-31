@@ -2,7 +2,7 @@
 export function comparisonFidelity(groups, failed = false) {
   const inputs = groups.flatMap(group => Object.values(group.configs).map(run => run.provenance?.fidelity));
   const traces = inputs.map(input => input?.trace);
-  const trace = failed || !traces.length || traces.some(t => !t || t === 'incomplete') ? 'incomplete'
+  const trace = failed || !traces.length || traces.some(t => !['full', 'sampled', 'limited'].includes(t)) ? 'incomplete'
     : traces.includes('limited') ? 'limited' : traces.includes('sampled') ? 'sampled' : 'full';
   const unique = key => [...new Set(inputs.map(input => input?.[key]).filter(value => value != null))];
   const limits = unique('eventLimit');

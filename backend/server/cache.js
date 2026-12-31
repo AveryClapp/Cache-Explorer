@@ -15,8 +15,8 @@ let pruneInterval = null;
  */
 export function generateCacheKey(inputs) {
   const normalized = {
-    // Earlier results lack per-interval source attribution.
-    schemaVersion: 10,
+    // Prior sandbox entries were decorated before the emitted profile was checked.
+    schemaVersion: 11,
     language: inputs.language,
     files: inputs.files.map(f => ({ name: f.name, code: f.code, language: f.language })),
     config: inputs.config,

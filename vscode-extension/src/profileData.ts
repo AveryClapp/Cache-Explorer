@@ -80,7 +80,8 @@ export function isInputFile(file: unknown, language: string) {
 }
 
 function traceWarning({ events, traceCompleteness: trace, provenance, capture }: CacheResult) {
-  if (trace?.limitReached) return 'Event limit reached. Results cover part of the run.';
+  if (trace?.limitReached && trace.endMarker === true && !trace.countMismatch && trace.eventsEmitted === events &&
+      trace.eventsObserved > events) return 'Event limit reached. Results cover part of the run.';
   if (!Number.isSafeInteger(events) || events < 1 || trace?.endMarker !== true || trace.limitReached !== false ||
       trace.countMismatch || trace.eventsEmitted !== events || trace.eventsObserved !== events)
     return 'Incomplete or unverified trace. Only received events are shown.';
