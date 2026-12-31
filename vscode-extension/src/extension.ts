@@ -61,7 +61,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument(async (document) => {
       const config = vscode.workspace.getConfiguration('cacheExplorer');
-      if (vscode.workspace.isTrusted && config.get('autoProfile') && ['c', 'cpp', 'rust'].includes(document.languageId)) {
+      if (vscode.workspace.isTrusted && config.inspect<boolean>('autoProfile')?.globalValue === true && ['c', 'cpp', 'rust'].includes(document.languageId)) {
         try {
           await cacheExplorerProvider.profile(document, doc => profileCurrentFile(doc, { allowRemotePrompt: false }));
         } catch (error) {

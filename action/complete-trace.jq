@@ -1,6 +1,7 @@
 # Arithmetic gates require a measured denominator and a complete runtime trace.
 .traceCompleteness as $trace | (.levels.l1d // .levels.l1) as $l1 |
-(.events | type == "number" and . > 0) and
+(.events | type == "number" and . > 0 and floor == .) and
+(has("capture") == false or (.capture.sampleRate == 1 and .capture.truncated == false)) and
 ($l1.hitRate | type == "number" and . >= 0 and . <= 1) and
 ($l1.hits | type == "number" and . >= 0 and floor == .) and
 ($l1.misses | type == "number" and . >= 0 and floor == .) and

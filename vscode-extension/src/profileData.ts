@@ -10,7 +10,9 @@ export interface CacheResult {
   hotLines: HotLine[];
   suggestions: Suggestion[];
   events: number;
-  traceCompleteness?: { endMarker: boolean; limitReached: boolean; countMismatch?: boolean };
+  traceCompleteness?: { endMarker: boolean; limitReached: boolean; countMismatch?: boolean; eventsEmitted: number; eventsObserved: number };
+  provenance?: { fidelity?: { trace: string; sampleRate: number; cacheSegments: boolean } };
+  capture?: { sampleRate: number; truncated: boolean };
   config: string;
 }
 
@@ -77,10 +79,16 @@ export function isInputFile(file: unknown, language: string) {
     (path === name || path === '/workspace/input.' + ext || /\/cache-explorer-[^/]+\/[^/]+$/.test(path));
 }
 
-function traceWarning({ traceCompleteness: trace }: CacheResult) {
-  return trace?.countMismatch || trace?.endMarker === false
-    ? 'Incomplete trace. Only received events are shown.'
-    : trace?.limitReached ? 'Event limit reached. Results cover part of the run.' : '';
+function traceWarning({ events, traceCompleteness: trace, provenance, capture }: CacheResult) {
+  if (trace?.limitReached) return 'Event limit reached. Results cover part of the run.';
+  if (!Number.isSafeInteger(events) || events < 1 || trace?.endMarker !== true || trace.limitReached !== false ||
+      trace.countMismatch || trace.eventsEmitted !== events || trace.eventsObserved !== events)
+    return 'Incomplete or unverified trace. Only received events are shown.';
+  const fidelity = provenance?.fidelity;
+  if (fidelity?.trace !== 'full' || fidelity.sampleRate !== 1 || fidelity.cacheSegments !== false ||
+      (capture !== undefined && (capture?.sampleRate !== 1 || capture.truncated !== false)))
+    return 'Full sampling coverage could not be verified. Advice is hidden.';
+  return '';
 }
 
 function inputRows(result: CacheResult, language: string, lineCount: number) {
@@ -108,8 +116,9 @@ function levelRate(level: LevelStats) {
 
 export function reportView(result: CacheResult, language?: string, lineCount = Number.MAX_SAFE_INTEGER) {
   const { levels, events, suggestions } = result;
+  const warning = traceWarning(result);
   return {
-    events, warning: traceWarning(result), suggestions: (suggestions ?? []).map(normalizeSuggestion).map(s =>
+    events, warning, suggestions: (warning ? [] : suggestions ?? []).map(normalizeSuggestion).map(s =>
       language && !isInputFile(s.file, language) ? { ...s, file: undefined, line: undefined } : s),
     l1Rate: levelRate(levels.l1d),
     l2Rate: levelRate(levels.l2),

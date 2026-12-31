@@ -5,8 +5,8 @@ sim=backend/cache-simulator/build/cache-sim
 
 # Exercise the actual composite step with a diagnostic-only local stand-in.
 action_step() {
-  CACHE_EXPLORE=fixture INPUT_CONFIG=educational bash -e -c "
-    fixture() { echo private-diagnostic >&2; return $1; }
+  CACHE_EXPLORER_EXCLUDE=foo HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS=1 CACHE_EXPLORE=fixture INPUT_CONFIG=educational bash -e -c "
+    fixture() { [[ -z \$CACHE_EXPLORER_EXCLUDE\$HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS ]] || return 1; echo private-diagnostic >&2; return $1; }
     $(sed -n '/^        analyze() {$/,/^        }$/p' action/action.yml)
     analyze input.c /dev/null"
 }
@@ -70,6 +70,13 @@ rate() {
     jq -e -f action/complete-trace.jq >/dev/null
 }
 rate 0.950
+for metadata in '{"sampleRate":2,"truncated":false}' '{"sampleRate":1,"truncated":true}' null; do
+  if printf '%b' "${legacy}# hardware-explorer-end 1 1\n" | "$sim" --json --expect-trace-end |
+      jq --argjson capture "$metadata" '.capture=$capture' | jq -e -f action/complete-trace.jq >/dev/null; then
+    echo "Accepted conflicting capture metadata" >&2
+    exit 1
+  fi
+done
 if rate 0.980; then echo 'Accepted contradictory hit rate' >&2; exit 1; fi
 compare() {
   printf '%s\n%s\n' "$reference" "$1" | jq -es --argjson expected 2 -f action/comparable.jq >/dev/null

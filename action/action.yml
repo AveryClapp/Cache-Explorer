@@ -140,6 +140,9 @@ runs:
         umask 077
         report_dir=$(mktemp -d "$RUNNER_TEMP/hardware-explorer.XXXXXXXX")
         analyze() {
+          # CI must score all code, independently of runner instrumentation settings.
+          unset ${!CACHE_EXPLORER_@} ${!HARDWARE_EXPLORER_@}
+          export HARDWARE_EXPLORER_LOCAL_PASS_ONLY=1
           # Diagnostics can include program output, source text and local paths.
           if ! "$CACHE_EXPLORE" "$1" --config "$INPUT_CONFIG" --sample 1 --json > "$2" 2>/dev/null; then
             echo "::error::Analysis failed. Run cache-explore locally for diagnostics."

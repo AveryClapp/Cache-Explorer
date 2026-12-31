@@ -2,6 +2,11 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { reportView, isLoopbackServer, validatedServerUrl } = require('../out/profileData');
 
+const complete = {
+  events: 1502, traceCompleteness: { endMarker: true, limitReached: false, eventsEmitted: 1502, eventsObserved: 1502 },
+  provenance: { fidelity: { trace: 'full', sampleRate: 1, cacheSegments: false } },
+};
+
 test('only loopback URLs qualify for automatic profiling', () => {
   for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     assert.equal(isLoopbackServer(validatedServerUrl(`ws://${host}:3001/ws`)), true);
@@ -14,7 +19,7 @@ test('only loopback URLs qualify for automatic profiling', () => {
 
 test('websocket reports use event counts, fractional hit rates and partial trace flags', () => {
   const result = {
-    events: 1502,
+    ...complete,
     levels: { l1d: { hits: 468, misses: 32, hitRate: 0.936 }, l2: { hitRate: 0 } },
     hotLines: [{ line: 1, misses: 33, missRate: 0.033 }],
   };
@@ -33,7 +38,7 @@ test('websocket reports use event counts, fractional hit rates and partial trace
 test('line hints belong to this input, omit partial traces, and cover middle rates', () => {
   const { lineHints } = require('../out/profileData');
   const row = { file: 'C:\\tmp\\cache-explorer-abc\\main.c', line: 1, hits: 17, misses: 3, missRate: 0.15 };
-  const result = { levels: { l1d: {}, l2: {} }, hotLines: [
+  const result = { ...complete, levels: { l1d: {}, l2: {} }, hotLines: [
     row, { ...row, hits: 0, misses: 0, missRate: 0 }, { ...row, file: '/other/main.c' }, { ...row, file: 'main.cpp' }, { ...row, line: 4 },
   ] };
   assert.deepEqual(lineHints(result, 'c', 3), [
@@ -54,6 +59,13 @@ test('line hints belong to this input, omit partial traces, and cover middle rat
   assert.deepEqual(lineHints(result, 'c', 3)[1], {
     index: 1, severity: null, title: 'Cache suggestions', suggestions: ['Check alignment', 'Pad the row'],
   });
+  for (const fields of [{ traceCompleteness: undefined }, { events: 99 }, { provenance: undefined },
+    { provenance: { fidelity: { ...complete.provenance.fidelity, sampleRate: 4 } } },
+    { capture: { truncated: true, sampleRate: 1 } }]) {
+    const partial = { ...result, ...fields };
+    assert.deepEqual(lineHints(partial, 'c', 3), []);
+    assert.deepEqual(reportView(partial).suggestions, []);
+  }
   for (const traceCompleteness of [{ limitReached: true }, { endMarker: false }, { countMismatch: true }]) {
     assert.deepEqual(lineHints({ ...result, traceCompleteness }, 'c', 3), []);
   }
@@ -125,7 +137,7 @@ test('line advice is read-only, scoped to current results, and expires on edit',
   const pending = commands.profileCurrentFile(doc);
   const line = { file: 'main.c', line: 2 };
   socket.emit('message', JSON.stringify({ type: 'result', data: {
-    levels: { l1d: {}, l2: {} }, hotLines: [{ ...line, hits: 5, misses: 5, missRate: 0.5 }],
+    ...complete, levels: { l1d: {}, l2: {} }, hotLines: [{ ...line, hits: 5, misses: 5, missRate: 0.5 }],
     suggestions: [{ location: 'main.c:2', message: 'Strided access.', fix: 'Inspect loop order.' }],
   } }));
   await pending;
@@ -144,7 +156,7 @@ test('line advice is read-only, scoped to current results, and expires on edit',
 
 test('sidebar links only suggestions with a source location', () => {
   const { suggestions } = reportView({
-    levels: { l1d: {}, l2: {} },
+    ...complete, levels: { l1d: {}, l2: {} },
     suggestions: [{ location: 'C:\\src\\main.c:22' }, { message: 'General advice' }],
   });
   assert.equal(suggestions[0].file, 'C:\\src\\main.c');
@@ -154,7 +166,7 @@ test('sidebar links only suggestions with a source location', () => {
 
 test('only source suggestions navigate in the active document', () => {
   const { suggestions } = reportView({
-    levels: { l1d: {}, l2: {} },
+    ...complete, levels: { l1d: {}, l2: {} },
     suggestions: [{ location: 'lib.h:3' }, { location: '/workspace/input.c:8' }],
   }, 'c');
   assert.deepEqual(suggestions.map(s => s.line), [undefined, 8]);
