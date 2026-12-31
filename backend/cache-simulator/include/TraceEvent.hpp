@@ -110,6 +110,24 @@ inline std::optional<uint64_t> parse_trace_u64(std::string_view token, int base)
   return trace_number<uint64_t>(token, base);
 }
 
+// Escaped source paths are emitted as UTF-8 JSON strings.
+inline bool valid_trace_path(std::string_view path) {
+  for (size_t i = 0; i < path.size();) {
+    const auto lead = static_cast<unsigned char>(path[i++]);
+    if (lead < 0x80) continue;
+    if (lead < 0xc2 || lead > 0xf4) return false;
+    const size_t extra = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+    if (path.size() - i < extra) return false;
+    const auto second = static_cast<unsigned char>(path[i]);
+    // Reject overlong sequences, surrogates and values beyond U+10FFFF.
+    if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+        (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) return false;
+    for (size_t j = 0; j < extra; ++j)
+      if ((path[i++] & 0xc0) != 0x80) return false;
+  }
+  return true;
+}
+
 inline bool parse_trace_extension(std::string_view token, TraceEvent &event) {
   if (token.empty()) return false;
   const auto value = token.substr(1);
@@ -131,7 +149,7 @@ inline bool parse_trace_extension(std::string_view token, TraceEvent &event) {
       i += 2;
     }
     event.file.resize(out);
-    break;
+    return valid_trace_path(event.file);
   }
   case 'D':
     if (!event.is_branch || event.branch_backward || (value != "0" && value != "1"))

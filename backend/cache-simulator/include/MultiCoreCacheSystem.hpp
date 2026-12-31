@@ -132,7 +132,7 @@ private:
     return addr & ~(static_cast<uint64_t>(line_size) - 1);
   }
 
-  bool restore_from_peer(uint64_t line_addr);
+  bool restore_from_peer(uint64_t line_addr, bool exclusive);
   void issue_prefetches(int core, uint64_t miss_addr, uint64_t pc = 0);
 
   LineHistory *track_access_for_false_sharing(uint64_t addr, uint32_t thread_id,

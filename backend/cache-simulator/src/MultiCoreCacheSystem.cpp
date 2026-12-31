@@ -41,10 +41,12 @@ int MultiCoreCacheSystem::get_core_for_thread(uint32_t thread_id) {
 
 // A modified owner may outlive both shared copies. A demand or prefetch
 // can restore them without a DRAM access or a fictitious shared-cache hit.
-bool MultiCoreCacheSystem::restore_from_peer(uint64_t addr) {
+bool MultiCoreCacheSystem::restore_from_peer(uint64_t addr, bool exclusive) {
   if (l2.is_present(addr) || (has_l3() && l3_->is_present(addr))) return false;
-  if (has_l3()) l3_->install(addr, true);
-  l2.install(addr, true);
+  // A writer takes dirty ownership in L1. Only a read downgrades the
+  // previous owner to Shared and leaves dirty data in the backing cache.
+  if (has_l3()) l3_->install(addr, !exclusive);
+  l2.install(addr, !exclusive);
   ++peer_fills;
   return true;
 }
@@ -71,7 +73,7 @@ void MultiCoreCacheSystem::issue_prefetches(int core, uint64_t miss_addr,
         snoop.found ? CoherenceState::Shared : CoherenceState::Exclusive;
 
     // Fetch into L2/L3 if needed, then L1
-    const bool peer_fill = snoop.was_modified && restore_from_peer(line_addr);
+    const bool peer_fill = snoop.was_modified && restore_from_peer(line_addr, false);
     if (!peer_fill && !l2.is_present(line_addr)) {
       if (has_l3()) {
         l3_->access(line_addr, false);
@@ -249,7 +251,7 @@ MultiCoreAccessResult MultiCoreCacheSystem::access(
   }
 
   // Resolve the demand before its own prefetches can evict shared copies.
-  const bool peer = snoop.was_modified && restore_from_peer(addr);
+  const bool peer = snoop.was_modified && restore_from_peer(addr, write);
   const bool l2_hit = !peer && l2.access(addr, false).result == AccessResult::Hit;
   const bool l3_hit = !peer && !l2_hit && has_l3() && l3_->access(addr, false).result == AccessResult::Hit;
   if (!peer && !l2_hit) l2.install(addr, false);

@@ -22,6 +22,12 @@ for boundary, expected in enumerate([["E"], ["S", "S"], ["M"]], 1):
 verified = header + b"# capture clang-cl i686-pc-windows-msvc 32 1 2000000 false\n" + complete
 assert json.loads(subprocess.check_output([sim, "--json", "--at-event", "1"],
                                           input=verified))["samplingCoverage"] == "unsampled"
+for bad in (b"L bad record\n", b"B 0x1 2 a.c:1 T1\n", b"L 0x1 4 %ff.c:1 T1 E1\n"):
+    trace = complete.replace(b"# hardware", bad + b"# hardware")
+    rejected = subprocess.run([sim, "--json", "--at-event", "1"], input=trace, capture_output=True)
+    assert rejected.returncode == 2 and not rejected.stdout
+encoded = complete.replace(b"a.c:", b"%ce%b1.c:").replace(b" T1\n", b" T1 E1\n")
+json.loads(subprocess.check_output([sim, "--json", "--at-event", "1"], input=encoded))
 for length in (17000, 66000):
     oversized = b"x" * length + b"\n" + complete
     rejected = subprocess.run([sim, "--json", "--at-event", "1"], input=oversized, capture_output=True)

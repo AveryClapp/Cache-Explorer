@@ -332,10 +332,9 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
 
     // Build the cache config from options
     opts.cache_config = build_cache_config(opts);
-    apply_hardware_lab(opts);
-
-    // Apply preset prefetch settings if not overridden
+    // Resolve the baseline first so a policy-only Lab change keeps its degree.
     apply_preset_prefetch(opts);
+    apply_hardware_lab(opts);
     if (opts.victim_lines || opts.placement) {
         const bool arm_buffer = ((opts.victim_lines && !opts.placement) ||
                                  opts.placement == InclusionPolicy::NINE) &&

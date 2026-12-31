@@ -20,6 +20,11 @@ static void invalid(const std::vector<std::string>& args) {
     assert(rejected);
 }
 static void overrides() {
+    const auto intel = parse({"--config", "intel"});
+    const auto adaptive = parse({"--config", "intel", "--lab", "prefetch.policy=adaptive"});
+    assert(intel.prefetch_degree == 4 && adaptive.prefetch_degree == intel.prefetch_degree);
+    assert(adaptive.prefetch_policy == intel.prefetch_policy);
+    assert(parse({"--config", "intel", "--prefetch-degree", "3", "--lab", "prefetch.policy=next"}).prefetch_degree == 3);
     const auto original = parse({"--config", "educational"});
     const auto scenario = parse({"--config", "educational", "--lab", "l1d.sizeKB=64", "--lab", "dtlb.entries=128", "--lab", "tlb.pageSize=2097152", "--lab", "branch.predictor=gshare", "--lab", "prefetch.policy=stride", "--check-config"});
     assert(scenario.cache_config.l1_data.kb_size == 64);

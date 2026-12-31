@@ -260,13 +260,16 @@ TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   TraceLineResult result;
   const auto width = strict ? (manifest_.capture ? manifest_.capture->address_width : 64) : 0;
   if (!decode_trace_event(line, width, result.event)) {
-    if (manifest_.version == 2)
+    if (strict || terminal_marker_)
       return fail("malformed event record");
     return ignored();
   }
 
-  saw_event_ = true;
   auto &event = result.event;
+  // Offline v1 supports runtime-specific extensions, but has no interleaved stdout.
+  if (terminal_marker_ && event->is_branch && event->size > 1)
+    return fail("invalid branch outcome");
+  saw_event_ = true;
   if (manifest_.version == 2 && event->code_site_id) {
     event->code_location = resolve(*event->code_site_id);
   }

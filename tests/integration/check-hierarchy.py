@@ -116,6 +116,8 @@ transfers = ("S 0x1000 4 a.c:1 T1\nS 0x1400 4 a.c:2 T2\n"
 for mode in ((), ("--cache-segments", "--segment-size", "4")):
     result = replay(*direct, *mode, text=transfers)
     assert result["coherence"]["peerFills"] == 14 and "timing" not in result
+    for level in ("l2", "l3"):
+        assert result["levels"][level]["writebacks"] == 0
 
 # The first two full windows merge. The first line is resident at the
 # merged boundary, absent after conflicting demands, then reloaded at EOF.
