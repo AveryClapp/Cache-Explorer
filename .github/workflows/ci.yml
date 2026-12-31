@@ -19,6 +19,7 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/check-repository.py
       - run: python3 tests/integration/check-action-matrix.py
+      - run: python3 tests/integration/check-release-assets.py
 
   build-and-test:
     name: Build and Test
@@ -67,7 +68,7 @@ jobs:
             -G Ninja \
             -DCMAKE_C_COMPILER=clang-18
           ninja
-          ctest --output-on-failure
+          ctest --output-on-failure --no-tests=error
 
       - name: Build cache simulator
         working-directory: backend/cache-simulator

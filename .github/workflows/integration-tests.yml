@@ -73,7 +73,7 @@ jobs:
           cd backend/runtime/build
           cmake .. -G Ninja
           ninja
-          ctest --output-on-failure
+          ctest --output-on-failure --no-tests=error
 
       - name: Build LLVM pass
         run: |

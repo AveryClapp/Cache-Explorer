@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (for example, v1.8.0-preview.1)'
+        description: 'Tag to release (also select this tag as the workflow ref)'
         required: true
         type: string
       prerelease:
@@ -35,7 +35,8 @@ jobs:
       - id: resolve
         run: |
           git check-ref-format "refs/tags/$RELEASE_TAG"
-          [[ "$RELEASE_TAG" == v* ]]
+          [[ "$RELEASE_TAG" =~ ^v[A-Za-z0-9._+-]+$ && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
@@ -137,17 +138,8 @@ jobs:
 
       - name: Prepare release assets
         run: |
-          mkdir -p release-assets
-          find ./artifacts -name "*.so" -exec cp {} ./release-assets/ \;
-          cd release-assets
-          git rev-parse HEAD > SOURCE_COMMIT
-          test -s CacheProfiler-llvm18-linux-arm64.so
-          test -s CacheProfiler-llvm21-darwin-x64.so
-          sha256sum SOURCE_COMMIT *.so | sort -k2 > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          cat SHA256SUMS
-          cd ..
-          ls -la ./release-assets/
+          python3 scripts/release_assets.py release-assets "$(git rev-parse HEAD)" --artifacts artifacts
+          (cd release-assets && sha256sum -c SHA256SUMS)
 
       - name: Attest release assets
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
