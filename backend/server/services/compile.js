@@ -1,6 +1,7 @@
 import { getCompiler } from '../compilers.js';
 import { CONFIG } from '../config.js';
 import { getHardwareProfile } from '../hardwareProfiles.js';
+import { sandboxResultError } from './sandboxResult.js';
 import { runInSandbox, parseSandboxError, sandboxImageId } from '../sandbox.js';
 import { createErrorResponse } from './errorParser.js';
 import { hardwareLabArgs, validateHardwareLabRequest } from './hardwareLab.js';
@@ -148,6 +149,8 @@ export async function executeCompile(plan, { cli, signal, emit = () => {}, direc
     try { result = JSON.parse(output.stdout); } catch { /* handled below */ }
     if (result?.error) throw { ...output, stderr: result.raw || output.stderr };
     if (!result?.levels) fail('No valid simulation result received', 502, 'server_error');
+    const failure = options.sandbox && sandboxResultError(result, options);
+    if (failure) fail('Sandbox result did not match the requested run', 502, failure);
     // Retain small local grids only. Bulk comparisons and sandbox responses stay compact.
     const cores = result.cacheState?.l1d;
     if (options.sandbox || options.segmentCaching || !Array.isArray(cores) || !cores.length || cores.length > 32 ||

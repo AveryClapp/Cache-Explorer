@@ -1,6 +1,6 @@
 import { comparisonFidelity, experimentReport } from './comparison.js';
 import { runInSandbox, sandboxImageId } from '../sandbox.js';
-import { getHardwareProfile } from '../hardwareProfiles.js';
+import { sandboxResultError } from './sandboxResult.js';
 import { CONFIG } from '../config.js';
 import { normalizeEventLimit, sandboxSource, normalizeRequestTimeout, validateWorkPlan } from './requestValidation.js';
 
@@ -34,17 +34,6 @@ function prepare(body, variant) {
     fastMode: body.fast === true, segmentCaching: body.cacheSegments === true };
 }
 
-// An intentionally capped run is useful as a partial result. A mismatched
-// trailer cannot establish even which part of the trace was simulated.
-function consistentTrace(data, { eventLimit: limit }) {
-  const end = data?.traceCompleteness;
-  return end?.endMarker === true && !end.countMismatch &&
-    Number.isSafeInteger(data.events) && data.events >= 0 &&
-    Number.isSafeInteger(end.eventsObserved) && end.eventsObserved >= data.events &&
-    end.eventsEmitted === data.events && data.events === Math.min(limit, end.eventsObserved) &&
-    end.limitReached === (end.eventsObserved > data.events);
-}
-
 // Image inspection alone cannot establish that the runner can mount source,
 // compile, capture a trace and replay it under the configured limits.
 export async function verifySandboxExecution(execute = runInSandbox) {
@@ -57,7 +46,7 @@ export async function verifySandboxExecution(execute = runInSandbox) {
     const { stdout } = await execute(probe);
     const data = JSON.parse(stdout);
     const level = data?.levels?.l1d;
-    if (!data.error && data.profile?.id === probe.config && consistentTrace(data, probe) &&
+    if (!sandboxResultError(data, probe) &&
         !data.traceCompleteness.limitReached && data.events > 0 &&
         [level?.hits, level?.misses].every(n => Number.isSafeInteger(n) && n >= 0) &&
         level.hits + level.misses > 0) return;
@@ -124,13 +113,9 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
         failures.push({ variant: variant.id, config, type: stopped });
         continue;
       }
-      if (!data?.levels || data.error || !consistentTrace(data, input)) {
-        failures.push({ variant: variant.id, config, type: data?.error ? 'compile_error' : 'incomplete_trace' });
-        continue;
-      }
-      const expectedProfile = getHardwareProfile(config);
-      if (!expectedProfile || data.profile?.id !== expectedProfile.id) {
-        failures.push({ variant: variant.id, config, type: 'profile_mismatch' });
+      const type = sandboxResultError(data, { ...input, config });
+      if (type) {
+        failures.push({ variant: variant.id, config, type });
         continue;
       }
       decorate(data, { ...input, config, sandbox: true });

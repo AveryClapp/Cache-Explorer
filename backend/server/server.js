@@ -909,6 +909,7 @@ wss.on('connection', (ws) => {
       if (!controller.signal.aborted && ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
     };
     try {
+      if (sandboxAvailable) checkAdmission();
       const plan = prepareCompile(data, sandboxAvailable);
       const result = await analyze(plan, controller.signal, send);
       send({ type: 'status', stage: 'done' });

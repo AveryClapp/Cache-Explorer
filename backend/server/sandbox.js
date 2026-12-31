@@ -12,6 +12,7 @@ import { execFile, spawn } from 'child_process';
 import fs, { chmod, writeFile, mkdir } from 'fs/promises';
 import { promisify } from 'node:util';
 import { randomUUID } from 'crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'path';
 import { CONFIG } from './config.js';
 
@@ -219,7 +220,7 @@ async function executeSandbox(options, run, start) {
   // Create temp directory for this execution
   const execId = randomUUID();
   const containerName = `hardware-explorer-${execId}`;
-  const tempDir = `/tmp/cache-explorer-${execId}`;
+  const tempDir = join(tmpdir(), `cache-explorer-${execId}`);
 
   // Determine file extension
   const extensions = { c: 'c', cpp: 'cpp', zig: 'zig' };
@@ -414,7 +415,6 @@ async function executeSandbox(options, run, start) {
     });
 
     containerId = undefined; // Successful exit is auto-removed by Docker.
-    if (onProgress) onProgress({ stage: 'done' });
 
     return result;
 

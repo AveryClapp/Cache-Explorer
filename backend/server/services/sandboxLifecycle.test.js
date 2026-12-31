@@ -89,7 +89,7 @@ test('stderr progress is framed and diagnostics are never forwarded as status me
     return child;
   });
   await runner.execute({ code, onProgress: event => stages.push(event) });
-  assert.deepEqual(stages, ['preparing', 'compiling', 'running', 'processing', 'done'].map(stage => ({ stage })));
+  assert.deepEqual(stages, ['preparing', 'compiling', 'running', 'processing'].map(stage => ({ stage })));
 });
 
 for (const reason of ['timeout', 'cancelled', 'resourceLimit']) {
