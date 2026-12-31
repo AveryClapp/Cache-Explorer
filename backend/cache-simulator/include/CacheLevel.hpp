@@ -95,13 +95,20 @@ public:
   bool invalidate(uint64_t address, bool write_back = false);
   bool evict(uint64_t address);  // Returns whether a writeback was required.
   bool is_dirty(uint64_t address) const;
+  // Return the peer's state before serving a snoop, with one tag lookup.
+  struct PeerCopy { CoherenceState state; bool dirty; };
+  std::optional<PeerCopy> snoop(uint64_t address, bool exclusive);
   bool get_line_for_writeback(uint64_t address, bool &was_dirty);
   std::vector<uint64_t> get_all_addresses() const;
-  [[nodiscard]] bool probe(uint64_t address) const { return is_present(address); }
+  [[nodiscard]] int way(uint64_t address, bool *dirty = nullptr) const {
+    const auto *line = lookup(address);
+    if (dirty) *dirty = line && line->dirty;
+    return line ? static_cast<int>(line - sets[index_of(address)].data()) : -1;
+  }
 
   // Get full cache state for visualization
-  [[nodiscard]] const std::vector<std::vector<CacheLine>>& get_sets() const {
-    for (auto &set : sets)
+  [[nodiscard]] const std::vector<std::vector<CacheLine>>& get_sets(bool materialize = true) const {
+    if (materialize) for (auto &set : sets)
       if (set.empty()) set.resize(config.associativity);
     return sets;
   }

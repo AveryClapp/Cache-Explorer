@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, stat, writeFile } from 'fs/promises';
+import { mkdir, readdir, rm, lstat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
@@ -66,13 +66,15 @@ export async function cleanupOrphanedTempDirs(options = {}) {
   try {
     const entries = await readdir(tempRoot);
     for (const entry of entries) {
-      if (!entry.startsWith(prefix)) continue;
+      if (!entry.startsWith(prefix) ||
+          !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(entry.slice(prefix.length))) continue;
 
       const fullPath = join(tempRoot, entry);
       try {
-        const { mtime } = await stat(fullPath);
-        if (now - mtime.getTime() > maxAgeMs) {
-          await cleanupTempProject(fullPath);
+        const info = await lstat(fullPath);
+        if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) continue;
+        if (now - info.mtimeMs > maxAgeMs) {
+          await rm(fullPath, { recursive: true });
           removed += 1;
         }
       } catch {

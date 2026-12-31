@@ -1,4 +1,4 @@
-import type { PrefetchPolicy, CustomCacheConfig, Stage } from '../types'
+import type { CustomCacheConfig, Stage } from '../types'
 
 // API Configuration
 const DEV_HOST = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost'
@@ -12,15 +12,6 @@ export const API_BASE = import.meta.env.PROD
 export const WS_URL = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`
   : import.meta.env.VITE_WS_URL || `${DEV_WS_PROTOCOL}//${DEV_HOST}:3001/ws`
-
-// Match the named profiles' active policies. An explicit run setting still wins.
-export const PREFETCH_DEFAULTS: Record<string, PrefetchPolicy> = {
-  intel: 'adaptive', intel14: 'adaptive', xeon: 'adaptive', xeon8488c: 'adaptive',
-  amd: 'adaptive', zen3: 'adaptive', zen4: 'adaptive', epyc: 'adaptive',
-  apple: 'adaptive', m1: 'adaptive', m2: 'adaptive', m3: 'adaptive',
-  graviton: 'adaptive', rpi4: 'adaptive',
-  embedded: 'none', educational: 'none', custom: 'none',
-}
 
 // Config display names
 export const CONFIG_NAMES: Record<string, string> = {

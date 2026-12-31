@@ -45,9 +45,14 @@ struct MultiCoreStats {
   CacheStats l2;
   CacheStats l3;
   uint64_t coherence_invalidations = 0;
-  uint64_t modified_forwards = 0;
+  uint64_t modified_forwards = 0, peer_fills = 0;
   uint64_t false_sharing_events = 0;
   bool false_sharing_limited = false;
+  [[nodiscard]] CacheStats combined_l1() const {
+    CacheStats sum;
+    for (const auto &cache : l1_per_core) sum += cache;
+    return sum;
+  }
   std::vector<PrefetchStats> prefetch_per_core;  // Per-core prefetch statistics
 };
 
@@ -56,6 +61,7 @@ struct MultiCoreAccessResult {
   bool l2_hit;
   bool l3_hit;
   bool memory_access;
+  bool peer_fill = false;
 };
 
 class MultiCoreCacheSystem {
@@ -88,11 +94,17 @@ private:
   struct LineHistory {
     std::vector<LineAccess> samples;
     std::unique_ptr<std::unordered_map<uint32_t, FalseSharingEvent>> overflow;
-    uint64_t total_accesses = 0, invalidating_writes = 0;
+    std::vector<std::pair<int, uint64_t>> invalidations;
+    uint64_t total_accesses = 0, invalidating_writes = 0, invalidated_copies = 0;
     void record(uint32_t thread, uint32_t offset, bool write, std::string_view file, uint32_t line);
+    template<class Visit> void for_each_sample(Visit visit) const {
+      for (const auto &a : samples) visit(a);
+      if (overflow) for (const auto &entry : *overflow) visit(entry.second);
+    }
     bool multiple_threads = false;
     bool multiple_offsets = false;
     bool has_write = false;
+    bool deferred = false;
   };
   static constexpr size_t max_tracked_lines = 65536;
   static constexpr size_t max_samples_per_line = 64;
@@ -105,14 +117,14 @@ private:
   bool false_sharing_limited = false;
 
   uint64_t coherence_invalidations = 0;
-  uint64_t modified_forwards = 0;
-  uint64_t false_sharing_count = 0;
+  uint64_t modified_forwards = 0, peer_fills = 0;
   uint32_t line_size;
 
   // Track prefetched addresses per core to measure usefulness
   std::vector<std::unordered_set<uint64_t>> prefetched_addresses_per_core;
 
-  MultiCoreAccessResult access(uint64_t address, uint32_t thread, bool write,
+  enum class Access { Read, Write, Prefetch };
+  MultiCoreAccessResult access(uint64_t address, uint32_t thread, Access kind,
                                std::string_view file, uint32_t line);
   int get_core_for_thread(uint32_t thread_id);
 
@@ -120,6 +132,7 @@ private:
     return addr & ~(static_cast<uint64_t>(line_size) - 1);
   }
 
+  bool restore_from_peer(uint64_t line_addr, bool exclusive);
   void issue_prefetches(int core, uint64_t miss_addr, uint64_t pc = 0);
 
   LineHistory *track_access_for_false_sharing(uint64_t addr, uint32_t thread_id,
@@ -132,6 +145,10 @@ public:
                        const CacheConfig &l3_cfg,
                        PrefetchPolicy pf_policy = PrefetchPolicy::NONE,
                        int pf_degree = 2);
+
+  void prefetch(uint64_t address, uint32_t thread_id) {
+    access(address, thread_id, Access::Prefetch, {}, 0);
+  }
 
   MultiCoreAccessResult read(uint64_t address, uint32_t thread_id,
                               std::string_view file = "", uint32_t line = 0);
@@ -149,10 +166,15 @@ public:
 
   [[nodiscard]] std::vector<FalseSharingReport> get_false_sharing_reports(bool compact = false) const;
 
+  // Consume one retained history at a time without copying the trace into reports.
+  template<class Visit> void for_each_sharing_line(Visit visit) const {
+    for (auto address : false_sharing_lines) visit(address, line_accesses.at(address));
+  }
+
   [[nodiscard]] int get_num_cores() const { return num_cores; }
   struct Contention {
-    uint64_t address, writes, accesses;
-    std::vector<uint64_t> by_core;
+    uint64_t address, writes, accesses, copies;
+    std::vector<uint64_t> by_core, invalidating_by_core;
   };
   std::vector<Contention> contention() const;
   const CoherenceController& get_coherence_controller() const { return coherence; }

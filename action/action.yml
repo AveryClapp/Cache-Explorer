@@ -22,6 +22,9 @@ inputs:
     description: 'Fail if cache performance regresses from baseline'
     required: false
     default: 'false'
+  artifact-mode:
+    description: 'Upload full JSON (full), aggregate counters only (summary), or skip the artifact (none)'
+    default: 'summary'
   artifact-name:
     description: 'Unique result artifact name for matrix jobs'
     default: 'cache-analysis-results'
@@ -51,10 +54,10 @@ outputs:
     description: 'L1 data cache hit rate'
     value: ${{ steps.analyze.outputs.l1_hit_rate }}
   l2-hit-rate:
-    description: 'L2 cache hit rate'
+    description: 'L2 cache hit rate or N/A without accesses'
     value: ${{ steps.analyze.outputs.l2_hit_rate }}
   l3-hit-rate:
-    description: 'L3 cache hit rate'
+    description: 'L3 cache hit rate or N/A without accesses'
     value: ${{ steps.analyze.outputs.l3_hit_rate }}
   total-events:
     description: 'Total memory access events'
@@ -69,8 +72,13 @@ runs:
     - name: Confirm trusted-source execution
       shell: bash
       env:
+        ARTIFACT_MODE: ${{ inputs.artifact-mode }}
         ALLOW_DIRECT_EXECUTION: ${{ inputs.allow-direct-execution }}
       run: |
+        case "$ARTIFACT_MODE" in
+          full|summary|none) ;;
+          *) echo "::error::Invalid artifact-mode"; exit 1 ;;
+        esac
         if [ "$ALLOW_DIRECT_EXECUTION" != "true" ]; then
           echo "::error::Hardware Explorer compiles and executes source directly in this action. Set allow-direct-execution: true only for trusted source on an ephemeral runner."
           exit 1
@@ -120,6 +128,7 @@ runs:
       env:
         INPUT_SOURCE: ${{ inputs.source }}
         INPUT_CONFIG: ${{ inputs.config }}
+        ARTIFACT_MODE: ${{ inputs.artifact-mode }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
         BASE_SHA: ${{ inputs.base-sha }}
@@ -128,21 +137,34 @@ runs:
         export PATH="/usr/lib/llvm-18/bin:$PATH"
         CACHE_EXPLORE="${{ github.action_path }}/../backend/scripts/cache-explore"
 
+        umask 077
+        report_dir=$(mktemp -d "$RUNNER_TEMP/hardware-explorer.XXXXXXXX")
+        analyze() {
+          # CI must score all code, independently of runner instrumentation settings.
+          unset ${!CACHE_EXPLORER_@} ${!HARDWARE_EXPLORER_@}
+          export HARDWARE_EXPLORER_LOCAL_PASS_ONLY=1
+          # Diagnostics can include program output, source text and local paths.
+          if ! "$CACHE_EXPLORE" "$1" --config "$INPUT_CONFIG" --sample 1 --json > "$2" 2>/dev/null; then
+            echo "::error::Analysis failed. Run cache-explore locally for diagnostics."
+            exit 1
+          fi
+        }
+
         if [ -n "$BASE_SHA" ]; then
           if ! [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ && "$INPUT_SOURCE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(c|cpp|cc|cxx)$ ]] ||
             [[ "$INPUT_SOURCE" == *../* || -n "$INPUT_BASELINE_FILE" ]]; then
             echo "::error::Expected a full base SHA and one trusted repository-relative standalone source"
             exit 1
           fi
-          BASE_PATH="$RUNNER_TEMP/base.${INPUT_SOURCE##*.}"
+          BASE_PATH="$report_dir/base.${INPUT_SOURCE##*.}"
           git show "$BASE_SHA:$INPUT_SOURCE" > "$BASE_PATH"
-          INPUT_BASELINE_FILE="$RUNNER_TEMP/base-analysis.json"
-          "$CACHE_EXPLORE" "$BASE_PATH" --config "$INPUT_CONFIG" --sample 1 --json > "$INPUT_BASELINE_FILE"
+          INPUT_BASELINE_FILE="$report_dir/base-analysis.json"
+          analyze "$BASE_PATH" "$INPUT_BASELINE_FILE"
         fi
 
         # Run analysis
-        RESULT_FILE="${{ runner.temp }}/cache-result.json"
-        "$CACHE_EXPLORE" "$INPUT_SOURCE" --config "$INPUT_CONFIG" --sample 1 --json > "$RESULT_FILE"
+        RESULT_FILE="$report_dir/cache-result.json"
+        analyze "$INPUT_SOURCE" "$RESULT_FILE"
 
         # Do not score a crashed, empty or cut-off run as a successful build.
         jq -e -f "$GITHUB_ACTION_PATH/complete-trace.jq" "$RESULT_FILE" >/dev/null || {
@@ -156,11 +178,10 @@ runs:
         }
 
         # Parse results
-        L1_HITS=$(jq -r '.levels.l1d.hits // .levels.l1.hits // 0' "$RESULT_FILE")
-        L1_MISSES=$(jq -r '.levels.l1d.misses // .levels.l1.misses // 0' "$RESULT_FILE")
-        L2_HIT_RATE=$(jq -r '.levels.l2.hitRate // 0' "$RESULT_FILE")
-        L3_HIT_RATE=$(jq -r '.levels.l3.hitRate // 0' "$RESULT_FILE")
-        EVENTS=$(jq -r '.events // 0' "$RESULT_FILE")
+        jq -e -f "$GITHUB_ACTION_PATH/summary.jq" "$RESULT_FILE" > "$report_dir/cache-summary.json"
+        read -r L1_HITS L1_MISSES L2_HIT_RATE L3_HIT_RATE EVENTS < <(
+          jq -r '[.levels.l1d.hits // 0, .levels.l1d.misses // 0, .levels.l2.hitRate // "N/A", .levels.l3.hitRate // "N/A", .events // 0] | @tsv' "$report_dir/cache-summary.json"
+        )
 
         # Calculate L1 hit rate
         if [ "$L1_HITS" -gt 0 ] || [ "$L1_MISSES" -gt 0 ]; then
@@ -169,21 +190,28 @@ runs:
           L1_HIT_RATE="0"
         fi
 
-        echo "l1_hit_rate=$L1_HIT_RATE" >> $GITHUB_OUTPUT
-        echo "l2_hit_rate=$L2_HIT_RATE" >> $GITHUB_OUTPUT
-        echo "l3_hit_rate=$L3_HIT_RATE" >> $GITHUB_OUTPUT
-        echo "total_events=$EVENTS" >> $GITHUB_OUTPUT
-        echo "result_json=$RESULT_FILE" >> $GITHUB_OUTPUT
+        echo "l1_hit_rate=$L1_HIT_RATE" >> "$GITHUB_OUTPUT"
+        echo "l2_hit_rate=$L2_HIT_RATE" >> "$GITHUB_OUTPUT"
+        echo "l3_hit_rate=$L3_HIT_RATE" >> "$GITHUB_OUTPUT"
+        echo "total_events=$EVENTS" >> "$GITHUB_OUTPUT"
+        echo "result_json=$RESULT_FILE" >> "$GITHUB_OUTPUT"
+
+        case "$ARTIFACT_MODE" in
+          full) echo "artifact=$RESULT_FILE" >> "$GITHUB_OUTPUT" ;;
+          summary)
+            echo "artifact=$report_dir/cache-summary.json" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
 
         # Print summary
-        echo "## Hardware Explorer CPU Analysis" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
-        echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
-        echo "| L1 Hit Rate | ${L1_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
-        echo "| L2 Hit Rate | ${L2_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
-        echo "| L3 Hit Rate | ${L3_HIT_RATE} |" >> $GITHUB_STEP_SUMMARY
-        echo "| Total Events | ${EVENTS} |" >> $GITHUB_STEP_SUMMARY
+        echo "## Hardware Explorer CPU Analysis" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Metric | Value |" >> "$GITHUB_STEP_SUMMARY"
+        echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+        echo "| L1 Hit Rate | ${L1_HIT_RATE} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| L2 Hit Rate | ${L2_HIT_RATE} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| L3 Hit Rate | ${L3_HIT_RATE} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Total Events | ${EVENTS} |" >> "$GITHUB_STEP_SUMMARY"
 
         gate=pass
         # Check threshold
@@ -224,48 +252,42 @@ runs:
         echo "gate=$gate" >> "$GITHUB_OUTPUT"
 
     - name: Upload results artifact
+      if: steps.analyze.outputs.artifact != ''
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       with:
         name: ${{ inputs.artifact-name }}
-        path: ${{ steps.analyze.outputs.result_json }}
+        path: ${{ steps.analyze.outputs.artifact }}
         retention-days: 1
 
     - name: Post PR comment
       if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
       shell: bash
       env:
+        GATE: ${{ steps.analyze.outputs.gate }}
         COMPARISON: ${{ steps.analyze.outputs.comparison }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_SOURCE: ${{ inputs.source }}
         INPUT_CONFIG: ${{ inputs.config }}
+        RESULT_FILE: ${{ steps.analyze.outputs.result_json }}
+        L1_HIT_RATE: ${{ steps.analyze.outputs.l1_hit_rate }}
+        L2_HIT_RATE: ${{ steps.analyze.outputs.l2_hit_rate }}
+        L3_HIT_RATE: ${{ steps.analyze.outputs.l3_hit_rate }}
+        EVENTS: ${{ steps.analyze.outputs.total_events }}
       run: |
-        RESULT_FILE="${{ steps.analyze.outputs.result_json }}"
+        # Use the same count-derived rates as the gate.
+        percent() {
+          awk -v r="$1" 'BEGIN {if (r == "N/A") print r; else printf "%.2f%%", r*100}'
+        }
+        L1_PCT=$(percent "$L1_HIT_RATE")
+        L2_PCT=$(percent "$L2_HIT_RATE")
+        L3_PCT=$(percent "$L3_HIT_RATE")
 
-        # Parse results for comment
-        L1_HIT_RATE=$(jq -r '.levels.l1d.hitRate // .levels.l1.hitRate // 0' "$RESULT_FILE")
-        L2_HIT_RATE=$(jq -r '.levels.l2.hitRate // 0' "$RESULT_FILE")
-        L3_HIT_RATE=$(jq -r '.levels.l3.hitRate // 0' "$RESULT_FILE")
-        EVENTS=$(jq -r '.events // 0' "$RESULT_FILE")
-
-        # Format percentages
-        L1_PCT=$(echo "scale=1; $L1_HIT_RATE * 100" | bc)
-        L2_PCT=$(echo "scale=1; $L2_HIT_RATE * 100" | bc)
-        L3_PCT=$(echo "scale=1; $L3_HIT_RATE * 100" | bc)
-
-        # Determine status emoji
-        if (( $(echo "$L1_HIT_RATE >= 0.95" | bc -l) )); then
-          STATUS="✅"
-          STATUS_TEXT="Excellent"
-        elif (( $(echo "$L1_HIT_RATE >= 0.90" | bc -l) )); then
-          STATUS="🟡"
-          STATUS_TEXT="Good"
-        elif (( $(echo "$L1_HIT_RATE >= 0.70" | bc -l) )); then
-          STATUS="🟠"
-          STATUS_TEXT="Fair"
-        else
-          STATUS="🔴"
-          STATUS_TEXT="Poor"
-        fi
+        # Reflect the count-based decision, including regressions at high hit rates.
+        case "$GATE" in
+          fail) STATUS_TEXT="Failed configured checks" ;;
+          pass) STATUS_TEXT="Analysis complete" ;;
+          *) STATUS_TEXT="Checks unavailable" ;;
+        esac
 
         # Get hot lines
         HOT_LINES=$(jq -r '.hotLines[:5] | map("| \(.line) | \(.misses) | \((.missRate * 100) | floor)% |") | join("\n")' "$RESULT_FILE")
@@ -276,7 +298,7 @@ runs:
         <!-- hardware-explorer-analysis-$REPORT_ID -->
         ## Hardware Explorer CPU Analysis — Preview
 
-        **Status:** ${STATUS} ${STATUS_TEXT}
+        **Status:** ${STATUS_TEXT}
         **Source:** \`${INPUT_SOURCE}\`
         **Config:** \`${INPUT_CONFIG}\`
 
@@ -286,9 +308,9 @@ runs:
 
         | Level | Hit Rate |
         |-------|----------|
-        | L1 Data | ${L1_PCT}% |
-        | L2 | ${L2_PCT}% |
-        | L3 | ${L3_PCT}% |
+        | L1 Data | ${L1_PCT} |
+        | L2 | ${L2_PCT} |
+        | L3 | ${L3_PCT} |
 
         **Total Events:** ${EVENTS}
 

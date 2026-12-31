@@ -10,7 +10,9 @@
 #define MEDIUM_WS (64 * 1024 / sizeof(int))  // 64KB - exceeds L1, fits L2
 #define LARGE_WS (512 * 1024 / sizeof(int))  // 512KB - exceeds L2
 
+#ifndef REPS
 #define REPS 100
+#endif
 
 int small_arr[SMALL_WS];
 int medium_arr[MEDIUM_WS];

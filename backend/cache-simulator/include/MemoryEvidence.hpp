@@ -1,10 +1,11 @@
 #pragma once
 #include "CacheSystem.hpp"
 #include "TraceEvent.hpp"
+#include "PipelineModel.hpp"
 #include <algorithm>
 #include <array>
 #include "SourceRows.hpp"
-#include <tuple>
+#include "Ranking.hpp"
 #include <unordered_map>
 #include <optional>
 
@@ -19,15 +20,45 @@ struct AccessEvidence {
     uint32_t competing_line = 0;
     bool prefetched = false;
 };
-struct LineEvidence {
+// One series tracks successive line bases at a site or across all
+// demands of an optimized function, in dynamic execution order.
+struct DemandSeries {
+    uint64_t accesses = 0, misses = 0, dram_fills = 0, previous_address = 0;
+    int64_t last_stride = 0;
+    std::array<uint64_t, 5> transitions{};
+
+    std::optional<int64_t> observe(uint64_t address, int64_t size, const SystemAccessResult &result,
+                                   std::vector<uint8_t> *recent = nullptr) {
+        std::optional<int64_t> delta;
+        if (accesses) {
+            const auto distance = address > previous_address ? address - previous_address : previous_address - address;
+            if (distance <= INT64_MAX)
+                delta = address >= previous_address ? int64_t(distance) : -int64_t(distance);
+            const uint8_t kind = !delta ? 4 : *delta == 0 ? 0 : *delta == size ? 1 :
+                *delta == -size ? 2 : *delta == last_stride ? 3 : 4;
+            ++transitions[kind];
+            last_stride = delta.value_or(0);
+            if (recent) {
+                if (recent->size() < 999) recent->push_back(kind);
+                else (*recent)[(accesses - 1) % 999] = kind;
+            }
+        }
+        previous_address = address;
+        ++accesses;
+        misses += !result.l1_hit;
+        dram_fills += result.memory_access;
+        return delta;
+    }
+};
+
+struct LineEvidence : DemandSeries {
     std::string file;
     uint32_t line = 0;
-    uint64_t accesses = 0, misses = 0, dram_fills = 0, tlb_misses = 0;
+    uint64_t function_id = 0, tlb_misses = 0;
     uint64_t compulsory = 0, capacity = 0, conflict = 0, unclassified = 0;
-    uint64_t previous_address = 0;
-    // Adjacent equal lines, sequential, reverse, repeated stride, other.
-    std::array<uint64_t, 5> transitions{};
-    int64_t last_stride = 0;
+    // The last 1,000 accesses at this site contain 999 steps. Tally on export.
+    std::vector<uint8_t> recent;
+    std::array<uint64_t, 32> interval_misses{};
     AccessEvidence sample;
 };
 
@@ -40,36 +71,101 @@ class MemoryEvidence {
     SourceRows<LineEvidence> lines_;
     struct Previous { uint64_t address; std::string file; uint32_t line; };
     std::unordered_map<uint64_t, Previous> sets_;
-    struct Seen { uint64_t last = 0; uint8_t row = 0; };
+    // Value-initialized by operator[]. Row 16 denotes an unsampled line.
+    struct Seen { uint64_t last : 56, row : 8; };
     std::unordered_map<uint64_t, Seen> seen_;
 public:
     // The first 16 distinct line bases remain fixed as windows merge in pairs.
     struct Window {
         uint64_t count = 0, misses = 0, fills = 0;
         std::array<uint64_t, 16> touches{};
+        // L1D, L2, L3. Negative means absent, unprobed rows stay unknown.
+        std::array<std::array<int, 3>, 16> ways{};
+        // Borrow stable rows from lines_ until reset. Only retain interval touches.
+        std::array<const LineEvidence*, 16> last_source{};
+        uint16_t dirty = 0;
+        size_t probed = 0;
+        uint64_t end_cycles = 0;
+        void snapshot(const CacheSystem &cache, const std::vector<uint64_t> &lines, uint64_t cycles) {
+            dirty = 0;
+            probed = lines.size();
+            end_cycles = cycles;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                const auto address = lines[i];
+                bool modified;
+                ways[i] = {cache.get_l1d().way(address, &modified), cache.get_l2().way(address),
+                           cache.get_l3() ? cache.get_l3()->way(address) : -1};
+                if (modified) dirty |= 1u << i;
+            }
+        }
         void merge(const Window &other) {
+            probed = other.probed;
+            ways = other.ways;
+            dirty = other.dirty;
+            end_cycles = other.end_cycles;
             count += other.count; misses += other.misses; fills += other.fills;
-            for (size_t i = 0; i < touches.size(); ++i) touches[i] += other.touches[i];
+            for (size_t i = 0; i < touches.size(); ++i) {
+                touches[i] += other.touches[i];
+                if (other.touches[i]) last_source[i] = other.last_source[i];
+            }
         }
     };
-    std::array<Window, 32> windows{};
+    std::unordered_map<uint64_t, DemandSeries> functions;
+    mutable std::array<Window, 32> windows{};
     std::vector<uint64_t> addresses;
     uint64_t width = 16;
-    uint64_t accesses = 0, dram_fills = 0, omitted_accesses = 0;
-    explicit MemoryEvidence(const CacheHierarchyConfig& config) : config_(config) {}
+    size_t interval = 0;
+    const uint64_t cycle_target;
+    uint64_t accesses = 0, dram_fills = 0, store_fills = 0, omitted_accesses = 0;
+    explicit MemoryEvidence(const CacheHierarchyConfig& config, unsigned cycles = 0) : config_(config), cycle_target(cycles) {}
+    MemoryEvidence(const MemoryEvidence &other)
+        : config_(other.config_), lines_(other.lines_), sets_(other.sets_), seen_(other.seen_),
+          functions(other.functions), windows(other.windows), addresses(other.addresses),
+          width(other.width), interval(other.interval), cycle_target(other.cycle_target),
+          accesses(other.accesses), dram_fills(other.dram_fills), store_fills(other.store_fills),
+          omitted_accesses(other.omitted_accesses) {
+        for (auto &window : windows)
+            for (auto &row : window.last_source)
+                if (row) row = &lines_.corresponding(*row);
+    }
     const CacheHierarchyConfig& config() const { return config_; }
-    void reset() { windows = {}; width = 16; addresses.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = omitted_accesses = 0; }
+    void reset() { windows = {}; width = 16; interval = 0; addresses.clear(); functions.clear(); lines_.clear(); sets_.clear(); seen_.clear(); accesses = dram_fills = store_fills = omitted_accesses = 0; }
+    // Freeze a partial interval before unrelated work or an intermediate read.
+    // A later demand invalidates the snapshot until that boundary is known.
+    void snapshot_pending(const CacheSystem &cache, const PipelineModel &pipeline) const {
+        if (interval < windows.size() && windows[interval].count) {
+            auto &w = windows[interval];
+            if (!w.probed) w.snapshot(cache, addresses, pipeline.finish().total_cycles());
+        }
+    }
+    void snapshot_if_full(const CacheSystem &cache, const PipelineModel &pipeline) {
+        auto &w = windows[interval];
+        if (!cycle_target && w.count < width) return;
+        const auto cycles = pipeline.finish().total_cycles();
+        const auto start = interval ? windows[interval - 1].end_cycles : 0;
+        if (cycle_target && cycles - start < cycle_target * (width / 16)) return;
+        w.snapshot(cache, addresses, cycles);
+        ++interval;
+    }
     void record(const TraceEvent& event, uint64_t address, const SystemAccessResult& result,
-                const CacheStats& before, const CacheStats& after, bool prefetched) {
-        if (accesses == windows.size() * width) {
+                const CacheStats& before, const CacheStats& after, bool prefetched, bool is_write) {
+        if (interval == windows.size()) {
             for (size_t i = 0; i < windows.size() / 2; ++i) {
                 windows[i] = windows[2*i];
                 windows[i].merge(windows[2*i + 1]);
             }
             std::fill(windows.begin() + windows.size()/2, windows.end(), Window{});
+            for (auto &[key, line] : lines_) {
+                auto &counts = line.interval_misses;
+                for (size_t i = 0; i < counts.size()/2; ++i)
+                    counts[i] = counts[2*i] + counts[2*i + 1];
+                std::fill(counts.begin() + counts.size()/2, counts.end(), 0);
+            }
             width *= 2;
+            interval /= 2;
         }
-        auto &window = windows[accesses / width];
+        auto &window = windows[interval];
+        window.probed = 0;
         ++window.count;
         window.misses += !result.l1_hit;
         window.fills += result.memory_access;
@@ -83,15 +179,25 @@ public:
         }
         if (seen.row < window.touches.size()) ++window.touches[seen.row];
         ++accesses;
-        if (result.memory_access) ++dram_fills;
+        if (result.memory_access) { ++dram_fills; store_fills += is_write; }
         const auto set = config_.l1_data.get_index(address);
+        // Reuse the same lookup for the competing line and its replacement.
+        auto competitor = sets_.find(set);
         // Only the first observation or latest miss is shown. Hits still
         // advance the global reuse and competition history for future misses.
-        if (auto *row = lines_.get(event, 512)) {
+        if (event.function_id && (functions.size() < 512 || functions.count(event.function_id)))
+            functions[event.function_id].observe(address, config_.l1_data.line_size, result);
+        auto *row = lines_.get(event, 512);
+        if (seen.row < window.touches.size()) window.last_source[seen.row] = row;
+        if (row) {
             auto& line = *row;
             if (!result.l1_hit || !line.accesses) {
                 auto& sample = line.sample;
-                sample = {};
+                sample.reuse_gap.reset();
+                sample.stride_bytes.reset();
+                sample.competing_address.reset();
+                sample.competing_file.clear();
+                sample.competing_line = 0;
                 sample.address = address;
                 sample.set = set;
                 sample.tag = config_.l1_data.get_tag(address);
@@ -112,34 +218,21 @@ public:
                     sample.miss_class = "unclassified";
                 }
                 if (seen.last) sample.reuse_gap = accesses - seen.last - 1;
-                if (auto it = sets_.find(set); it != sets_.end() && it->second.address != address) {
-                    sample.competing_address = it->second.address;
-                    sample.competing_file = it->second.file;
-                    sample.competing_line = it->second.line;
-                }
-                if (line.accesses) {
-                    const auto prev = line.previous_address;
-                    const auto distance = address > prev ? address - prev : prev - address;
-                    if (distance <= INT64_MAX) sample.stride_bytes = address >= prev ? int64_t(distance) : -int64_t(distance);
+                if (competitor != sets_.end() && competitor->second.address != address) {
+                    const auto &prev = competitor->second;
+                    sample.competing_address = prev.address;
+                    sample.competing_file = prev.file;
+                    sample.competing_line = prev.line;
                 }
             }
-            if (line.accesses) {
-                // Normalized line bases lie within the supported trace address range.
-                const auto previous = line.previous_address;
-                const auto distance = address > previous ? address - previous : previous - address;
-                const int64_t stride = distance > INT64_MAX ? 0 :
-                    (address >= previous ? int64_t(distance) : -int64_t(distance));
-                const int64_t size = config_.l1_data.line_size;
-                const auto kind = distance > INT64_MAX ? 4 : stride == 0 ? 0 :
-                    stride == size ? 1 : stride == -size ? 2 : stride == line.last_stride ? 3 : 4;
-                ++line.transitions[kind];
-                line.last_stride = stride;
-            }
-            line.previous_address = address;
-            ++line.accesses;
+            if (!line.accesses) line.function_id = event.function_id;
+            else if (line.function_id != event.function_id) line.function_id = 0;
+            const auto stride = line.observe(address, config_.l1_data.line_size, result, &line.recent);
             if (!result.dtlb_hit) ++line.tlb_misses;
-            if (result.memory_access) ++line.dram_fills;
-            if (!result.l1_hit) ++line.misses;
+            if (!result.l1_hit) {
+                line.sample.stride_bytes = stride;
+                ++line.interval_misses[interval];
+            }
         } else ++omitted_accesses;
 
         seen.last = accesses;
@@ -148,21 +241,19 @@ public:
             seen_.clear();
             seen_.emplace(address, current);
         }
-        if (sets_.size() < 65536 || sets_.count(set)) {
-            auto& previous = sets_[set];
-            previous.address = address;
-            previous.file = event.file;
-            previous.line = event.line;
+        if (competitor == sets_.end()) {
+            if (sets_.size() >= 65536) return;
+            competitor = sets_.try_emplace(set).first;
         }
+        auto &last = competitor->second;
+        last.address = address;
+        if (last.file != event.file) last.file = event.file;
+        last.line = event.line;
+    }
+    auto ranked(size_t limit = 24) const {
+        return ranking::top(lines_, limit, ranking::by_misses);
     }
     std::vector<LineEvidence> hottest(size_t limit = 24) const {
-        std::vector<LineEvidence> rows;
-        for (const auto& [_, row] : lines_) rows.push_back(row);
-        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-            if (a.misses != b.misses) return a.misses > b.misses;
-            return std::tie(a.file, a.line) < std::tie(b.file, b.line);
-        });
-        if (rows.size() > limit) rows.resize(limit);
-        return rows;
+        return ranking::copy(ranked(limit));
     }
 };

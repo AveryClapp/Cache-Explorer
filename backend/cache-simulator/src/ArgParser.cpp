@@ -53,17 +53,21 @@ void ArgParser::print_usage(const char* prog) {
               << "  --check-config    Validate settings without reading or running a trace\n"
               << "  --cores <n>       Number of cores to simulate (default: auto)\n"
               << "  --prefetch <p>    Prefetch policy: none|next|stream|stride|adaptive|intel\n"
-              << "  --victim-lines <n>     Custom NINE L1D victim buffer, 1-16 lines (single-core JSON only)\n"
+              << "  --placement <mode>     Custom inclusive|exclusive|nine (single-core JSON only)\n"
+              << "  --victim-lines <n>     NINE L1D victim buffer, 1-16 lines (single-core JSON only)\n"
               << "  --prefetch-degree <n>  Number of lines to prefetch (default: 2)\n"
               << "  --verbose         Print each cache event\n"
               << "  --json            Output JSON format\n"
               << "  --stream          Stream individual events as JSON (for real-time)\n"
               << "  --flamegraph      Output SVG flamegraph of cache misses\n"
               << "  --fast            Disable 3C miss classification for ~3x faster simulation\n"
+              << "  --incremental-pair FILE  Share an exact single-thread prefix with FILE (JSON)\n"
               << "  --expect-trace-end  Trace is from the LLVM runtime; report traceCompleteness\n"
               << "                    (end marker seen, event limit reached) in JSON output\n"
               << "  --parallel [n]    Enable parallel trace parsing with n threads (default: auto)\n"
-              << "  --cache-segments  Enable segment caching for repetitive code (10-100x speedup)\n"
+              << "  --at-event N     Inspect L1 state after event N in a complete batch trace (JSON)\n"
+              << "  --timeline-cycles N  Sample after N estimated cycles at the next data demand (batch JSON)\n"
+              << "  --cache-segments  Reuse repeated all-hit segments (approximate replacement order)\n"
               << "  --segment-size n  Number of events per cached segment (default: 20)\n"
               << "  --help            Show this help\n"
               << "\nCustom cache config (use with --config custom):\n"
@@ -204,6 +208,9 @@ CacheHierarchyConfig ArgParser::build_cache_config(const SimulatorOptions& opts)
         cfg.l1_inst = {l1_kb, opts.l1_assoc, opts.line_size, EvictionPolicy::LRU};  // Same as L1 data
         cfg.l2 = {l2_kb, opts.l2_assoc, opts.line_size, EvictionPolicy::LRU};
         cfg.l3 = {l3_kb, opts.l3_assoc, opts.line_size, EvictionPolicy::LRU};
+        if (opts.l1_size % 1024 || opts.l2_size % 1024 || opts.l3_size % 1024 ||
+            !cfg.l1_data.is_valid() || !cfg.l2.is_valid() || (opts.l3_size && !cfg.l3.is_valid()))
+            throw std::invalid_argument("Custom cache sizes must be whole KiB with valid power-of-two set counts");
         cfg.inclusion_policy = InclusionPolicy::NINE;
         return cfg;
     }
@@ -255,6 +262,18 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
             opts.fast_mode = true;
         } else if (arg == "--require-events") {
             opts.require_events = true;
+        } else if (arg == "--function-trace") {
+            opts.function_trace = true;
+        } else if (arg == "--at-event" && i + 1 < argc) {
+            opts.at_event = parse_int_value(argv[++i], "--at-event", 1, 2000000);
+            opts.expect_trace_end = true;
+        } else if (arg == "--timeline-cycles" && i + 1 < argc) {
+            opts.timeline_cycles = parse_int_value(argv[++i], "--timeline-cycles", 1, 1000000000);
+        } else if (arg == "--incremental-pair") {
+            if (++i >= argc || !*argv[i] || !opts.incremental_pair.empty())
+                throw std::invalid_argument("Specify exactly one second trace");
+            opts.incremental_pair = argv[i];
+            opts.expect_trace_end = true;
         } else if (arg == "--expect-trace-end") {
             opts.expect_trace_end = true;
         } else if (arg == "--l1-size" && i + 1 < argc) {
@@ -275,6 +294,12 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
         } else if (arg == "--prefetch" && i + 1 < argc) {
             opts.prefetch_policy = parse_prefetch_policy(argv[++i]);
             opts.prefetch_policy_set = true;
+        } else if (arg == "--placement" && i + 1 < argc) {
+            const std::string_view mode = argv[++i];
+            if (mode == "inclusive") opts.placement = InclusionPolicy::Inclusive;
+            else if (mode == "exclusive") opts.placement = InclusionPolicy::Exclusive;
+            else if (mode == "nine") opts.placement = InclusionPolicy::NINE;
+            else throw std::invalid_argument("Expected inclusive, exclusive or nine");
         } else if (arg == "--victim-lines" && i + 1 < argc) {
             opts.victim_lines = parse_int_value(argv[++i], "--victim-lines", 1, 16);
         } else if (arg == "--prefetch-degree" && i + 1 < argc) {
@@ -301,16 +326,28 @@ SimulatorOptions ArgParser::parse(int argc, char* argv[]) {
         throw std::invalid_argument("--l1-line must be a power of two");
     }
 
+    if (opts.timeline_cycles && ((!opts.json_output && !opts.check_config) || opts.stream_mode ||
+        opts.cache_segments || opts.flamegraph_output || opts.num_cores > 1))
+        throw std::invalid_argument("Cycle intervals require single-core batch JSON without segment caching");
+
     // Build the cache config from options
     opts.cache_config = build_cache_config(opts);
-    apply_hardware_lab(opts);
-
-    // Apply preset prefetch settings if not overridden
+    // Resolve the baseline first so a policy-only Lab change keeps its degree.
     apply_preset_prefetch(opts);
-    if (opts.victim_lines) {
-        if (opts.config_name != "custom" || !opts.json_output || opts.stream_mode ||
+    apply_hardware_lab(opts);
+    if (opts.victim_lines || opts.placement) {
+        const bool arm_buffer = ((opts.victim_lines && !opts.placement) ||
+                                 opts.placement == InclusionPolicy::NINE) &&
+            (opts.config_name == "graviton" || opts.config_name == "graviton3" ||
+             opts.config_name == "rpi4" || opts.config_name == "raspberry");
+        if ((!arm_buffer && opts.config_name != "custom") || !opts.json_output || opts.stream_mode || opts.flamegraph_output ||
             opts.prefetch_policy != PrefetchPolicy::NONE || opts.cache_segments || !opts.lab.empty() || opts.num_cores > 1)
-            throw std::invalid_argument("Victim cache requires single-core --config custom --json --prefetch none without segments or lab overrides");
+            throw std::invalid_argument("Use a custom configuration or supported ARM victim preset with single-core --json --prefetch none and no segments or lab overrides");
+        if (arm_buffer) opts.cache_config.preset_inclusion = opts.cache_config.inclusion_policy;
+        if (arm_buffer) opts.cache_config.inclusion_policy = InclusionPolicy::NINE;
+        if (opts.placement) opts.cache_config.inclusion_policy = *opts.placement;
+        if (opts.victim_lines && opts.cache_config.inclusion_policy != InclusionPolicy::NINE)
+            throw std::invalid_argument("Victim cache requires nine placement");
         opts.cache_config.victim_lines = opts.victim_lines;
     }
 

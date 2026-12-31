@@ -101,16 +101,6 @@ public:
                                    uint64_t total_accesses,
                                    const LatencyConfig& latency);
 
-    /**
-     * Write timing statistics for multi-core mode (calculated from stats).
-     * Uses raw L1/L2/L3 hit counts and latency config to compute cycles.
-     */
-    static void write_timing_stats_multicore(std::ostream& out,
-                                              const CacheStats& l1_total,
-                                              const CacheStats& l2,
-                                              const CacheStats& l3,
-                                              const LatencyConfig& latency);
-
     // ========== Execution Engine Statistics ==========
 
     /**
@@ -208,13 +198,13 @@ public:
      * Includes detailed per-thread access information.
      */
     static void write_false_sharing(std::ostream& out,
-                                    const std::vector<FalseSharingReport>& reports);
+                                    const MultiCoreCacheSystem& cache);
 
     /**
      * Write compact false sharing reports as JSON array (for streaming mode).
      */
     static void write_false_sharing_compact(std::ostream& out,
-                                            const std::vector<FalseSharingReport>& reports);
+                                            const MultiCoreCacheSystem& cache);
 
     // ========== Prefetch Statistics ==========
 
@@ -257,8 +247,7 @@ public:
     /**
      * Write coherence statistics as JSON object.
      */
-    static void write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                      uint64_t false_sharing_events, bool limited = false, uint64_t forwards = 0);
+    static void write_coherence_stats(std::ostream& out, const MultiCoreStats& stats);
 
     // ========== Streaming Mode Messages ==========
 

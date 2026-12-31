@@ -43,10 +43,18 @@ struct TraceEnd {
 
 struct TraceManifest {
   uint32_t version = 1;
+  bool function_tags = false;
   std::optional<TraceCapture> capture;
   std::optional<TraceEnd> end;
   std::vector<TraceImage> images;
   std::vector<TraceCodeSite> sites;
+
+  bool matches_capture(size_t count, bool require_end = true) const {
+    if (!count || (require_end && !end)) return false;
+    if (end && (end->events_emitted != count || end->events_observed != count)) return false;
+    return !capture || (!capture->truncated && capture->sample_rate == 1 &&
+                        (!capture->event_limit || count <= capture->event_limit));
+  }
 };
 
 enum class TraceLineKind { Ignored, Event, Error };
@@ -62,6 +70,8 @@ struct TraceLineResult {
 // declaration ordering, bounds, and code-location resolution stay internal.
 class TraceParser {
 public:
+  // Dedicated offline captures cannot contain stdout after the trailer.
+  explicit TraceParser(bool terminal_marker = false) : terminal_marker_(terminal_marker) {}
   static constexpr size_t kMaxImages = 4096;
   static constexpr size_t kMaxCodeSites = 1'000'000;
   static constexpr size_t kMaxImageNameBytes = 4096;
@@ -84,6 +94,7 @@ private:
   std::unordered_map<uint32_t, size_t> site_indexes_;
   std::unordered_map<uint32_t, uint64_t> largest_site_rvas_;
   size_t line_number_ = 0;
+  bool terminal_marker_;
   bool saw_header_ = false;
   bool saw_event_ = false;
 };

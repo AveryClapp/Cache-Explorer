@@ -97,13 +97,28 @@ Continue to the [user guide](USER_GUIDE.md), [contributor checks](../CONTRIBUTIN
 ```bash
 backend/scripts/cache-explore examples/matrix_row.c --json --incremental
 python3 tests/integration/check-incremental.py
+python3 tests/integration/check-replay-pair.py
 ```
 
 This opt-in mode still compiles and executes the program. It reuses the simulator
 output only for a byte-identical ordered trace, simulator binary and argument
 list. Address randomization and scheduling differences can prevent hits.
+The reader checks the stored report checksum and skips non-private or non-regular slots.
 On a hit stderr includes `Incremental replay hit`. A changed function can change
-the cache state of every subsequent function, so changed traces replay in full.
+the cache state of every subsequent function, so this disk cache replays changed traces in full.
+
+To reuse part of two different captures, run
+`backend/scripts/cache-explore replay-pair before.trace after.trace --config educational`.
+This compares complete text records in order, including headers, addresses,
+source locations, function IDs and branch outcomes. Formatting changes can
+shorten the shared prefix. The simulator copies its state at the first
+difference and processes both tails independently, including any identical
+functions downstream. The JSON includes both full reports, `sharedPrefixEvents`
+and the combined `replayedEvents`. This mode holds up to two simulator states
+and does not write a replay cache. Use complete single-thread text traces with
+a final matching end marker, at least one event and deterministic eviction.
+Supply unsampled input. The pair reports `samplingCoverage` as `unknown` if
+either capture lacks sampling metadata, as is the case for legacy traces.
 
 The cache holds 16 reports of at most 2 MiB each and one staging file under
 `~/.cache/cache-explorer/replays/hardware-explorer-replay-v1`. Reports can include local paths and addresses.
@@ -114,3 +129,28 @@ Streaming, sampling and segment caching are incompatible with this option.
 Incremental mode accepts C/C++ only. Results live under a private
 `hardware-explorer-replay-v1` child of the configured cache directory.
 Files in the parent directory are left untouched.
+
+### Inspect an edit
+
+Run `backend/scripts/cache-explore examples/matrix_col.c --json --functions`
+with a local build of the LLVM plugin. `functionSummary` groups tagged data
+demands by optimized enclosing function, including sites outside the
+24-line summary. An inlined access belongs to its optimized caller.
+Transitions follow consecutive demands within that function, across
+source lines and invocations. Their order is same line, forward, reverse,
+repeated stride and other. `unmatched` counts demands without a matching
+tag, for example from an uninstrumented module using runtime hooks. If attribution is unavailable,
+`available` is false and only names and fingerprints are returned.
+Build the pass, runtime and simulator together. A tagged executable requires
+the corresponding runtime at link time. Text traces preserve whitespace
+in source locations using an `E1` suffix for percent-escaped paths. The
+runtime supports 4,095 distinct source names, up to 4,095 bytes each
+and 1 MiB combined. Additional paths appear as `?` while function tags
+remain available independently.
+
+`--incremental` also emits these IR fingerprints. Compare `ir` across builds
+with the same toolchain to investigate changes. Debug metadata and inlining
+can change a fingerprint. An unchanged body can still see different inputs,
+cache contents or predictor history. Only identical ordered traces with
+matching simulator identity and options can reuse a full report. The
+optional function map is omitted above 48 KiB.

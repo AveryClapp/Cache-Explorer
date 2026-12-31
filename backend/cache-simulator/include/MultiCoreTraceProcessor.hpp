@@ -30,7 +30,7 @@ private:
   // Most source lines are touched by a single thread. Allocate a set only
   // for shared lines and materialize the public thread sets for winners.
   struct SourceRow {
-    std::string file;
+    std::string_view file;
     uint32_t line, first_thread;
     uint64_t hits = 0, misses = 0;
     std::unique_ptr<std::unordered_set<uint32_t>> other_threads;

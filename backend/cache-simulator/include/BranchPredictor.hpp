@@ -45,6 +45,7 @@ public:
 
   // Feed one observed branch outcome and update predictor state.
   // Returns true if the prediction was wrong (a misprediction).
+  bool predict_and_update(uint64_t branch_id, bool taken, std::optional<bool> backward);
   bool process(uint64_t branch_id, bool taken, std::string_view file,
                uint32_t line, std::optional<bool> backward = std::nullopt);
 

@@ -154,7 +154,10 @@ if jq -e '
     and .identity.manifestSha256
     and (.identity.sourceFiles | type == "object")
     and (.durationMs >= 0)
-    and (.variants | type == "object"))
+    and (.variants | type == "object")
+    and all(.variants[]; .traceCompleteness.endMarker
+      and .events == .traceCompleteness.eventsEmitted
+      and (.traceCompleteness.limitReached == (.events < .traceCompleteness.eventsObserved))))
 ' "$HISTORY_FILE" > /dev/null; then
   echo "PASS"
 else
@@ -174,6 +177,12 @@ if "$CACHE_EXPLORE" workloads --history-summary "$HISTORY_FILE" --json | jq -e '
 else
   echo "FAIL"
   "$CACHE_EXPLORE" workloads --history-summary "$HISTORY_FILE" --json | jq .
+  exit 1
+fi
+
+jq '.summary.failed = "not recorded"' "$HISTORY_FILE" > "$HISTORY_REPORT_FILE"
+if "$CACHE_EXPLORE" workloads --history-summary "$HISTORY_REPORT_FILE" --html >/dev/null 2>&1; then
+  echo "Accepted invalid history counts"
   exit 1
 fi
 

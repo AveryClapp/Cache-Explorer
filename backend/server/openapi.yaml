@@ -175,9 +175,9 @@ paths:
         - profiling
       summary: Compare hardware profiles
       description: |
-        Compiles and traces a single-file C/C++ program once, then replays the captured trace
-        across multiple hardware profiles. This endpoint is available in direct development mode;
-        sandbox deployments should use `/compile` per profile.
+        Direct mode replays one C/C++ trace across profiles. The local sandbox runs
+        each profile separately and requires deterministic inputs. A 200 response
+        may include failures. Only successful profiles appear in the summary.
       requestBody:
         required: true
         content:
@@ -211,17 +211,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/CompileError'
         '422':
-          description: Unsupported input for comparison mode
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CompileError'
+          $ref: '#/components/responses/UnsupportedOrFailedPlan'
         '501':
-          description: Comparison endpoint unavailable in sandbox mode
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CompileError'
+          $ref: '#/components/responses/HostedPlanUnavailable'
+        '504':
+          $ref: '#/components/responses/PlanTimeout'
 
   /experiment:
     post:
@@ -229,10 +223,9 @@ paths:
         - profiling
       summary: Run a hardware experiment
       description: |
-        Runs named source variants of a single-file C/C++ program and compares each variant
-        across multiple hardware profiles. Each variant is compiled and traced once, then
-        replayed across all requested profiles. The summary includes cycle deltas relative
-        to the first variant for each hardware profile.
+        Direct mode replays each variant across profiles. The local sandbox runs each
+        pair separately and reports failed or skipped pairs in failures, even on HTTP 200.
+        Deltas require comparable full traces against the first variant on the same profile.
       requestBody:
         required: true
         content:
@@ -265,17 +258,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/CompileError'
         '422':
-          description: Unsupported input for experiment mode
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CompileError'
+          $ref: '#/components/responses/UnsupportedOrFailedPlan'
         '501':
-          description: Experiment endpoint unavailable in sandbox mode
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CompileError'
+          $ref: '#/components/responses/HostedPlanUnavailable'
+        '504':
+          $ref: '#/components/responses/PlanTimeout'
 
   /health:
     get:
@@ -465,6 +452,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /api/share/{code}:
+    delete:
+      tags: [sharing]
+      summary: Revoke a share with its private creation token
+      security:
+        - shareToken: []
+      parameters:
+        - in: path
+          name: code
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Revoked
+        '404':
+          description: Unknown link or invalid credential
 
   /shorten:
     post:
@@ -667,6 +672,31 @@ paths:
                 type: object
 
 components:
+  securitySchemes:
+    shareToken:
+      type: http
+      scheme: bearer
+  responses:
+    UnsupportedOrFailedPlan:
+      description: Unsupported inputs or no successful sandbox runs
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/UnsupportedPlan'
+              - $ref: '#/components/schemas/FailedPlan'
+    HostedPlanUnavailable:
+      description: Hosted sandbox comparisons and experiments are disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UnsupportedPlan'
+    PlanTimeout:
+      description: The first sandbox run timed out and no results are available
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/FailedPlan'
   schemas:
     HardwareProfilesResponse:
       type: object
@@ -1462,8 +1492,8 @@ components:
           example: 60000
         prefetch:
           type: string
-          description: Prefetch policy to simulate
-          enum: [none, next-line, stride, stream]
+          description: Use preset for the selected CPU's native policy and distance, or select an explicit policy.
+          enum: [preset, none, next, next-line, stride, stream, adaptive, intel]
           default: none
           example: none
         customConfig:
@@ -1508,8 +1538,8 @@ components:
           default: 1000000
         prefetch:
           type: string
-          description: Prefetch policy to simulate
-          enum: [none, next, next-line, stride, stream, adaptive, intel]
+          description: Use preset for the selected CPU's native policy and distance, or select an explicit policy.
+          enum: [preset, none, next, next-line, stride, stream, adaptive, intel]
           default: none
         fast:
           type: boolean
@@ -1658,9 +1688,54 @@ components:
           description: Events the program generated, including those past the limit
           example: 500
 
+    UnsupportedPlan:
+      type: object
+      required: [type, message]
+      properties:
+        type:
+          type: string
+          enum: [unsupported]
+        message:
+          type: string
+
+    FailedPlan:
+      type: object
+      required: [type, message, failures]
+      properties:
+        type:
+          $ref: '#/components/schemas/PlanFailureType'
+        message:
+          type: string
+        failures:
+          $ref: '#/components/schemas/PlanFailures'
+
+    PlanFailureType:
+      type: string
+      enum: [timeout, resource_limit, sandbox_error, compile_error, incomplete_trace, profile_mismatch]
+
+    PlanFailures:
+      type: array
+      description: Failed or skipped runs. Successful runs remain available even when this list is nonempty.
+      items:
+        type: object
+        required: [variant, config, type]
+        properties:
+          variant:
+            type: string
+            description: Variant ID or baseline for a profile comparison
+          config:
+            type: string
+          type:
+            $ref: '#/components/schemas/PlanFailureType'
+          skipped:
+            type: boolean
+            default: false
+
     CompareResult:
       type: object
       properties:
+        failures:
+          $ref: '#/components/schemas/PlanFailures'
         provenance:
           $ref: '#/components/schemas/ResultProvenance'
         source:
@@ -1688,6 +1763,7 @@ components:
           example: memory
         estimatedCycles:
           type: integer
+          nullable: true
           example: 651742
         confidence:
           type: string
@@ -1719,6 +1795,8 @@ components:
     ExperimentResult:
       type: object
       properties:
+        failures:
+          $ref: '#/components/schemas/PlanFailures'
         provenance:
           $ref: '#/components/schemas/ResultProvenance'
         source:
@@ -1752,10 +1830,12 @@ components:
               example: "column:RUN_COLUMN_MAJOR=1"
             cycleDelta:
               type: integer
+              nullable: true
               description: Estimated-cycle delta from the baseline variant on the same hardware profile
               example: -1875
             cycleDeltaPercent:
               type: number
+              nullable: true
               format: float
               description: Fractional cycle delta from baseline; -0.01 means 1% fewer cycles
               example: -0.003
@@ -1803,6 +1883,7 @@ components:
           properties:
             trace:
               type: string
+              description: Full, sampled, limited, incomplete or unverified when no end marker is available.
               example: full
             sampleRate:
               type: integer
@@ -1826,6 +1907,14 @@ components:
               type: string
               description: Effective policy or mixed when policies differ across variants.
               example: none
+            requestedPrefetch:
+              type: string
+              description: Set to preset when the CPU supplies the policy and distance.
+              example: preset
+            prefetchDegree:
+              type: integer
+              description: Effective prefetch distance when known.
+              example: 4
         caveats:
           type: array
           items:
@@ -2128,6 +2217,13 @@ components:
     ShortenResponse:
       type: object
       properties:
+        expiresAt:
+          type: integer
+          format: int64
+          description: Expiry in Unix milliseconds. Quotas can evict earlier.
+        revokeToken:
+          type: string
+          description: One-time disclosure of the deletion credential. Keep private.
         id:
           type: string
           description: The short URL identifier
@@ -2158,6 +2254,13 @@ components:
     ShareResponse:
       type: object
       properties:
+        expiresAt:
+          type: integer
+          format: int64
+          description: Expiry in Unix milliseconds. Quotas can evict earlier.
+        revokeToken:
+          type: string
+          description: One-time disclosure of the deletion credential. Keep private.
         code:
           type: string
           description: The share code identifier

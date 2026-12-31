@@ -28,18 +28,13 @@ const EXECUTION_CORES = {
     vectorBits: 128,
     vectorIsa: 'teaching-model',
     loadPorts: 1,
-    storePorts: 1,
     integerPipelines: 2,
     fpPipelines: 1,
   },
   intelClient: {
     ...DEFAULT_EXECUTION_CORE,
-    vectorBits: 256,
     vectorIsa: 'avx2-class',
-    loadPorts: 2,
-    storePorts: 1,
     integerPipelines: 5,
-    fpPipelines: 2,
   },
   intelServer: {
     ...DEFAULT_EXECUTION_CORE,
@@ -51,16 +46,12 @@ const EXECUTION_CORES = {
     loadPorts: 3,
     storePorts: 2,
     integerPipelines: 5,
-    fpPipelines: 2,
   },
   amdClient: {
     ...DEFAULT_EXECUTION_CORE,
-    vectorBits: 256,
     vectorIsa: 'avx2-class',
     loadPorts: 3,
     storePorts: 2,
-    integerPipelines: 4,
-    fpPipelines: 2,
   },
   apple: {
     ...DEFAULT_EXECUTION_CORE,
@@ -82,10 +73,6 @@ const EXECUTION_CORES = {
     hideableCycles: 32,
     vectorBits: 128,
     vectorIsa: 'sve/neon-class',
-    loadPorts: 2,
-    storePorts: 1,
-    integerPipelines: 4,
-    fpPipelines: 2,
   },
   embedded: {
     ...DEFAULT_EXECUTION_CORE,
@@ -96,7 +83,6 @@ const EXECUTION_CORES = {
     vectorBits: 128,
     vectorIsa: 'neon-class',
     loadPorts: 1,
-    storePorts: 1,
     integerPipelines: 2,
     fpPipelines: 1,
   },
@@ -141,128 +127,56 @@ export const HARDWARE_MODEL_STATUSES = Object.freeze({
   },
 });
 
+// Immutable catalog fields are shared across profiles unless explicitly overridden.
+function field(subsystem, status, resultSurface, description, caveats = []) {
+  const drivesSimulation = status !== 'metadata-only' && status !== 'unsupported';
+  return Object.freeze({ subsystem, status, drivesSimulation,
+    resultSurface: Object.freeze(resultSurface), description, caveats: Object.freeze(caveats) });
+}
+
 const DEFAULT_MODEL_CONTRACT_FIELDS = Object.freeze({
-  cacheHierarchy: {
-    subsystem: 'cache',
-    status: 'modeled',
-    drivesSimulation: true,
-    resultSurface: ['levels', 'hotLines', 'cacheState'],
-    description: 'L1D, L1I, L2, L3 geometry, line size, associativity, inclusion, and write policy drive cache hit/miss simulation.',
-  },
-  cacheReplacement: {
-    subsystem: 'cache',
-    status: 'modeled',
-    drivesSimulation: true,
-    resultSurface: ['levels'],
-    description: 'Replacement policy drives eviction behavior and 3C miss classification when detailed mode is enabled.',
-  },
-  cacheTiming: {
-    subsystem: 'memory',
-    status: 'estimated',
-    drivesSimulation: true,
-    resultSurface: ['timing', 'summary', 'execution.pipeline'],
-    description: 'Per-level latency values drive timing totals and analytical pipeline stall estimates.',
-    caveats: ['Latency values are architectural approximations unless a profile marks this field calibrated.'],
-  },
-  tlb: {
-    subsystem: 'memory',
-    status: 'modeled',
-    drivesSimulation: true,
-    resultSurface: ['tlb', 'timing'],
-    description: 'DTLB and ITLB capacity, associativity, and page size drive TLB hit/miss accounting.',
-  },
-  prefetch: {
-    subsystem: 'memory',
-    status: 'modeled',
-    drivesSimulation: true,
-    resultSurface: ['prefetch', 'levels'],
-    description: 'Configured next-line, stream, stride, adaptive, or Intel-style prefetch behavior can change cache contents and hit rates.',
-    caveats: ['Vendor-specific prefetch policies are simplified and do not claim exact proprietary behavior.'],
-  },
-  coherence: {
-    subsystem: 'coherence',
-    status: 'conditional',
-    drivesSimulation: true,
-    resultSurface: ['coherence', 'falseSharing', 'subsystems.topology'],
-    description: 'MESI-style invalidations and false-sharing reports are modeled for multicore traces.',
-    caveats: ['Single-core runs report coherence as not applicable.'],
-  },
-  branchPrediction: {
-    subsystem: 'execution',
-    status: 'estimated',
-    drivesSimulation: true,
-    resultSurface: ['execution.branchPrediction', 'subsystems.execution', 'sourceAnnotations'],
-    description: 'Branch events feed the selected predictor: bimodal two-bit by default, with static not-taken or gshare in Hardware Lab. Native BTFNT requires explicit machine-target direction in the trace.',
-    caveats: ['This is a transparent baseline predictor, not an exact Intel, AMD, Apple, or ARM predictor.'],
-  },
-  executionPipeline: {
-    subsystem: 'execution',
-    status: 'estimated',
-    drivesSimulation: true,
-    resultSurface: ['execution.pipeline', 'summary', 'sourceAnnotations'],
-    description: 'Issue width, ROB size, branch penalty, and cache latencies feed an analytical out-of-order pipeline estimate.',
-    caveats: ['The trace has no opcode mix, dependency graph, port pressure, SMT, or scheduler state; cycles are estimates, not measured runtime.'],
-  },
-  memoryBandwidth: {
-    subsystem: 'memory',
-    status: 'metadata-only',
-    drivesSimulation: false,
-    resultSurface: ['profile.details.memory'],
-    description: 'Named-profile physical bandwidth fields remain descriptive metadata. They are not the separate hypothetical bytes/cycle capacity used by Hardware Lab.',
-  },
-  memoryLevelParallelism: {
-    subsystem: 'memory',
-    status: 'metadata-only',
-    drivesSimulation: false,
-    resultSurface: ['profile.details.memory'],
-    description: 'Named-profile maximum MLP remains metadata, not inferred dependency overlap. Hardware Lab has a separate explicit independence assumption.',
-  },
-  memoryDemandPressure: {
-    subsystem: 'memory', status: 'estimated', drivesSimulation: true,
-    resultSurface: ['subsystems.memorySystem'],
-    description: 'Demand DRAM fill bytes divided by an assumed bytes/cycle capacity provide a service floor and pressure estimate in detailed single-core mode.',
-    caveats: ['Not measured bandwidth. Excludes prefetch traffic and writebacks; pressure is unavailable without instruction-count events. It does not feed back into the latency-only pipeline estimate.'],
-  },
-  assumedMemoryParallelism: {
-    subsystem: 'memory', status: 'estimated', drivesSimulation: true,
-    resultSurface: ['subsystems.execution', 'subsystems.memorySystem', 'sourceAnnotations'],
-    description: 'An explicit assumedMlp value divides exposed data-miss latency after ROB hiding. The default of one preserves existing estimates.',
-    caveats: ['Assumes independent misses; dependencies, scheduling and actual overlap are not inferred. Single-core detailed mode only.'],
-  },
-  cacheEvidence: {
-    subsystem: 'cache', status: 'conditional', drivesSimulation: true,
-    resultSurface: ['subsystems.cacheEvidence'],
-    description: 'Bounded observations connect L1 misses with address/set/tag, stride, temporal reuse gap and same-set source observations.',
-    caveats: ['3C classification is heuristic. Same-set observations do not prove eviction causality; temporal reuse gap is not unique-line stack distance.'],
-  },
-  simd: {
-    subsystem: 'execution',
-    status: 'metadata-only',
-    drivesSimulation: false,
-    resultSurface: ['profile.details.executionCore', 'advancedStats.vector'],
-    description: 'Vector width and ISA labels describe profile capability; vector trace stats are reported but not scheduled against SIMD width.',
-  },
-  topology: {
-    subsystem: 'topology',
-    status: 'metadata-only',
-    drivesSimulation: false,
-    resultSurface: ['profile.details.topology'],
-    description: 'Profile topology labels describe cache sharing scope; runtime core count still controls whether multicore simulation is used.',
-  },
-  dependencyModel: {
-    subsystem: 'execution',
-    status: 'unsupported',
-    drivesSimulation: false,
-    resultSurface: [],
-    description: 'Instruction dependencies, port pressure, reorder scheduling, SMT, and exact frontend/decode behavior are not modeled.',
-  },
-  numa: {
-    subsystem: 'topology',
-    status: 'unsupported',
-    drivesSimulation: false,
-    resultSurface: [],
-    description: 'NUMA domains, sockets, remote memory latency, and inter-socket traffic are not modeled.',
-  },
+  cacheHierarchy: field('cache', 'modeled', ['levels', 'hotLines', 'cacheState'],
+    'L1D, L1I, L2, L3 geometry, line size, associativity, inclusion, and write policy drive cache hit/miss simulation.'),
+  cacheReplacement: field('cache', 'modeled', ['levels'],
+    'Replacement policy drives eviction behavior and 3C miss classification when detailed mode is enabled.'),
+  cacheTiming: field('memory', 'estimated', ['timing', 'summary', 'execution.pipeline'],
+    'Per-level latency values drive timing totals and analytical pipeline stall estimates.',
+    ['Latency values are architectural approximations unless a profile marks this field calibrated.']),
+  tlb: field('memory', 'modeled', ['tlb', 'timing'],
+    'DTLB and ITLB capacity, associativity, and page size drive TLB hit/miss accounting.'),
+  prefetch: field('memory', 'modeled', ['prefetch', 'levels'],
+    'Configured next-line, stream, stride, adaptive, or Intel-style prefetch behavior can change cache contents and hit rates.',
+    ['Vendor-specific prefetch policies are simplified and do not claim exact proprietary behavior.']),
+  coherence: field('coherence', 'conditional', ['coherence', 'falseSharing', 'subsystems.topology'],
+    'MESI-style invalidations and false-sharing reports are modeled for multicore traces.',
+    ['Single-core runs report coherence as not applicable.']),
+  branchPrediction: field('execution', 'estimated', ['execution.branchPrediction', 'subsystems.execution', 'sourceAnnotations'],
+    'Branch events feed the selected predictor: bimodal two-bit by default, with static not-taken or gshare in Hardware Lab. Native BTFNT requires explicit machine-target direction in the trace.',
+    ['This is a transparent baseline predictor, not an exact Intel, AMD, Apple, or ARM predictor.']),
+  executionPipeline: field('execution', 'estimated', ['execution.pipeline', 'summary', 'sourceAnnotations'],
+    'Issue width, ROB size, branch penalty, and cache latencies feed an analytical out-of-order pipeline estimate.',
+    ['The trace has no opcode mix, dependency graph, port pressure, SMT, or scheduler state; cycles are estimates, not measured runtime.']),
+  memoryBandwidth: field('memory', 'metadata-only', ['profile.details.memory'],
+    'Named-profile physical bandwidth fields remain descriptive metadata. They are not the separate hypothetical bytes/cycle capacity used by Hardware Lab.'),
+  memoryLevelParallelism: field('memory', 'metadata-only', ['profile.details.memory'],
+    'Named-profile maximum MLP remains metadata, not inferred dependency overlap. Hardware Lab has a separate explicit independence assumption.'),
+  memoryDemandPressure: field('memory', 'estimated', ['subsystems.memorySystem'],
+    'Demand DRAM fill bytes divided by an assumed bytes/cycle capacity provide a service floor and pressure estimate in detailed single-core mode.',
+    ['Not measured bandwidth. Excludes prefetch traffic and writebacks; pressure is unavailable without instruction-count events. It does not feed back into the latency-only pipeline estimate.']),
+  assumedMemoryParallelism: field('memory', 'estimated', ['subsystems.execution', 'subsystems.memorySystem', 'sourceAnnotations'],
+    'An explicit assumedMlp value divides exposed data-miss latency after ROB hiding. The default of one preserves existing estimates.',
+    ['Assumes independent misses; dependencies, scheduling and actual overlap are not inferred. Single-core detailed mode only.']),
+  cacheEvidence: field('cache', 'conditional', ['subsystems.cacheEvidence'],
+    'Bounded observations connect L1 misses with address/set/tag, stride, temporal reuse gap and same-set source observations.',
+    ['3C classification is heuristic. Same-set observations do not prove eviction causality; temporal reuse gap is not unique-line stack distance.']),
+  simd: field('execution', 'metadata-only', ['profile.details.executionCore', 'advancedStats.vector'],
+    'Vector width and ISA labels describe profile capability; vector trace stats are reported but not scheduled against SIMD width.'),
+  topology: field('topology', 'metadata-only', ['profile.details.topology'],
+    'Profile topology labels describe cache sharing scope; runtime core count still controls whether multicore simulation is used.'),
+  dependencyModel: field('execution', 'unsupported', [],
+    'Instruction dependencies, port pressure, reorder scheduling, SMT, and exact frontend/decode behavior are not modeled.'),
+  numa: field('topology', 'unsupported', [],
+    'NUMA domains, sockets, remote memory latency, and inter-socket traffic are not modeled.'),
 });
 
 export const HARDWARE_MODEL_FIELD_IDS = Object.freeze(Object.keys(DEFAULT_MODEL_CONTRACT_FIELDS));
@@ -279,31 +193,13 @@ const LEGACY_COVERAGE_KEYS = Object.freeze({
   dependencyModel: 'dependencyModel',
 });
 
-function modelContractField(field, override = {}) {
-  return {
-    ...field,
-    ...override,
-    caveats: [
-      ...(field.caveats || []),
-      ...(override.caveats || []),
-    ],
-  };
-}
-
-function buildModelContract(fieldOverrides = {}) {
-  const fields = {};
-  for (const fieldId of HARDWARE_MODEL_FIELD_IDS) {
-    fields[fieldId] = modelContractField(
-      DEFAULT_MODEL_CONTRACT_FIELDS[fieldId],
-      fieldOverrides[fieldId],
-    );
+function buildModelContract(overrides = {}) {
+  const fields = { ...DEFAULT_MODEL_CONTRACT_FIELDS };
+  for (const [id, override] of Object.entries(overrides)) {
+    const base = fields[id];
+    fields[id] = { ...base, ...override, caveats: [...base.caveats, ...(override.caveats || [])] };
   }
-
-  return {
-    version: 1,
-    statusTerms: HARDWARE_MODEL_STATUSES,
-    fields,
-  };
+  return { version: 1, statusTerms: HARDWARE_MODEL_STATUSES, fields };
 }
 
 function modelCoverageFromContract(contract) {
@@ -377,6 +273,22 @@ const LATENCIES = {
   },
 };
 
+const ADAPTIVE_PREFETCH = {
+  activePolicy: 'adaptive',
+  activeDegree: 4,
+  l1Stream: true,
+  l1Stride: true,
+  l1Degree: 2,
+  l2Stream: true,
+  l2Adjacent: false,
+  l2Degree: 4,
+  l2Streams: 16,
+  l2MaxDistance: 4,
+  l3Prefetch: false,
+  pointerPrefetch: false,
+  dynamicDegree: false,
+};
+
 const PREFETCH = {
   none: {
     activePolicy: 'none',
@@ -394,70 +306,30 @@ const PREFETCH = {
     dynamicDegree: false,
   },
   intel: {
-    activePolicy: 'adaptive',
-    activeDegree: 4,
-    l1Stream: true,
-    l1Stride: true,
-    l1Degree: 2,
-    l2Stream: true,
+    ...ADAPTIVE_PREFETCH,
     l2Adjacent: true,
-    l2Degree: 4,
     l2Streams: 32,
-    l2MaxDistance: 4,
     l3Prefetch: true,
-    pointerPrefetch: false,
     dynamicDegree: true,
   },
-  amd: {
-    activePolicy: 'adaptive',
-    activeDegree: 4,
-    l1Stream: true,
-    l1Stride: true,
-    l1Degree: 2,
-    l2Stream: true,
-    l2Adjacent: false,
-    l2Degree: 4,
-    l2Streams: 16,
-    l2MaxDistance: 4,
-    l3Prefetch: false,
-    pointerPrefetch: false,
-    dynamicDegree: false,
-  },
-  apple: {
-    activePolicy: 'adaptive',
-    activeDegree: 4,
-    l1Stream: true,
-    l1Stride: true,
-    l1Degree: 2,
-    l2Stream: true,
-    l2Adjacent: false,
-    l2Degree: 4,
-    l2Streams: 16,
-    l2MaxDistance: 4,
-    l3Prefetch: true,
-    pointerPrefetch: true,
-    dynamicDegree: false,
-  },
-  arm: {
-    activePolicy: 'adaptive',
-    activeDegree: 4,
-    l1Stream: true,
-    l1Stride: true,
-    l1Degree: 2,
-    l2Stream: true,
-    l2Adjacent: false,
-    l2Degree: 4,
-    l2Streams: 8,
-    l2MaxDistance: 4,
-    l3Prefetch: true,
-    pointerPrefetch: false,
-    dynamicDegree: false,
-  },
+  amd: ADAPTIVE_PREFETCH,
+  apple: { ...ADAPTIVE_PREFETCH, l3Prefetch: true, pointerPrefetch: true },
+  arm: { ...ADAPTIVE_PREFETCH, l2Streams: 8, l3Prefetch: true },
 };
 
 function cacheLevel(sizeKB, associativity, replacement, writePolicy = 'write-back', lineSize = 64) {
   const sets = sizeKB > 0 ? Math.floor((sizeKB * 1024) / (lineSize * associativity)) : 0;
   return { sizeKB, associativity, lineSize, sets, replacement, writePolicy };
+}
+
+// Each level is a [size in KiB, associativity] pair, in hierarchy order.
+function cacheLevels(policy, l1d, l1i, l2, l3, lastLevelPolicy = policy) {
+  return {
+    l1d: cacheLevel(...l1d, policy),
+    l1i: cacheLevel(...l1i, policy, 'read-only'),
+    l2: cacheLevel(...l2, policy),
+    l3: cacheLevel(...l3, lastLevelPolicy),
+  };
 }
 
 function topology(levels, activeCores = 1) {
@@ -481,7 +353,7 @@ function profile({
   inclusion,
   levels,
   prefetch,
-  latency,
+  latency = LATENCIES.default,
   executionCore = DEFAULT_EXECUTION_CORE,
   modelCoverage = DEFAULT_MODEL_COVERAGE,
   validation,
@@ -522,6 +394,19 @@ function profile({
   };
 }
 
+const INTEL = {
+  vendor: 'Intel', architecture: 'x86_64', inclusion: 'non-inclusive-non-exclusive',
+  prefetch: PREFETCH.intel,
+};
+const AMD = {
+  vendor: 'AMD', architecture: 'x86_64', inclusion: 'exclusive',
+  prefetch: PREFETCH.amd,
+};
+const APPLE = {
+  vendor: 'Apple', architecture: 'arm64', inclusion: 'non-inclusive-non-exclusive',
+  prefetch: PREFETCH.apple,
+};
+
 export const HARDWARE_PROFILES = [
   profile({
     id: 'educational',
@@ -531,12 +416,7 @@ export const HARDWARE_PROFILES = [
     profileClass: 'learning',
     modelConfidence: 'educational',
     inclusion: 'inclusive',
-    levels: {
-      l1d: cacheLevel(1, 2, 'lru'),
-      l1i: cacheLevel(1, 2, 'lru', 'read-only'),
-      l2: cacheLevel(4, 4, 'lru'),
-      l3: cacheLevel(16, 8, 'lru'),
-    },
+    levels: cacheLevels('lru', [1, 2], [1, 2], [4, 4], [16, 8]),
     prefetch: PREFETCH.none,
     latency: LATENCIES.educational,
     executionCore: EXECUTION_CORES.educational,
@@ -567,74 +447,39 @@ export const HARDWARE_PROFILES = [
     id: 'intel',
     aliases: ['intel12'],
     displayName: 'Intel 12th Gen',
-    vendor: 'Intel',
-    architecture: 'x86_64',
+    ...INTEL,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(32, 8, 'pseudo-lru'),
-      l1i: cacheLevel(32, 8, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(1024, 8, 'pseudo-lru'),
-      l3: cacheLevel(32768, 16, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.intel,
+    levels: cacheLevels('pseudo-lru', [32, 8], [32, 8], [1024, 8], [32768, 16]),
     latency: LATENCIES.intel,
     executionCore: EXECUTION_CORES.intelClient,
   }),
   profile({
     id: 'intel14',
     displayName: 'Intel 14th Gen',
-    vendor: 'Intel',
-    architecture: 'x86_64',
+    ...INTEL,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(48, 12, 'pseudo-lru'),
-      l1i: cacheLevel(32, 8, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(2048, 16, 'pseudo-lru'),
-      l3: cacheLevel(36864, 18, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.intel,
-    latency: LATENCIES.default,
+    levels: cacheLevels('pseudo-lru', [48, 12], [32, 8], [2048, 16], [36864, 18]),
     executionCore: EXECUTION_CORES.intelClient,
   }),
   profile({
     id: 'xeon',
     displayName: 'Intel Xeon',
-    vendor: 'Intel',
-    architecture: 'x86_64',
+    ...INTEL,
     profileClass: 'server',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(48, 12, 'pseudo-lru'),
-      l1i: cacheLevel(32, 8, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(1280, 20, 'pseudo-lru'),
-      l3: cacheLevel(49152, 12, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.intel,
-    latency: LATENCIES.default,
+    levels: cacheLevels('pseudo-lru', [48, 12], [32, 8], [1280, 20], [49152, 12]),
     executionCore: EXECUTION_CORES.intelServer,
   }),
   profile({
     id: 'xeon8488c',
     aliases: ['sapphire'],
     displayName: 'Intel Xeon Platinum 8488C',
-    vendor: 'Intel',
-    architecture: 'x86_64',
+    ...INTEL,
     profileClass: 'server',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(48, 12, 'pseudo-lru'),
-      l1i: cacheLevel(32, 8, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(2048, 16, 'pseudo-lru'),
-      l3: cacheLevel(98304, 12, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.intel,
-    latency: LATENCIES.default,
+    levels: cacheLevels('pseudo-lru', [48, 12], [32, 8], [2048, 16], [98304, 12]),
     executionCore: EXECUTION_CORES.intelServer,
     validation: {
       source: 'measured cache topology with simulator-normalized LLC geometry',
@@ -661,55 +506,29 @@ export const HARDWARE_PROFILES = [
     id: 'amd',
     aliases: ['zen4'],
     displayName: 'AMD Zen 4',
-    vendor: 'AMD',
-    architecture: 'x86_64',
+    ...AMD,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'exclusive',
-    levels: {
-      l1d: cacheLevel(32, 8, 'lru'),
-      l1i: cacheLevel(32, 8, 'lru', 'read-only'),
-      l2: cacheLevel(1024, 8, 'lru'),
-      l3: cacheLevel(32768, 16, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.amd,
+    levels: cacheLevels('lru', [32, 8], [32, 8], [1024, 8], [32768, 16], 'pseudo-lru'),
     latency: LATENCIES.amd,
     executionCore: EXECUTION_CORES.amdClient,
   }),
   profile({
     id: 'zen3',
     displayName: 'AMD Zen 3',
-    vendor: 'AMD',
-    architecture: 'x86_64',
+    ...AMD,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'exclusive',
-    levels: {
-      l1d: cacheLevel(32, 8, 'lru'),
-      l1i: cacheLevel(32, 8, 'lru', 'read-only'),
-      l2: cacheLevel(512, 8, 'lru'),
-      l3: cacheLevel(32768, 16, 'lru'),
-    },
-    prefetch: PREFETCH.amd,
-    latency: LATENCIES.default,
+    levels: cacheLevels('lru', [32, 8], [32, 8], [512, 8], [32768, 16]),
     executionCore: EXECUTION_CORES.amdClient,
   }),
   profile({
     id: 'epyc',
     displayName: 'AMD EPYC',
-    vendor: 'AMD',
-    architecture: 'x86_64',
+    ...AMD,
     profileClass: 'server',
     modelConfidence: 'directional',
-    inclusion: 'exclusive',
-    levels: {
-      l1d: cacheLevel(32, 8, 'lru'),
-      l1i: cacheLevel(32, 8, 'lru', 'read-only'),
-      l2: cacheLevel(512, 8, 'lru'),
-      l3: cacheLevel(262144, 16, 'lru'),
-    },
-    prefetch: PREFETCH.amd,
-    latency: LATENCIES.default,
+    levels: cacheLevels('lru', [32, 8], [32, 8], [512, 8], [262144, 16]),
     executionCore: {
       ...EXECUTION_CORES.amdClient,
       issueWidth: 6,
@@ -721,55 +540,29 @@ export const HARDWARE_PROFILES = [
     id: 'apple',
     aliases: ['m1'],
     displayName: 'Apple M1',
-    vendor: 'Apple',
-    architecture: 'arm64',
+    ...APPLE,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(64, 8, 'pseudo-lru'),
-      l1i: cacheLevel(128, 8, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(4096, 16, 'pseudo-lru'),
-      l3: cacheLevel(32768, 16, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.apple,
+    levels: cacheLevels('pseudo-lru', [64, 8], [128, 8], [4096, 16], [32768, 16]),
     latency: LATENCIES.apple,
     executionCore: EXECUTION_CORES.apple,
   }),
   profile({
     id: 'm2',
     displayName: 'Apple M2',
-    vendor: 'Apple',
-    architecture: 'arm64',
+    ...APPLE,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(128, 8, 'pseudo-lru'),
-      l1i: cacheLevel(192, 6, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(16384, 16, 'pseudo-lru'),
-      l3: cacheLevel(24576, 12, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.apple,
-    latency: LATENCIES.default,
+    levels: cacheLevels('pseudo-lru', [128, 8], [192, 6], [16384, 16], [24576, 12]),
     executionCore: EXECUTION_CORES.apple,
   }),
   profile({
     id: 'm3',
     displayName: 'Apple M3',
-    vendor: 'Apple',
-    architecture: 'arm64',
+    ...APPLE,
     profileClass: 'client',
     modelConfidence: 'directional',
-    inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(128, 8, 'pseudo-lru'),
-      l1i: cacheLevel(192, 6, 'pseudo-lru', 'read-only'),
-      l2: cacheLevel(32768, 16, 'pseudo-lru'),
-      l3: cacheLevel(32768, 16, 'pseudo-lru'),
-    },
-    prefetch: PREFETCH.apple,
-    latency: LATENCIES.default,
+    levels: cacheLevels('pseudo-lru', [128, 8], [192, 6], [32768, 16], [32768, 16]),
     executionCore: EXECUTION_CORES.apple,
   }),
   profile({
@@ -781,14 +574,8 @@ export const HARDWARE_PROFILES = [
     profileClass: 'cloud',
     modelConfidence: 'directional',
     inclusion: 'non-inclusive-non-exclusive',
-    levels: {
-      l1d: cacheLevel(64, 4, 'lru'),
-      l1i: cacheLevel(64, 4, 'lru', 'read-only'),
-      l2: cacheLevel(1024, 8, 'lru'),
-      l3: cacheLevel(32768, 16, 'lru'),
-    },
+    levels: cacheLevels('lru', [64, 4], [64, 4], [1024, 8], [32768, 16]),
     prefetch: PREFETCH.arm,
-    latency: LATENCIES.default,
     executionCore: EXECUTION_CORES.armServer,
   }),
   profile({
@@ -799,14 +586,8 @@ export const HARDWARE_PROFILES = [
     profileClass: 'embedded',
     modelConfidence: 'educational',
     inclusion: 'inclusive',
-    levels: {
-      l1d: cacheLevel(32, 4, 'lru'),
-      l1i: cacheLevel(32, 2, 'lru', 'read-only'),
-      l2: cacheLevel(512, 8, 'lru'),
-      l3: cacheLevel(0, 1, 'lru'),
-    },
+    levels: cacheLevels('lru', [32, 4], [32, 2], [512, 8], [0, 1]),
     prefetch: PREFETCH.none,
-    latency: LATENCIES.default,
     executionCore: EXECUTION_CORES.embedded,
   }),
   profile({
@@ -818,14 +599,8 @@ export const HARDWARE_PROFILES = [
     profileClass: 'embedded',
     modelConfidence: 'directional',
     inclusion: 'inclusive',
-    levels: {
-      l1d: cacheLevel(32, 2, 'lru'),
-      l1i: cacheLevel(48, 3, 'lru', 'read-only'),
-      l2: cacheLevel(1024, 16, 'lru'),
-      l3: cacheLevel(0, 1, 'lru'),
-    },
+    levels: cacheLevels('lru', [32, 2], [48, 3], [1024, 16], [0, 1]),
     prefetch: PREFETCH.arm,
-    latency: LATENCIES.default,
     executionCore: EXECUTION_CORES.embedded,
   }),
 ];

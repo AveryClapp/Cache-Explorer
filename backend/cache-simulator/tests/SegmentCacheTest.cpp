@@ -40,16 +40,16 @@ void test_basic_caching() {
 
     // Store a result
     CachedSegmentResult stored;
-    stored.l1d_hits = 3;
-    stored.l1d_misses = 2;
+    stored.l1d.hits = 3;
+    stored.l1d.misses = 2;
     stored.segment_length = 5;
     cache.store(events, 0, cache_state_hash, stored);
 
     // Second lookup - should hit
     auto result2 = cache.lookup(events, 0, cache_state_hash);
     assert(result2.has_value());
-    assert(result2->l1d_hits == 3);
-    assert(result2->l1d_misses == 2);
+    assert(result2->l1d.hits == 3);
+    assert(result2->l1d.misses == 2);
     assert(cache.get_hits() == 1);
 
     // Different cache state - should miss
@@ -140,7 +140,7 @@ void test_cache_statistics() {
 
     // Store and hit
     CachedSegmentResult result{};
-    result.l1d_hits = 5;
+    result.l1d.hits = 5;
     cache.store(events, 0, state, result);
     assert(cache.get_cache_size() == 1);
 
@@ -166,7 +166,7 @@ void test_lru_eviction() {
     }
 
     CachedSegmentResult result{};
-    result.l1d_hits = 1;
+    result.l1d.hits = 1;
 
     // Store 3 different segments (should trigger eviction)
     cache.store(events, 0, 0x1111, result);
@@ -196,6 +196,11 @@ void test_compact_replay() {
         auto e = *parse_trace_event(i % 2 ? "B 0x123 1 a.c:1 T4" : "M 0x80 0x40 8 b.c:2 T7");
         if (e.is_branch && i % 3) e.branch_backward = (i % 3 == 1);
         if (i % 5 == 0) e.code_location = TraceCodeLocation{1, i};
+        if (i >= 4094 && i <= 4098) {
+            e.address |= (uint64_t(UINT32_MAX - i) << 32) | (uint64_t(i) << 16);
+            if (e.is_branch) e.branch_id = e.address;
+            e.line = UINT32_MAX - i;
+        }
         if (i == 4094) e.size = UINT16_MAX;
         if (i == 4096) e.size = UINT32_MAX;
         if (i == 4098) e.size = 65536;
@@ -212,7 +217,7 @@ void test_compact_replay() {
     for (size_t i = 4084; i < events.size(); ++i) {
         const auto &e = replay.rows[i - 4084];
         const auto &original = events[i];
-        assert(e.size == original.size);
+        assert(e.size == original.size && e.address == original.address);
         assert(e.file == original.file && e.line == original.line && e.thread_id == original.thread_id);
         assert(e.branch_backward == original.branch_backward && e.branch_id == original.branch_id);
         assert(e.code_location == original.code_location && e.src_address == original.src_address);
@@ -222,6 +227,25 @@ void test_compact_replay() {
     batch.drain(full);
     assert(batch.empty() && full.rows.size() == events.size());
     for (size_t i = 0; i < events.size(); ++i) assert(full.rows[i].size == events[i].size);
+    // A late odd address or flagged event promotes the packed prefix, even
+    // when the last ordinary store has all its low address bits set.
+    for (size_t i = 0; i < 8192; ++i) {
+        TraceEvent event;
+        event.address = i == 4095 ? 0xffff : 0xfffe;
+        event.is_write = i % 2;
+        event.is_atomic = i == 8191;
+        event.size = 4;
+        batch.append(event);
+    }
+    Recorder promoted;
+    batch.replay(promoted, 0, batch.size());
+    for (size_t i = 0; i < batch.size(); ++i) {
+        const auto &event = promoted.rows[i];
+        assert(event.address == (i == 4095 ? 0xffff : 0xfffe));
+        assert(event.address == batch[i].address && event.is_write == i % 2);
+        assert(event.is_atomic == (i == 8191));
+    }
+    batch.clear();
     batch.append(events.front());
     assert(batch.size() == 1);
 }

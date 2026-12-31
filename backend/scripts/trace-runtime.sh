@@ -15,9 +15,13 @@ fi
 
 # Keep program output out of the trace, including text resembling real events.
 # Pin both environment spellings so the explicit CLI options win.
-run_trace() {
+trace_program() {
   env HARDWARE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE" CACHE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE" \
       HARDWARE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT" CACHE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT" \
       HARDWARE_EXPLORER_TRACE=/dev/fd/3 CACHE_EXPLORER_TRACE=/dev/fd/3 \
-      "$@" 3>&1 >/dev/null
+      "$@"
+}
+
+run_trace() {
+  trace_program "$@" 3>&1 >/dev/null
 }

@@ -284,10 +284,37 @@ function mergeAggregateProvenance(payload, resultKind) {
   })
 }
 
+function functionSummary(payload, map) {
+  const evidence = payload.subsystems?.cacheEvidence
+  const records = map.split('\n').map(line => JSON.parse(line))
+  const names = new Map(records.map(({ id, name }) => [id, name]))
+  const counts = new Map(evidence?.functionCounts?.map(row => [row.id, row]))
+  if (evidence) delete evidence.functionCounts
+  const total = payload.subsystems?.memorySystem?.demandAccesses
+  const available = names.size === records.length && records.every(r => r.id)
+    && evidence?.available === true && Number.isSafeInteger(total)
+    && (counts.size > 0 || total === 0)
+  for (const row of evidence?.lines ?? []) {
+    if (available && names.has(row.functionId)) row.functionName = names.get(row.functionId)
+    delete row.functionId
+  }
+  let unmatched = total
+  const functions = records.map(({ name, ir, id }) => {
+    if (!available) return { name, ir }
+    const row = counts.get(id) ?? { id, accesses: 0, misses: 0, dramFills: 0, transitions: [0, 0, 0, 0, 0] }
+    unmatched -= row.accesses
+    return { name, ir, ...row }
+  })
+  return available ? { available, scope: 'tagged data demands by optimized function', unmatched, functions }
+    : { available: false, functions }
+}
+
 function enrichPayload(payload) {
   const resultKind = env('CACHE_EXPLORER_RESULT_KIND', 'simulated')
 
   if (payload && typeof payload === 'object' && payload.levels) {
+    const map = env('HARDWARE_EXPLORER_FUNCTION_MAP')
+    if (map) payload.functionSummary = functionSummary(payload, map)
     return mergeRunProvenance(payload, env('CACHE_EXPLORER_CONFIG', payload.config), resultKind)
   }
 

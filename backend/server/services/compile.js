@@ -1,6 +1,7 @@
 import { getCompiler } from '../compilers.js';
 import { CONFIG } from '../config.js';
 import { getHardwareProfile } from '../hardwareProfiles.js';
+import { sandboxResultError } from './sandboxResult.js';
 import { runInSandbox, parseSandboxError, sandboxImageId } from '../sandbox.js';
 import { createErrorResponse } from './errorParser.js';
 import { hardwareLabArgs, validateHardwareLabRequest } from './hardwareLab.js';
@@ -8,7 +9,7 @@ import { runProcess } from './processRunner.js';
 import { normalizeEventLimit, normalizeRequestTimeout, sandboxSource } from './requestValidation.js';
 import { createTempProject, cleanupTempProject } from './tempProject.js';
 
-const PREFETCH = new Set(['none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel']);
+const PREFETCH = new Set(['preset', 'none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel']);
 const CACHE_OPTIONS = {
   l1Size: '--l1-size', l1Assoc: '--l1-assoc', lineSize: '--l1-line',
   l2Size: '--l2-size', l2Assoc: '--l2-assoc', l3Size: '--l3-size', l3Assoc: '--l3-assoc',
@@ -86,7 +87,7 @@ export function compileFlags(plan, extraDefines = []) {
     args.push('-D', value === undefined || value === '' ? name : name + '=' + value);
   }
   for (const define of extraDefines) args.push('-D', define);
-  args.push('--prefetch', prefetch, '--prefetch-degree', '2');
+  if (prefetch !== 'preset') args.push('--prefetch', prefetch, '--prefetch-degree', '2');
   if (plan.compiler) args.push('--compiler', plan.compiler.path);
   args.push('--sample', String(sampleRate), '--limit', String(eventLimit));
   if (fastMode) args.push('--fast');
@@ -148,6 +149,8 @@ export async function executeCompile(plan, { cli, signal, emit = () => {}, direc
     try { result = JSON.parse(output.stdout); } catch { /* handled below */ }
     if (result?.error) throw { ...output, stderr: result.raw || output.stderr };
     if (!result?.levels) fail('No valid simulation result received', 502, 'server_error');
+    const failure = options.sandbox && sandboxResultError(result, options);
+    if (failure) fail('Sandbox result did not match the requested run', 502, failure);
     // Retain small local grids only. Bulk comparisons and sandbox responses stay compact.
     const cores = result.cacheState?.l1d;
     if (options.sandbox || options.segmentCaching || !Array.isArray(cores) || !cores.length || cores.length > 32 ||

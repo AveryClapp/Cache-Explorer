@@ -1,5 +1,6 @@
 import { comparisonFidelity, experimentReport } from './comparison.js';
 import { runInSandbox, sandboxImageId } from '../sandbox.js';
+import { sandboxResultError } from './sandboxResult.js';
 import { CONFIG } from '../config.js';
 import { normalizeEventLimit, sandboxSource, normalizeRequestTimeout, validateWorkPlan } from './requestValidation.js';
 
@@ -23,7 +24,7 @@ function prepare(body, variant) {
   const eventLimit = normalizeEventLimit(variant.limit ?? body.limit);
   if (code === null || !['c', 'cpp'].includes(language)) invalid('Expected one C/C++ source');
   if (!['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'].includes(optLevel)) invalid('Invalid optimization level');
-  if (!['none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel'].includes(prefetch)) invalid('Invalid prefetch policy');
+  if (!['preset', 'none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel'].includes(prefetch)) invalid('Invalid prefetch policy');
   if (eventLimit === null || !Number.isSafeInteger(sampleRate) || sampleRate < 1 || sampleRate > 1000000) invalid('Invalid trace limits');
   if (!Array.isArray(body.defines ?? [])) invalid('Expected a list of defines');
   const defines = (body.defines ?? []).map(d => d?.value === undefined || d.value === '' ? d?.name : d.name + '=' + d.value);
@@ -31,6 +32,37 @@ function prepare(body, variant) {
   if (defines.length > 64 || defines.some(d => typeof d !== 'string' || d.length > 256 || !/^[A-Za-z_]\w*(?:=[\w.,+-]+)?$/.test(d))) invalid('Invalid sandbox define');
   return { code, language, optLevel, defines, prefetch, sampleRate, eventLimit,
     fastMode: body.fast === true, segmentCaching: body.cacheSegments === true };
+}
+
+// Image inspection alone cannot establish that the runner can mount source,
+// compile, capture a trace and replay it under the configured limits.
+export async function verifySandboxExecution(execute = runInSandbox) {
+  const probe = {
+    code: 'int main(void) { volatile int x = 1; return x - 1; }',
+    language: 'c', config: 'educational', optLevel: '-O0',
+    eventLimit: 4096, sampleRate: 1, timeout: 15000, maxOutputBytes: 1024 * 1024,
+  };
+  try {
+    const { stdout } = await execute(probe);
+    const data = JSON.parse(stdout);
+    const level = data?.levels?.l1d;
+    if (!sandboxResultError(data, probe) &&
+        !data.traceCompleteness.limitReached && data.events > 0 &&
+        [level?.hits, level?.misses].every(n => Number.isSafeInteger(n) && n >= 0) &&
+        level.hits + level.misses > 0) return;
+  } catch {
+    // Never forward Docker diagnostics, source paths or arbitrary process output.
+  }
+  throw new Error('Sandbox startup check did not produce a complete educational trace.');
+}
+
+// Preserve partial successes. An all-failed plan reports the first cause.
+export function sandboxPlanResponse(report) {
+  if (report.summary.length) return { status: 200, body: report };
+  const { failures } = report;
+  const { type } = failures[0];
+  return { status: type === 'timeout' ? 504 : 422,
+    body: { type, message: 'No sandbox runs completed: ' + type, failures } };
 }
 
 // One HTTP execution slot, one container at a time, one shared deadline and output
@@ -68,21 +100,28 @@ export async function runSandboxPlan(body, configs, variants, signal, decorate, 
       let data;
       try {
         const { stdout, stderr } = await execute({ ...input, config, signal, timeout, deadline, maxOutputBytes: remaining });
+        if (signal?.aborted) throw { cancelled: true };
+        if (performance.now() >= deadline) throw { timeout: true };
         remaining -= Buffer.byteLength(stdout) + Buffer.byteLength(stderr);
         if (remaining < 0) throw { resourceLimit: true };
         data = JSON.parse(stdout);
       } catch (err) {
         // Failed processes can consume their entire output allowance. Stop the plan.
         if (err.statusCode === 503) throw err;
-        stopped = err.cancelled ? 'cancelled' : err.timeout ? 'timeout' : err.resourceLimit ? 'resource_limit' : 'sandbox_error';
+        if (signal?.aborted || err.cancelled) throw Object.assign(new Error('Cancelled'), { statusCode: 499 });
+        stopped = err.timeout ? 'timeout' : err.resourceLimit ? 'resource_limit' : 'sandbox_error';
         failures.push({ variant: variant.id, config, type: stopped });
         continue;
       }
-      if (!data?.levels || data.error || data.traceCompleteness?.endMarker !== true || data.traceCompleteness.countMismatch) {
-        failures.push({ variant: variant.id, config, type: data?.error ? 'compile_error' : 'incomplete_trace' });
+      const type = sandboxResultError(data, { ...input, config });
+      if (type) {
+        failures.push({ variant: variant.id, config, type });
         continue;
       }
       decorate(data, { ...input, config, sandbox: true });
+      if (data.traceCompleteness.limitReached && data.provenance?.fidelity) {
+        data.provenance.fidelity.trace = 'limited';
+      }
       group.configs[config] = data;
       const { levels, profile, events } = data;
       const estimate = data.summary ?? {};

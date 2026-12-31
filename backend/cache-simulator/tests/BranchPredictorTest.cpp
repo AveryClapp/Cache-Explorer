@@ -82,6 +82,13 @@ void test_per_site_attribution_and_aliasing() {
     }
   }
   assert(saw_site0 && saw_site1);
+  for (int first : {0, 1}) {
+    BranchPredictor tied(4);
+    tied.process(first, true, "a.c", 5);
+    tied.process(1 - first, true, "a.c", 5);
+    tied.process(0, true, "a.c", 5);
+    assert(tied.hot_mispredicts(1).front().total == 2);
+  }
 
   // Aliasing: id 0 and id 4 map to the same counter (4 & 3 == 0) but are
   // tracked as separate sites in the per-site map.

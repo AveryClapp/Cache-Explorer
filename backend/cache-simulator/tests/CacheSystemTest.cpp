@@ -200,8 +200,19 @@ void test_exclusive_victim_behavior() {
   assert(buffered.get_l2().get_stats().misses == 3);
   assert(buffered.get_l2().get_stats().hits == 0);
   assert(buffered.get_l1d().is_dirty(0x1000));
+  assert(buffered.read(0x1800).victim_hit); // clean promotion also counts
   buffered.reset_stats();
   assert(buffered.get_victim_hits() == 0 && buffered.get_victim_misses() == 0);
+  VictimCache fifo(1);
+  std::vector<uint64_t> spills;
+  AccessInfo line{};
+  line.had_eviction = line.was_dirty = true;
+  line.evicted_address = 0x1000;
+  assert(!fifo.exchange(0x2000, line, spills));
+  line.evicted_address = 0x2000;
+  assert(!fifo.exchange(0x3000, line, spills));
+  assert(spills == std::vector<uint64_t>{0x1000});
+  assert(fifo.exchange(0x2000, line, spills).value() && spills.size() == 1);
 
   std::cout << "[PASS] test_exclusive_victim_behavior\n";
 }

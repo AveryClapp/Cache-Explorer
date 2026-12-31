@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateCacheKey } from '../cache.js';
-import { checkSandboxAvailable, cleanupPending, confirmRemoval, runInSandbox, verifyRunnerIdle } from '../sandbox.js';
+import { checkSandboxAvailable, cleanupPending, confirmRemoval, runInSandbox, stopSandboxes, verifyRunnerIdle } from '../sandbox.js';
 
 test('cleanup retries when a container is still present and accepts verified absence', async () => {
   let calls = 0;
@@ -90,5 +90,13 @@ test('an unanswered create stays blocked after an empty listing until removal su
   await assert.rejects(runInSandbox({ code: 'int main(void) {}' }, run), { statusCode: 503 });
   assert.equal(cleanupPending(), true);
   await confirmRemoval(name, async () => ({}));
+  assert.equal(cleanupPending(), false);
+});
+
+test('shutdown retries unresolved removals after daemon recovery', async () => {
+  await assert.rejects(confirmRemoval('pending', async () => { throw new Error(); }));
+  const calls = [];
+  await stopSandboxes(async args => calls.push(args));
+  assert.deepEqual(calls, [['rm', '-f', 'pending']]);
   assert.equal(cleanupPending(), false);
 });

@@ -421,6 +421,7 @@ async function verifyShareFailurePrivacy(url) {
   let requests = 0
   await page.route('**/shorten', async route => {
     requests++
+    if (requests > 1) return route.fulfill({ json: { id: 'a'.repeat(32), expiresAt: Date.now() + 60000 } })
     await route.fulfill({
       status: 503,
       contentType: 'application/json',
@@ -444,6 +445,11 @@ async function verifyShareFailurePrivacy(url) {
   )
   assert(await page.evaluate(() => window.__copiedText) === '', 'failed share should not copy source-bearing URL state')
   assert(new URL(page.url()).hash === '', 'failed share should not put source into the URL fragment')
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Share', exact: true }).click()
+  await assertVisible(page.getByText(/revocation is unavailable/), 'missing token')
+  assert(await page.evaluate(() => window.__copiedText) === '', 'no unmanaged workspace link')
 
   await page.unroute('**/shorten')
 }
@@ -1014,6 +1020,12 @@ function mockComparisonResponse() {
 }
 
 async function verifyResultTrustPanel(url) {
+  let discoverCompiler
+  const discovery = new Promise(resolve => { discoverCompiler = resolve })
+  await page.route('**/api/compilers', async route => {
+    await discovery
+    await route.fulfill({ json: { default: 'clang-21', compilers: [{ id: 'clang-21' }] } })
+  })
   let submittedSource
   await page.route('**/compile', async route => {
     submittedSource = route.request().postDataJSON().files?.find(file => file.name === 'second.c')?.code
@@ -1054,6 +1066,10 @@ async function verifyResultTrustPanel(url) {
 
   const panel = page.locator('.result-provenance-panel')
   await assertVisible(panel.getByText('Run details', { exact: true }), 'evidence and fidelity panel')
+  discoverCompiler()
+  await assertVisible(page.locator('.status-bar').getByText('clang-21', { exact: true }), 'late compiler discovery')
+  await assertVisible(panel, 'discovery preserves the default run')
+  await page.unroute('**/api/compilers')
   const after = await lines.boundingBox()
   assert(before.x === after.x && before.y === after.y, 'line metrics must not shift the source')
   assert(await lines.textContent() === initialText, 'run shortcut must not insert a line')
@@ -1373,10 +1389,10 @@ async function verifyEditRunCompareShareReopen(url) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'smoke-edit-run' }),
+      body: JSON.stringify({ id: 'cccccccccccccccccccccccccccccccc', expiresAt: Date.now() + 60000, revokeToken: 'b'.repeat(64) }),
     })
   })
-  await page.route('**/s/smoke-edit-run', async route => {
+  await page.route('**/s/cccccccccccccccccccccccccccccccc', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -1415,14 +1431,14 @@ async function verifyEditRunCompareShareReopen(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'edited run share toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-edit-run'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=cccccccccccccccccccccccccccccccc'), null, { timeout: 5000 })
   assert(shortenedState?.files?.[0]?.code?.includes('EDIT_RUN_MARKER'), 'shortened edited state should include edited source')
 
   const copiedUrl = await page.evaluate(() => window.__copiedText)
   await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
   await assertVisible(page.locator('.view-line').filter({ hasText: 'EDIT_RUN_MARKER' }).first(), 'reopened edited source marker')
 
-  await page.unroute('**/s/smoke-edit-run')
+  await page.unroute('**/s/cccccccccccccccccccccccccccccccc')
   await page.unroute('**/shorten')
   await page.unroute('**/compare')
   await page.unroute('**/compile')
@@ -1544,10 +1560,10 @@ async function verifyShareRoundTrip(url) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'smoke-share' }),
+      body: JSON.stringify({ id: 'dddddddddddddddddddddddddddddddd', expiresAt: Date.now() + 60000, revokeToken: 'b'.repeat(64) }),
     })
   })
-  await page.route('**/s/smoke-share', async route => {
+  await page.route('**/s/dddddddddddddddddddddddddddddddd', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -1595,7 +1611,7 @@ async function verifyShareRoundTrip(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'empty-state share copied toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-share'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=dddddddddddddddddddddddddddddddd'), null, { timeout: 5000 })
   assert(shortenedState?.config === 'educational', `empty-state share should use resolved hardware config, got ${shortenedState?.config}`)
   assert(shortenedState?.selectedCompiler === 'clang-21', `empty-state share should use resolved compiler, got ${shortenedState?.selectedCompiler}`)
   assert(shortenedState?.runHardwareConfigIds?.join(',') === 'intel,amd', `empty-state share run set mismatch: ${JSON.stringify(shortenedState?.runHardwareConfigIds)}`)
@@ -1621,10 +1637,10 @@ async function verifyShareRoundTrip(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.keyboard.press('Enter')
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'share copied toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-share'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=dddddddddddddddddddddddddddddddd'), null, { timeout: 5000 })
 
   const copiedUrl = await page.evaluate(() => window.__copiedText)
-  assert(copiedUrl?.includes('?s=smoke-share'), `unexpected copied share URL: ${copiedUrl}`)
+  assert(copiedUrl?.includes('?s=dddddddddddddddddddddddddddddddd'), `unexpected copied share URL: ${copiedUrl}`)
   assert(shortenedState?.config === 'intel14', 'shortened state should include hardware config')
   assert(shortenedState?.eventLimit === 100000, 'shortened state should include event limit')
   assert(shortenedState?.cacheSegments === true, 'shortened state should include loop cache setting')
@@ -1635,7 +1651,7 @@ async function verifyShareRoundTrip(url) {
   await assertRunSetupDetails(['Prefetch: Stream', 'Mode: Fast', 'Limit: 100K'], 'short-link')
 
   await page.unroute('**/shorten')
-  await page.unroute('**/s/smoke-share')
+  await page.unroute('**/s/dddddddddddddddddddddddddddddddd')
   await page.unroute('**/s/smoke-seed')
   await page.unroute('**/s/smoke-missing-environment')
   await page.unroute('**/compare')
@@ -1869,6 +1885,7 @@ async function verifyInlineSplit(url) {
     const body = route.request().postDataJSON()
     requests.push(body)
     const result = mockResultWithContract()
+    result.hotLines = [{ file: 'main.c', line: 3, hits: 4, misses: 6, missRate: 0.6 }]
     result.summary = mockComparisonResult({ config: body.config, displayName: body.config, bottleneck: 'memory',
       hitRate: 0.93, cycles: body.optLevel === '-O2' ? 90000 : 120000, line: 3 }).summary
     result.provenance.fidelity = { ...result.provenance.fidelity, trace: 'full', sampleRate: 1, cacheSegments: false }
@@ -1940,12 +1957,35 @@ async function verifyInlineSplit(url) {
   await ref.selectOption('First trial')
   const download = page.waitForEvent('download', { timeout: 5000 })
   await report.getByRole('button', { name: 'CSV', exact: true }).click()
+  const numbered = report.getByLabel(/Replace run names/)
+  assert(await numbered.isChecked(), "Shared summaries should hide saved names by default")
+  for (const action of ['Copy report link', 'Copy Markdown']) {
+    await report.getByText(action).click()
+    const copied = await page.evaluate(() => window.__copiedText)
+    const text = action === 'Copy Markdown' ? copied : decodeURIComponent(copied)
+    assert(text.includes('Run 1') && !text.includes('First trial') && !text.includes('main.c'), 'numbered summaries')
+    if (action === 'Copy Markdown') {
+      assert(text.includes('| Run 1 | Run 2 | Run 3 |') && text.includes('120000 (+30000)'), 'numbered delta')
+    } else {
+      const runs = JSON.parse(text.split('#report=')[1])
+      assert(runs.map(r => r.values[0]).join(',') === '90000,120000,90000', 'saved reference first')
+    }
+  }
+  await numbered.uncheck()
+  await checkPrint(false)
+  const selected = await localReport()
+  assert(selected.includes('First trial') && selected.includes('120000 (+30000)') && !selected.includes('main.c'), 'saved reference HTML')
+  await report.getByLabel(/Include source changes/).check()
+  assert((await localReport()).includes('main.c:3'), 'source authorization applies to HTML')
+  await report.getByLabel(/Include source changes/).uncheck()
   const csv = readFileSync(await (await download).path(), 'utf8')
   assert(csv.startsWith('Metric,First trial,A,B\n') && csv.includes('(+30000)'), 'CSV follows the reference')
   await report.getByText('Done').click()
   await pair.locator('.export-menu summary').click()
   await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
   assert(!await choice.isChecked(), 'persisted summary needs new consent')
+  assert(await numbered.isChecked(), 'reopening restores private names')
+  await numbered.uncheck()
   await choice.check()
   await ref.selectOption('First trial')
   await report.getByText('Copy report link').click()
@@ -1953,6 +1993,31 @@ async function verifyInlineSplit(url) {
   assert(link.includes('#report=') && !decodeURIComponent(link).includes('main.c'), 'share summary without program text')
   const viewer = await browser.newPage()
   try {
+    const code = 'a'.repeat(32)
+    let uploaded
+    await page.route('**/api/share', async route => {
+      if (!uploaded) {
+        uploaded = true
+        return route.fulfill({ headers: { Date: new Date().toUTCString() }, json: { code, expiresAt: Date.now() - 60000, revokeToken: 'b'.repeat(64) } })
+      }
+      uploaded = route.request().postDataJSON().data
+      await route.fulfill({ headers: { Date: new Date(Date.now() - 172800000).toUTCString() }, json: { code, expiresAt: Date.now() - 86400000, revokeToken: 'b'.repeat(64) } })
+    })
+    page.once('dialog', d => d.accept())
+    await report.getByText('Upload expiring summary').click()
+    await assertVisible(report.getByText(/revocation is unavailable/), 'expired report management credentials')
+    assert(await page.evaluate(() => window.__copiedText) === link, 'no expired summary link')
+    page.once('dialog', d => d.accept())
+    await report.getByText('Upload expiring summary').click()
+    await page.waitForFunction(() => window.__copiedText.includes('#report=stored-'))
+    const stored = await page.evaluate(() => window.__copiedText)
+    assert(stored.endsWith('#report=stored-' + code), 'link contains only the public id')
+    assert(uploaded.summary[0].label === 'Run 1' && !/First trial|main\.c/.test(JSON.stringify(uploaded)), 'numbered server summary')
+    await viewer.route('**/api/s/' + code, route => route.fulfill({ json: { data: uploaded } }))
+    await viewer.goto(stored)
+    await assertVisible(viewer.getByText('Run 1', { exact: true }), 'stored view-only summary')
+    assert(!await viewer.locator('.monaco-editor').count(), 'stored summary never starts workspace')
+    await page.unroute('**/api/share')
     await viewer.goto(link)
     await assertVisible(viewer.getByText('First trial', { exact: true }), 'read-only report link')
     assert(!await viewer.locator('.monaco-editor').count(), 'summary never loads an editor')
@@ -1996,7 +2061,14 @@ async function verifyInlineSplit(url) {
   await assertVisible(report.getByText(/name is in use/), 'reserved split label')
   page.once('dialog', d => d.accept('Last saved'))
   await report.getByText('Save B', { exact: true }).click()
+  await numbered.check()
   await report.getByText('Clear saved runs').click()
+  for (const action of ['Copy report link', 'Copy Markdown']) {
+    await report.getByText(action).click()
+    const raw = await page.evaluate(() => window.__copiedText)
+    const text = action === 'Copy Markdown' ? raw : decodeURIComponent(raw)
+    assert(!text.includes('Run 1') && (text.includes('| A |') || text.includes('"label":"A"')), 'clear restores split labels')
+  }
   // A single failed write puts this dialog in memory-only mode. A later
   // successful write must not resurrect stale history over another tab.
   await page.evaluate(() => {
@@ -2014,6 +2086,50 @@ async function verifyInlineSplit(url) {
   }
   assert(await page.evaluate(() => localStorage.getItem('hardware-explorer-summaries-v1')) === '[]', 'temporary changes stay private')
   await report.getByText('Done').click()
+  const savedCode = 'a'.repeat(32)
+  let release, analyses = 0
+  const pending = new Promise(resolve => { release = resolve })
+  await page.route('**/api/s/' + savedCode, async route => {
+    await pending
+    await route.fulfill({ status: 404, json: {} }).catch(() => {})
+  })
+  const countRequests = request => { if (request.url().endsWith('/compile')) analyses++ }
+  page.on('request', countRequests)
+  await page.evaluate(id => { location.hash = 'report=stored-' + id }, savedCode)
+  await assertVisible(page.getByText('Opening report…'), 'pending report')
+  await assertVisible(page.getByRole('link', { name: 'Return to workspace' }), 'cancel pending report')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  release()
+  await assertVisible(page.getByText('Invalid or expired report format.'), 'expired server link')
+  await page.getByText('Return to workspace').click()
+  assert(!await page.locator('[aria-label="Command palette"]').count() && !analyses, 'pending report blocks shortcuts')
+  page.off('request', countRequests)
+  let attempts = 0
+  await page.route('**/api/share/' + savedCode, route => {
+    const request = route.request()
+    assert(request.method() === 'DELETE' && request.headers().authorization === 'Bearer ' + 'b'.repeat(64), 'private revocation header')
+    attempts++
+    return route.fulfill(attempts === 1 ? { status: 302, headers: { Location: '/' } }
+      : { status: attempts === 2 ? 200 : 204 })
+  })
+  for (let i = 1; i <= 3; i++) {
+    if (i === 1) {
+      await page.locator('.header-more > summary').click()
+      await page.getByRole('button', { name: 'Manage shared links' }).click()
+    } else {
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+      await page.locator('.command-input').fill('Revoke shared link')
+    }
+    const sent = page.waitForEvent(i === 1 ? 'requestfailed' : 'response', {
+      predicate: event => event.url().endsWith('/api/share/' + savedCode), timeout: 5000,
+    })
+    await page.getByRole('option', { name: /Revoke shared link/ }).click({ timeout: 5000 })
+    await sent
+    if (i === 1) await assertVisible(page.getByText(/Could not confirm revocation/), 'failed redirect')
+    assert(attempts === i, 'failed deletion must allow retry')
+  }
+  await assertVisible(page.getByText(/Shared link …aaaaaa revoked/), 'verified revocation')
   await pair.getByLabel('CPU B').selectOption('amd')
   assert(!await rows.isVisible(), 'changing a CPU must invalidate results')
   for (const [index, pane] of ['original', 'modified'].entries()) {
@@ -2034,7 +2150,49 @@ async function verifyInlineSplit(url) {
   await pair.getByRole('menuitem', { name: /Compare & share/ }).click()
   const appendix = report.getByRole('checkbox', { name: /Include source changes/ })
   assert(!await appendix.isChecked() && !await report.locator('pre').count(), 'source excluded by default')
+  async function localReport() {
+    const file = page.waitForEvent('download', { timeout: 5000 })
+    await report.getByRole('button', { name: 'HTML', exact: true }).click()
+    return readFileSync(await (await file).path(), 'utf8')
+  }
+  async function checkPrint(include) {
+    await page.evaluate(() => {
+      window.__printed = null
+      function capture(event) {
+        const frame = event.target
+        if (!(frame instanceof HTMLIFrameElement) || frame.title !== 'Printable comparison') return
+        document.removeEventListener('load', capture, true)
+        frame.contentWindow.print = () => {
+          window.__printed = frame.contentDocument.body.textContent
+          frame.contentWindow.dispatchEvent(new Event('afterprint'))
+        }
+      }
+      document.addEventListener('load', capture, true)
+    })
+    await report.getByRole('button', { name: 'Print / PDF' }).click()
+    await page.waitForFunction(() => window.__printed != null, null, { timeout: 5000 })
+    const printed = await page.evaluate(() => window.__printed)
+    assert(printed.includes('Run comparison') && printed.includes('edit 1') === include &&
+      printed.includes('main.c:3') === include, 'print source selection')
+    if (await ref.inputValue() === 'First trial') assert(printed.includes('First trial') &&
+      printed.includes('120000 (+30000)'), 'print selected reference')
+    assert(await page.locator('iframe[title="Printable comparison"]').count() === 0, 'print frame cleanup')
+  }
+  await checkPrint(false)
+  const plain = await localReport()
+  assert(!plain.includes('edit 0') && !plain.includes('main.c'), 'plain export excludes source')
   await appendix.check()
+  await checkPrint(true)
+  await appendix.uncheck()
+  await checkPrint(false)
+  await appendix.check()
+  const pdfPage = await browser.newPage()
+  try {
+    await pdfPage.setContent(await localReport())
+    assert((await pdfPage.locator('pre').first().innerText()).includes('edit 1'), 'source in local HTML')
+    assert(await pdfPage.locator('pre .syntax-comment').count() >= 2, 'local source highlighting')
+    assert((await pdfPage.pdf()).subarray(0, 5).toString() === '%PDF-', 'print-ready report')
+  } finally { await pdfPage.close() }
   const span = await report.locator('pre').first().innerText()
   assert(span.includes('edit 0') && span.includes('edit 1'), 'local source comparison')
   await report.getByText('Copy report link').click()
@@ -2143,7 +2301,7 @@ async function verifyExperimentShareReopen(url) {
       body: JSON.stringify({ state: sharedState }),
     })
   })
-  await page.route('**/s/smoke-experiment-roundtrip', async route => {
+  await page.route('**/s/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', async route => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -2155,7 +2313,7 @@ async function verifyExperimentShareReopen(url) {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'smoke-experiment-roundtrip' }),
+      body: JSON.stringify({ id: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', expiresAt: Date.now() + 60000, revokeToken: 'b'.repeat(64) }),
     })
   })
   await page.route('**/experiment', async route => {
@@ -2177,6 +2335,9 @@ async function verifyExperimentShareReopen(url) {
   await assertVisible(modal.locator('.comparison-profiles summary').getByText('Intel 12th Gen', { exact: true }), 'shared experiment intel chip')
   await assertVisible(modal.locator('.comparison-profiles summary').getByText('AMD Zen 4', { exact: true }), 'shared experiment amd chip')
 
+  assert(await modal.locator('.experiment-run').isDisabled(), 'Editor fallback needs review')
+  await modal.locator('.build-review summary').click()
+  await modal.locator('.build-review input').check()
   await modal.getByRole('button', { name: 'Compare builds', exact: true }).click()
   await assertVisible(modal.getByText('Lowest total across CPUs', { exact: true }), 'shared experiment result')
   await assertVisible(modal.locator("tbody").getByText('Intel 14th Gen', { exact: true }).first(), 'experiment intel winner')
@@ -2198,7 +2359,7 @@ async function verifyExperimentShareReopen(url) {
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Share', exact: true }).click()
   await assertVisible(page.getByText('Link copied!', { exact: true }), 'experiment share copied toast')
-  await page.waitForFunction(() => window.__copiedText?.includes('?s=smoke-experiment-roundtrip'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__copiedText?.includes('?s=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'), null, { timeout: 5000 })
   assert(shortenedState?.experimentVariants === experimentVariants, `shortened experiment variants mismatch: ${shortenedState?.experimentVariants}`)
   assert(shortenedState?.runHardwareConfigIds?.join(',') === 'intel,amd', `shortened experiment run set mismatch: ${JSON.stringify(shortenedState?.runHardwareConfigIds)}`)
 
@@ -2210,9 +2371,25 @@ async function verifyExperimentShareReopen(url) {
   assert(await modal.locator('textarea').inputValue() === experimentVariants, 'short-link experiment variants should restore')
 
   await closeModal()
+  const alternate = 'int main(void) { return 42; }'
+  shortenedState.experimentVariantSources = [
+    { id: 'a', code: alternate }, { id: 'fallback' }, { id: 'b', code: alternate, files: [{ name: 'main.c', code: 'int main() {}' }] },
+  ]
+  await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
+  await openHeaderTool('Experiment')
+  const submit = modal.locator('.experiment-run')
+  assert(await submit.isDisabled(), 'Unreviewed builds cannot run')
+  for (const [index, code] of [alternate, 'int main() {}', sharedState.code].entries()) {
+    const review = modal.locator('.build-review').nth(index)
+    await review.locator('summary').click()
+    assert(await review.locator('pre').textContent() === code && await submit.isDisabled(), 'Review submitted source')
+    await review.getByRole('checkbox').check()
+  }
+  assert(await submit.isEnabled(), 'Reviewed builds can run')
+  await closeModal()
   await page.unroute('**/experiment')
   await page.unroute('**/shorten')
-  await page.unroute('**/s/smoke-experiment-roundtrip')
+  await page.unroute('**/s/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee')
   await page.unroute('**/s/smoke-experiment-seed')
 }
 

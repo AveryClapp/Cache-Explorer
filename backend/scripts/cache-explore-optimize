@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Suggest loop interchange for simple C matrix initialization. Never edit the input."""
+"""Suggest loop interchange for independent C matrix assignments. Never edit the input."""
 import argparse
 import difflib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from trace_evidence import full_trace, selected_clang, trace_environment
 
-CLANG = os.environ.get("CACHE_EXPLORER_CC", "clang")
+CLANG = selected_clang()
 CLI = Path(__file__).resolve().with_name("cache-explore")
 HEADER = re.compile(rb"for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*0\s*;\s*\1\s*<\s*(?:[1-9]\d*|[A-Z_]\w*)\s*;\s*(?:\1\s*\+\+|\+\+\s*\1)\s*\)")
 
@@ -30,16 +30,19 @@ def body(loop):
 def index(loop):
     # Require a constant integer bound, an explicit declaration and unit increment.
     init, _, cond, step, _ = loop["inner"]
+    bound = cond.get("inner", [{}, {}])[-1]
+    while bound.get("kind") == "ParenExpr":
+        bound = bound["inner"][0]
     if (init.get("kind") != "DeclStmt" or cond.get("opcode") != "<"
-            or step.get("opcode") != "++" or cond["inner"][1]["kind"] != "IntegerLiteral"):
+            or step.get("opcode") != "++" or bound.get("kind") != "IntegerLiteral"):
         return None
     decl = init["inner"][0]
-    if decl["type"]["qualType"] != "int" or int(cond["inner"][1]["value"]) > 2147483647:
+    if decl["type"]["qualType"] != "int" or int(bound["value"]) > 2147483647:
         return None
-    return decl["id"]
+    return decl["id"], int(bound["value"])
 
 
-def match(outer, source):
+def match(outer, source, local_arrays, *, interchanged=False):
     inner = body(outer)
     if inner["kind"] != "ForStmt":
         return
@@ -49,25 +52,44 @@ def match(outer, source):
     col, row = index(outer), index(inner)
     if not row or not col:
         return
+    if interchanged:
+        row, col = col, row
+    row, rows = row
+    col, cols = col
     lhs, rhs = assign["inner"]
-    if lhs["kind"] != "ArraySubscriptExpr" or sum(n.get("kind") == "ArraySubscriptExpr" for n in walk(lhs)) != 2:
-        return
-    refs = [n["referencedDecl"] for n in walk(lhs) if n.get("kind") == "DeclRefExpr"]
-    if len(refs) != 3 or [n["id"] for n in refs[1:]] != [row, col]:
-        return
-    if not re.fullmatch(r"int\[\d+\]\[\d+\]", refs[0]["type"]["qualType"]):
-        return
-    for expr in (lhs, rhs):
-        for n in walk(expr):
-            kind = n["kind"]
-            if kind == "ArraySubscriptExpr" and expr is lhs:
-                continue
-            if kind == "BinaryOperator" and expr is rhs and n.get("opcode") in ("+", "-", "*"):
-                continue
-            if kind == "DeclRefExpr" and n["referencedDecl"]["id"] in (row, col, refs[0]["id"]):
-                continue
-            if kind not in ("ImplicitCastExpr", "IntegerLiteral", "ParenExpr"):
+    def unwrap(node):
+        while node["kind"] in ("ImplicitCastExpr", "ParenExpr"):
+            node, = node["inner"]
+        return node
+
+    def matrix(node):
+        for expected in (col, row):
+            if node["kind"] != "ArraySubscriptExpr":
                 return
+            base, subscript = node["inner"]
+            if unwrap(subscript).get("referencedDecl", {}).get("id") != expected:
+                return
+            node = unwrap(base)
+        ref = node.get("referencedDecl", {})
+        shape = re.fullmatch(r"(?:const )?int\[(\d+)\]\[(\d+)\]", ref.get("type", {}).get("qualType", ""))
+        if shape and 1 < rows <= int(shape[1]) and 1 < cols <= int(shape[2]):
+            return ref["id"]
+
+    destination = matrix(lhs)
+
+    def independent(node):
+        node = unwrap(node)
+        if node["kind"] == "ArraySubscriptExpr":
+            # Only distinct automatic arrays. Pointers, offsets, aliases and
+            # reads of the destination cannot establish iteration independence.
+            operand = matrix(node)
+            return destination in local_arrays and operand in local_arrays and operand != destination
+        if node["kind"] == "BinaryOperator" and node.get("opcode") in ("+", "-", "*"):
+            return all(map(independent, node["inner"]))
+        return node["kind"] == "IntegerLiteral" or node.get("referencedDecl", {}).get("id") in (row, col)
+
+    if not destination or not independent(rhs):
+        return
     spans = []
     for loop in (outer, inner):
         start = loop["range"]["begin"]
@@ -77,10 +99,39 @@ def match(outer, source):
         if not header:
             return
         spans.append(header.span())
-    return spans
+    # Moving a header across a directive can change how its bounds expand.
+    between = source[spans[0][1]:spans[1][0]]
+    if b"#" in between or b"%:" in between or b"??=" in between:
+        return
+    offset = assign["range"]["begin"].get("offset")
+    if offset is not None:
+        end = assign["range"]["end"]
+        end = end.get("expansionLoc", end)
+        if "offset" not in end or "tokLen" not in end:
+            return spans, (rows, cols, None)
+        finish = end["offset"] + end["tokLen"]
+        prefix = source[source.rfind(b"\n", 0, offset)+1:offset]
+        suffix = source[finish:].split(b"\n", 1)[0]
+        isolated = not prefix.strip() and suffix.strip() == b";" and b"\n" not in source[offset:finish]
+        return spans, (rows, cols, source.count(b"\n", 0, offset) + 1 if isolated else None)
 
 
-def verify(files, config):
+def loops(path, source, *, interchanged=False):
+    ast = json.loads(subprocess.check_output([
+        CLANG, "-fsyntax-only", "-Xclang", "-ast-dump=json", "-iquote", path.parent,
+        "-x", "c", "-",
+    ], input=source, timeout=30))
+    local_arrays = {decl["id"] for stmt in walk(ast) if stmt.get("kind") == "DeclStmt"
+                    for decl in stmt["inner"] if decl["kind"] == "VarDecl" and not decl.get("storageClass")
+                    and not any(n.get("kind", "").endswith("Attr") for n in decl.get("inner", []))}
+    for node in walk(ast):
+        if node.get("kind") == "ForStmt":
+            candidate = match(node, source, local_arrays, interchanged=interchanged)
+            if candidate:
+                yield candidate
+
+
+def verify(files, config, changed_lines):
     outputs = []
     reports = []
     for path in files:
@@ -92,21 +143,21 @@ def verify(files, config):
                 raise ValueError("program output exceeds 1 MiB")
             capture.seek(0)
             outputs.append(capture.read())
-        raw = subprocess.check_output([CLI, path, "--json", "--config", config, "-O0", "--sample", "1"],
-                                      env=dict(os.environ, HARDWARE_EXPLORER_CC=CLANG, HARDWARE_EXPLORER_SAMPLE_RATE="1"),
+        expected = path.with_suffix(".stdout")
+        expected.write_bytes(outputs[-1])
+        raw = subprocess.check_output([CLI, path, "--json", "--config", config, "-O0", "--sample", "1",
+                                       "--check-stdout", expected],
+                                      env=dict(trace_environment(), HARDWARE_EXPLORER_CC=CLANG),
                                       timeout=60)
         result = json.loads(raw)
-        trace = result["traceCompleteness"]
-        provenance = result.get("provenance", {})
-        fidelity = provenance.get("fidelity", {})
-        compiler = provenance.get("toolchain", {}).get("compiler", {})
-        if (fidelity.get("trace") != "full" or fidelity.get("sampleRate") != 1 or fidelity.get("cacheSegments")
-                or compiler.get("optLevel") != "-O0" or not compiler.get("path")
-                or not Path(compiler["path"]).samefile(CLANG)
-                or result["events"] != trace["eventsEmitted"] or result["events"] != trace["eventsObserved"]
-                or not trace["endMarker"] or trace["limitReached"] or trace.get("countMismatch")
-                or not result["events"] or not result.get("summary", {}).get("estimatedCycles")):
+        compiler = result["provenance"]["toolchain"]["compiler"]
+        if (not full_trace(result) or compiler.get("optLevel") != "-O0" or not compiler.get("path")
+                or not Path(compiler["path"]).samefile(CLANG) or not result.get("summary", {}).get("estimatedCycles")):
             raise ValueError("neither comparison nor ranking is valid without complete execution estimates")
+        observed = {row["line"] for row in result["subsystems"]["cacheEvidence"]["lines"]
+                    if row["accesses"] and Path(row["file"]).name == path.name}
+        if not changed_lines <= observed:
+            raise ValueError("cannot verify every edited site in the retained trace")
         reports.append({"l1DataMisses": result["levels"]["l1d"]["misses"],
                         "estimatedCycles": result["summary"]["estimatedCycles"]})
     if not outputs[0] or outputs[0] != outputs[1]:
@@ -117,7 +168,7 @@ def verify(files, config):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("source", type=Path)
     parser.add_argument("--config", default="educational", choices=["educational", "intel", "amd", "apple"])
     parser.add_argument("--verify-trusted", action="store_true", help="execute both trusted standalone programs locally")
@@ -126,19 +177,43 @@ def main():
     if path.suffix != ".c":
         parser.error("expected a standalone C file")
     source = path.read_bytes()
-    ast = json.loads(subprocess.check_output([CLANG, "-fsyntax-only", "-Xclang", "-ast-dump=json", path], timeout=30))
-    patched = source
-    count = 0
-    for node in walk(ast):
-        if node.get("kind") != "ForStmt":
-            continue
-        spans = match(node, source)
-        if spans:
-            (a, b), (c, d) = spans
-            patched = patched[:a] + source[c:d] + source[b:c] + source[a:b] + patched[d:]
-            count += 1
-    if not count:
-        print("No supported independent matrix initialization found.")
+    if args.verify_trusted:
+        # Debug locations have to refer to the same physical source lines.
+        source = re.sub(rb"\r\n|\n\r|\r", b"\n", source)
+        joined = re.sub(rb"\\[ \t]*\n", b"", source.removeprefix(b"\xef\xbb\xbf"))
+        # Comments are whitespace around directives. Preserve quoted fields
+        # so a literal like "/*" cannot hide a directive on a later line.
+        tokens = rb"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?\*/"""
+        clean = re.sub(tokens, lambda m: m[1] or b" ", joined, flags=re.S)
+        if re.search(rb"^\s*(?:#|%:|\?\?=)\s*(?:line\b|\d)", clean, re.M):
+            raise ValueError("verification requires unmapped source lines")
+    edits = {}
+    for ((a, b), (c, d)), bounds in loops(path, source):
+        edits[a] = (d, source[c:d] + source[b:c] + source[a:b], bounds)
+
+    def render():
+        output = bytearray(source)
+        for start, (end, replacement, _) in edits.items():
+            output[start:end] = replacement
+        return bytes(output)
+
+    def valid_sites(candidate):
+        return {spans[0][0]: bounds for spans, bounds in loops(path, candidate, interchanged=True)}
+
+    # A macro such as __LINE__ may expand differently after moving a header.
+    # Recheck both dimensions at every edited byte offset before showing a diff.
+    patched = render()
+    if edits:
+        checked = valid_sites(patched)
+        retained = {a: edit for a, edit in edits.items() if checked.get(a) == edit[2]}
+        if len(retained) != len(edits):
+            edits = retained
+            patched = render()
+            checked = valid_sites(patched)
+            if any(checked.get(a) != edit[2] for a, edit in edits.items()):
+                raise ValueError("candidate bounds changed during verification")
+    if patched == source:
+        print("No supported independent matrix assignment found.")
         return
     print("Try placing the contiguous index in the inner loop. Review the candidate and check outputs.")
     print("".join(difflib.unified_diff(source.decode().splitlines(True), patched.decode().splitlines(True),
@@ -148,7 +223,10 @@ def main():
             files = [Path(tmp) / "original.c", Path(tmp) / "candidate.c"]
             files[0].write_bytes(source)
             files[1].write_bytes(patched)
-            verify(files, args.config)
+            changed_lines = {edit[2][2] for edit in edits.values()}
+            if None in changed_lines or len(changed_lines) != len(edits):
+                raise ValueError("verification requires a separate source line for each assignment")
+            verify(files, args.config, changed_lines)
 
 
 if __name__ == "__main__":

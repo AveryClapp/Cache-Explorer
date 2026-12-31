@@ -19,12 +19,7 @@ struct PrefetchStats {
   uint64_t prefetches_late = 0;    // Demand access before prefetch completed
   uint64_t prefetches_useless = 0; // Evicted before use
 
-  void reset() {
-    prefetches_issued = 0;
-    prefetches_useful = 0;
-    prefetches_late = 0;
-    prefetches_useless = 0;
-  }
+  void reset() { *this = {}; }
 
   [[nodiscard]] constexpr double accuracy() const noexcept {
     if (prefetches_issued == 0)

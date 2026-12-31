@@ -194,3 +194,28 @@
   padding-block: var(--space-1);
 }
 .report-trend span:last-child { text-align: right; }
+
+.interval-sources, .core-shares {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+.interval-sources button, .core-shares label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+.interval-sources code { overflow-wrap: anywhere; text-align: left; }
+.interval-sources span { white-space: nowrap; }
+.core-shares meter { flex: 1; min-width: 0; }
+
+.contention-map { width: 100%; font-variant-numeric: tabular-nums; text-align: right; }
+.contention-map :is(th, td) { padding: var(--space-1) var(--space-2); }
+.contention-map caption { text-align: left; color: var(--text-secondary); }
+
+.run-report .syntax-comment { color: var(--text-muted); font-style: italic; }
+.run-report :is(.syntax-keyword, .syntax-type) { color: var(--silicon); font-weight: bold; }
+.run-report .syntax-number { color: var(--signal-warning); }
+.run-report .syntax-string { color: var(--signal-good); }

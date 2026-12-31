@@ -195,31 +195,24 @@ else
     fail "uncached hits=$U_HITS miss=$U_MISS, cached hits=$C_HITS miss=$C_MISS"
 fi
 
-# Test 11: 3 repetitions → 0 cache hits (2-segment history means warmup takes 3 segments)
-echo -n "Test 11: 3 reps → 0 cache hits (2-seg history warmup)... "
-TRACE=$(gen_repeated_trace 3 10)
-VERBOSE=$(echo "$TRACE" | "$CACHE_SIM" --cache-segments --segment-size 10 --verbose 2>&1 >/dev/null)
-HITS=$(echo "$VERBOSE" | grep -oE 'Hits: [0-9]+' | grep -oE '[0-9]+' | head -1)
-if [ "$HITS" = "0" ]; then
-    pass
-else
-    fail "expected 0 hits, got '$HITS'"
-fi
+# The cold segment is simulated. The second pass is the first reusable
+# hit-only result, so each repetition starting at the third must be a hit.
+for reps in 2 3; do
+    expected=$((reps - 2))
+    echo -n "Test $((9 + reps)): $reps reps → $expected cache hits... "
+    TRACE=$(gen_repeated_trace "$reps" 10)
+    VERBOSE=$(echo "$TRACE" | "$CACHE_SIM" --cache-segments --segment-size 10 --verbose 2>&1 >/dev/null)
+    HITS=$(echo "$VERBOSE" | grep -oE 'Hits: [0-9]+' | grep -oE '[0-9]+' | head -1)
+    if [ "$HITS" = "$expected" ]; then
+        pass
+    else
+        fail "expected $expected hits, got '$HITS'"
+    fi
+done
 
-# Test 12: Exactly 4 repetitions → exactly 1 cache hit (first hit after 3-segment warmup)
-echo -n "Test 12: Exactly 4 reps → exactly 1 cache hit... "
-TRACE=$(gen_repeated_trace 4 10)
-VERBOSE=$(echo "$TRACE" | "$CACHE_SIM" --cache-segments --segment-size 10 --verbose 2>&1 >/dev/null)
-HITS=$(echo "$VERBOSE" | grep -oE 'Hits: [0-9]+' | grep -oE '[0-9]+' | head -1)
-if [ "$HITS" = "1" ]; then
-    pass
-else
-    fail "expected 1 hit, got '$HITS'"
-fi
-
-# Test 13: Stats correct when exactly 1 cache hit occurs (4 reps)
+# Test 13: Stats correct when exactly 1 cache hit occurs (3 reps)
 echo -n "Test 13: Correctness with exactly 1 cache hit... "
-TRACE=$(gen_repeated_trace 4 10)
+TRACE=$(gen_repeated_trace 3 10)
 UNCACHED=$(echo "$TRACE" | "$CACHE_SIM" --json 2>/dev/null)
 CACHED=$(echo "$TRACE"   | "$CACHE_SIM" --json --cache-segments --segment-size 10 2>/dev/null)
 U_HITS=$(echo "$UNCACHED" | jq '.levels.l1d.hits')

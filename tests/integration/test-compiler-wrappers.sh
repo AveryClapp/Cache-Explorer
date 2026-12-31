@@ -4,10 +4,19 @@ set -eu
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cli="$root/backend/scripts/hardware-explore"
 tmp="$(mktemp -d)"
-trap 'rm -f "$tmp"/{clang,clang++,Makefile,hello,hello.c,hello.cpp,hello.o,hello-cxx.o,CacheProfiler-*.so}; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/{clang,clang++,Makefile,hello,hello.c,hello.cpp,hello.o,hello-cxx.o,summary.json,summary.html,CacheProfiler-*.so}; rmdir "$tmp"' EXIT
 export HARDWARE_EXPLORER_CC="${HARDWARE_EXPLORER_CC:-$(command -v clang)}"
 export HARDWARE_EXPLORER_CXX="${HARDWARE_EXPLORER_CXX:-$(command -v clang++)}"
 cd "$tmp"
+python3 - "$cli" <<'PYTEST'
+import subprocess, sys
+help_text = subprocess.check_output([sys.argv[1], 'compare', '--help'], env={'PATH': '/usr/bin:/bin'}, timeout=5)
+assert b'Usage: cache-explore compare' in help_text
+PYTEST
+echo '{"events":1,"levels":{"l1d":{"hits":1,"misses":0},"l2":{"hits":0,"misses":0,"hitRate":null},"l3":{"hits":null,"misses":null,"hitRate":null}}}' > summary.json
+"$cli" report --json summary.json -o summary.html
+test "$(grep -c '>N/A<' summary.html)" = 2
+test "$(grep -c 'class="cache-bar"' summary.html)" = 1
 printf '#!/bin/sh\nexit 42\n' > clang
 cp clang clang++
 chmod +x clang clang++

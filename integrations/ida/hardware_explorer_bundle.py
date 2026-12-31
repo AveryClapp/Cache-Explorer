@@ -58,6 +58,9 @@ def validate_bundle(bundle, schema_path=None):
             raise ValueError("Function starts after site")
         metrics = site["metrics"]
         accesses, misses = metrics["accesses"], metrics["l1dMisses"]
+        peers = metrics.get("peerFills", 0)
+        if peers > misses or bool(peers) != (metrics["estimatedMemoryStallCycles"] is None):
+            raise ValueError("Inconsistent peer fill estimate")
         if metrics["reads"] + metrics["writes"] != accesses or metrics["l1dHits"] + misses != accesses:
             raise ValueError("Inconsistent metric counts")
         if abs(metrics["l1dMissRate"] - (misses / accesses if accesses else 0)) > .00011:

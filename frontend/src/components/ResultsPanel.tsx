@@ -199,7 +199,7 @@ export function ResultsPanel({
             )}
 
             <Suspense fallback={null}>
-              <ReportDetails result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
+              <ReportDetails files={outdated ? [] : files} onJump={onJump} result={result} baselineResult={baselineResult} diffMode={diffMode && comparable} />
             </Suspense>
 
             {/* How this result was produced */}

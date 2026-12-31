@@ -106,7 +106,9 @@ static uint32_t get_thread_id(void) {
   return cached_thread_id;
 }
 
-#define BUFFER_SIZE (1 << 20)
+// Flush every 4096 records. Two batches retain the ring's empty slot
+// without walking a million records of already flushed pages.
+#define BUFFER_SIZE (1 << 13)
 #define BUFFER_MASK (BUFFER_SIZE - 1)
 
 typedef struct {
@@ -125,14 +127,23 @@ static struct {
 } ring_buffer;
 
 #define MAX_FILES 4096
-#define MAX_FILENAME 256
+#define MAX_FILENAME 4096
+// Function ids belong to events, not the filename dictionary. No pages
+// of this side buffer are touched on ordinary untagged runs.
+static char function_ids[BUFFER_SIZE][16];
+static enum { PLAIN, FUNCTION_HEADER_PENDING, FUNCTION_HEADER_SENT } function_mode;
+void __cache_explorer_functions_v2(void) { function_mode = FUNCTION_HEADER_PENDING; }
+
 static struct {
-  char names[MAX_FILES][MAX_FILENAME];
+  char storage[1 << 20];
+  const char *names[MAX_FILES];
+  uint32_t used;
+  unsigned char escape[MAX_FILES];
   uint32_t count;
-  uint32_t overflow_count;  // Track how many files couldn't be registered
-  cache_mutex_t mutex;
-} file_table = { .mutex = CACHE_MUTEX_INITIALIZER };
-static int file_overflow_warned = 0;
+  uint32_t last;
+  uint16_t slots[2 * MAX_FILES];  // index + 1, zero denotes an empty slot
+  int overflow_warned;
+} file_table;
 
 static int output_fd = -1;
 static int text_mode = 1;
@@ -160,36 +171,40 @@ static atomic_uint_fast64_t total_events = 0;
 static uint64_t progress_interval = 0;
 static atomic_uint_fast64_t progress_next = 0;
 
+// The producer already holds event_mutex. Consecutive accesses usually
+// come from the same file, including runs tagged by enclosing function.
 static uint32_t intern_filename(const char *file) {
-  cache_mutex_lock(&file_table.mutex);
-
-  // Search for existing entry
-  for (uint32_t i = 0; i < file_table.count; i++) {
-    if (strcmp(file_table.names[i], file) == 0) {
-      cache_mutex_unlock(&file_table.mutex);
-      return i;
+  if (file_table.count && !strcmp(file_table.names[file_table.last], file))
+    return file_table.last;
+  // Open addressing stays below half full. Confirm equality on every
+  // collision, including after the intern table reaches its limit.
+  uint32_t hash = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)file; *p; ++p)
+    hash = (hash ^ *p) * 16777619u;
+  uint32_t slot = hash % (2 * MAX_FILES);
+  while (file_table.slots[slot]) {
+    uint32_t index = file_table.slots[slot] - 1;
+    if (!strcmp(file_table.names[index], file)) return file_table.last = index;
+    slot = (slot + 1) % (2 * MAX_FILES);
+  }
+  // Reserve the final 12-bit id for unknown locations. Never charge
+  // overflow or an unrepresentable path to an unrelated source file.
+  const size_t length = strlen(file);
+  if (file_table.count >= MAX_FILES - 1 || length >= MAX_FILENAME ||
+      length + 1 > sizeof(file_table.storage) - file_table.used) {
+    if (!file_table.overflow_warned) {
+      file_table.overflow_warned = 1;
+      fprintf(stderr, "[cache-explorer] File table or path limit reached. Additional locations are unknown.\n");
     }
+    return MAX_FILES - 1;
   }
-
-  // Add new entry if space available
-  if (file_table.count < MAX_FILES) {
-    uint32_t idx = file_table.count++;
-    strncpy(file_table.names[idx], file, MAX_FILENAME - 1);
-    file_table.names[idx][MAX_FILENAME - 1] = '\0';  // Ensure null termination
-    cache_mutex_unlock(&file_table.mutex);
-    return idx;
-  }
-
-  // File table overflow - track and warn
-  file_table.overflow_count++;
-  if (!file_overflow_warned) {
-    file_overflow_warned = 1;
-    fprintf(stderr, "[cache-explorer] WARNING: File table overflow (>%d unique files). "
-            "Additional files will be attributed to first file. "
-            "Consider using fewer source files or merging headers.\n", MAX_FILES);
-  }
-  cache_mutex_unlock(&file_table.mutex);
-  return 0;  // Attribute to first file when overflow
+  uint32_t idx = file_table.count++;
+  char *name = file_table.storage + file_table.used;
+  file_table.names[idx] = memcpy(name, file, length + 1);
+  file_table.used += length + 1;
+  file_table.escape[idx] = strpbrk(file, " \t\n\r\f\v") != NULL;
+  file_table.slots[slot] = (uint16_t)(idx + 1);
+  return file_table.last = idx;
 }
 
 static void emit_runtime_progress(uint64_t count) {
@@ -256,6 +271,14 @@ static inline void emit_event_with_src_and_code(uint64_t addr_with_flag,
     flush_locked();
   }
 
+  if (function_mode != PLAIN) {
+    if (*file == '\1' && strlen(file) >= 18 && file[17] == '\2') {
+      memcpy(function_ids[head], file + 1, 16);
+      file += 18;
+    } else {
+      memset(function_ids[head], '0', 16);
+    }
+  }
   ring_buffer.events[head] = (BufferedCacheEvent){
     .event = (CacheEvent){
         .address = addr_with_flag,
@@ -387,7 +410,8 @@ static void initialize_runtime(void) {
   atomic_store(&ring_buffer.head, 0);
   atomic_store(&ring_buffer.tail, 0);
   atomic_store(&total_events, 0);
-  file_table.count = 0;
+  memset(file_table.slots, 0, sizeof(file_table.slots));
+  file_table.used = file_table.count = file_table.last = file_table.overflow_warned = 0;
 
   const char *trace = getenv("HARDWARE_EXPLORER_TRACE");
   if (!trace) trace = getenv("CACHE_EXPLORER_TRACE");
@@ -470,7 +494,7 @@ void __cache_explorer_set_output(const char *path) { set_output(path, 0); }
 
 // Write buffer for batching output (eliminates per-event syscalls)
 #define WRITE_BUF_SIZE (256 * 1024)  // 256KB write buffer
-#define MAX_FORMATTED_EVENT_SIZE (MAX_FILENAME + 128)
+#define MAX_FORMATTED_EVENT_SIZE (3 * MAX_FILENAME + 192)
 static char write_buf[WRITE_BUF_SIZE];
 static int write_buf_pos = 0;
 
@@ -525,26 +549,70 @@ static inline int fmt_dec(char *buf, uint32_t val) {
   return len;
 }
 
-// Format one event into write buffer, flushing if needed
-static inline void fmt_event(char type, uint64_t addr, uint32_t size,
-                             const char *file, uint32_t line, uint32_t tid,
-                             uint64_t code_address,
-                             uint64_t code_image_base) {
-  if (write_buf_pos + MAX_FORMATTED_EVENT_SIZE > WRITE_BUF_SIZE)
-    wb_flush();
+// Use the same location and extension encoding for every event kind.
+static void fmt_event(uint64_t index) {
+  const BufferedCacheEvent *buffered = &ring_buffer.events[index];
+  const CacheEvent *e = &buffered->event;
+  const uint64_t flags = e->address;
+  const int store = (flags & EVENT_STORE_FLAG) != 0;
+  const unsigned subtype = (flags >> 54) & 3;
+  char kind;
+  if (flags & EVENT_BRANCH_FLAG) kind = 'B';
+  else if (flags & EVENT_MEMINTR_FLAG) kind = subtype == 1 ? 'Z' : subtype == 2 ? 'O' : 'M';
+  else if (flags & EVENT_ATOMIC_FLAG) {
+    const unsigned op = (flags >> 57) & 3;
+    kind = op == 3 ? 'C' : (op == 2 || store) ? 'X' : 'A';
+  } else if (flags & EVENT_VECTOR_FLAG) kind = store ? 'U' : 'V';
+  else if (flags & EVENT_PREFETCH_FLAG) kind = 'P';
+  else if (flags & EVENT_ICACHE_FLAG) kind = 'I';
+  else kind = store ? 'S' : 'L';
+
+  if (write_buf_pos + MAX_FORMATTED_EVENT_SIZE > WRITE_BUF_SIZE) wb_flush();
   char *p = write_buf + write_buf_pos;
-  *p++ = type;
+  *p++ = kind;
+  if (kind == 'P' && subtype) *p++ = '0' + subtype;
   *p++ = ' ';
-  p += fmt_hex(p, addr);
+  p += fmt_hex(p, flags & EVENT_ADDR_MASK);
+  if (kind == 'M' || kind == 'O') {
+    *p++ = ' ';
+    p += fmt_hex(p, e->src_address);
+  }
   *p++ = ' ';
-  p += fmt_dec(p, size);
+  p += fmt_dec(p, e->size);
   *p++ = ' ';
-  while (*file) *p++ = *file++;
+  if (function_mode != PLAIN) {
+    *p++ = '@';
+    memcpy(p, function_ids[index], 16);
+    p += 16;
+    *p++ = '@';
+  }
+  const uint32_t id = e->line >> 20;
+  const char *file = id < file_table.count ? file_table.names[id] : "?";
+  if (file_table.escape[id]) {
+    static const char hex[] = "0123456789abcdef";
+    while (*file) {
+      unsigned char c = (unsigned char)*file++;
+      if (c <= ' ' || c == '%') {
+        *p++ = '%';
+        *p++ = hex[c >> 4];
+        *p++ = hex[c & 15];
+      } else *p++ = c;
+    }
+  } else {
+    while (*file) *p++ = *file++;
+  }
   *p++ = ':';
-  p += fmt_dec(p, line);
+  p += fmt_dec(p, e->line & 0xFFFFF);
   *p++ = ' ';
   *p++ = 'T';
-  p += fmt_dec(p, tid);
+  p += fmt_dec(p, e->thread_id);
+  if (file_table.escape[id]) {
+    *p++ = ' ';
+    *p++ = 'E';
+    *p++ = '1';
+  }
+  const uint64_t code_address = buffered->code_address;
+  const uint64_t code_image_base = buffered->code_image_base;
   if (code_address != 0) {
     *p++ = ' ';
     *p++ = 'C';
@@ -558,54 +626,6 @@ static inline void fmt_event(char type, uint64_t addr, uint32_t size,
     *p++ = 'R';
     p += fmt_hex(p, code_address - code_image_base);
   }
-  *p++ = '\n';
-  write_buf_pos = (int)(p - write_buf);
-}
-
-// Format event with two addresses (memcpy/memmove)
-static inline void fmt_event_src(char type, uint64_t addr, uint64_t src_addr,
-                                 uint32_t size, const char *file, uint32_t line,
-                                 uint32_t tid) {
-  if (write_buf_pos + MAX_FORMATTED_EVENT_SIZE > WRITE_BUF_SIZE)
-    wb_flush();
-  char *p = write_buf + write_buf_pos;
-  *p++ = type;
-  *p++ = ' ';
-  p += fmt_hex(p, addr);
-  *p++ = ' ';
-  p += fmt_hex(p, src_addr);
-  *p++ = ' ';
-  p += fmt_dec(p, size);
-  *p++ = ' ';
-  while (*file) *p++ = *file++;
-  *p++ = ':';
-  p += fmt_dec(p, line);
-  *p++ = ' ';
-  *p++ = 'T';
-  p += fmt_dec(p, tid);
-  *p++ = '\n';
-  write_buf_pos = (int)(p - write_buf);
-}
-
-// Format prefetch with hint level
-static inline void fmt_prefetch(uint8_t hint, uint64_t addr, uint32_t size,
-                                const char *file, uint32_t line, uint32_t tid) {
-  if (write_buf_pos + MAX_FORMATTED_EVENT_SIZE > WRITE_BUF_SIZE)
-    wb_flush();
-  char *p = write_buf + write_buf_pos;
-  *p++ = 'P';
-  if (hint > 0) *p++ = '0' + hint;
-  *p++ = ' ';
-  p += fmt_hex(p, addr);
-  *p++ = ' ';
-  p += fmt_dec(p, size);
-  *p++ = ' ';
-  while (*file) *p++ = *file++;
-  *p++ = ':';
-  p += fmt_dec(p, line);
-  *p++ = ' ';
-  *p++ = 'T';
-  p += fmt_dec(p, tid);
   *p++ = '\n';
   write_buf_pos = (int)(p - write_buf);
 }
@@ -624,63 +644,14 @@ static void flush_locked(void) {
   uint64_t head = atomic_load_explicit(&ring_buffer.head, memory_order_acquire);
 
   if (text_mode) {
+    if (function_mode == FUNCTION_HEADER_PENDING && tail != head) {
+      static const char marker[] = "# hardware-explorer-functions 1\n";
+      memcpy(write_buf, marker, sizeof(marker)-1);
+      write_buf_pos = sizeof(marker)-1;
+      function_mode = FUNCTION_HEADER_SENT;
+    }
     while (tail != head) {
-      BufferedCacheEvent *buffered = &ring_buffer.events[tail];
-      CacheEvent *e = &buffered->event;
-      uint64_t addr = e->address & EVENT_ADDR_MASK;
-      uint32_t file_id = e->line >> 20;
-      uint32_t line = e->line & 0xFFFFF;
-      const char *file = (file_id < file_table.count) ? file_table.names[file_id] : "?";
-
-      // Check event type flags from high bits
-      int is_store = (e->address & EVENT_STORE_FLAG) != 0;
-      int is_icache = (e->address & EVENT_ICACHE_FLAG) != 0;
-      int is_prefetch = (e->address & EVENT_PREFETCH_FLAG) != 0;
-      int is_vector = (e->address & EVENT_VECTOR_FLAG) != 0;
-      int is_atomic = (e->address & EVENT_ATOMIC_FLAG) != 0;
-      int is_memintr = (e->address & EVENT_MEMINTR_FLAG) != 0;
-      int is_branch = (e->address & EVENT_BRANCH_FLAG) != 0;
-
-      if (is_branch) {
-        // addr holds the branch-site id (flag bit cleared); size holds taken.
-        fmt_event('B', addr & ~EVENT_BRANCH_FLAG, e->size, file, line,
-                  e->thread_id, buffered->code_address,
-                  buffered->code_image_base);
-      } else if (is_memintr) {
-        uint64_t intrinsic_type = (e->address >> 54) & 0x3;
-        if (intrinsic_type == 1) {
-          fmt_event('Z', addr, e->size, file, line, e->thread_id,
-                    buffered->code_address, buffered->code_image_base);
-        } else if (intrinsic_type == 2) {
-          fmt_event_src('O', addr, e->src_address, e->size, file, line, e->thread_id);
-        } else {
-          fmt_event_src('M', addr, e->src_address, e->size, file, line, e->thread_id);
-        }
-      } else if (is_atomic) {
-        uint64_t atomic_type = (e->address >> 57) & 0x3;
-        char event_type;
-        if (atomic_type == 3) event_type = 'C';
-        else if (atomic_type == 2) event_type = 'X';
-        else if (is_store) event_type = 'X';
-        else event_type = 'A';
-        fmt_event(event_type, addr, e->size, file, line, e->thread_id,
-                  buffered->code_address, buffered->code_image_base);
-      } else if (is_vector) {
-        fmt_event(is_store ? 'U' : 'V', addr, e->size, file, line,
-                  e->thread_id, buffered->code_address,
-                  buffered->code_image_base);
-      } else if (is_prefetch) {
-        uint8_t hint = (e->address >> 54) & 0x3;
-        fmt_prefetch(hint, addr, e->size, file, line, e->thread_id);
-      } else if (is_icache) {
-        fmt_event('I', addr, e->size, file, line, e->thread_id,
-                  buffered->code_address, buffered->code_image_base);
-      } else {
-        fmt_event(is_store ? 'S' : 'L', addr, e->size, file, line,
-                  e->thread_id, buffered->code_address,
-                  buffered->code_image_base);
-      }
-
+      fmt_event(tail);
       tail = (tail + 1) & BUFFER_MASK;
     }
     // Flush remaining buffered output

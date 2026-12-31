@@ -3,8 +3,18 @@ on:
   pull_request:
     paths:
       - backend/cache-simulator/**
+      - backend/runtime/**
+      - backend/llvm-pass/**
+      - backend/scripts/build-passes.sh
+      - scripts/install-intel-llvm.sh
+      - scripts/llvm21-osx-64.lock
+      - tests/integration/check-built-pass.sh
+      - tests/integration/check-model-sanitizers.sh
       - benchmarks/regression.py
+      - benchmarks/continuous.cpp
       - benchmarks/replay_history.py
+      - tests/integration/check-replay-gates.py
+      - tests/integration/check-replay-pair.py
       - .github/workflows/replay.yml
   schedule:
     - cron: '17 4 * * *'
@@ -29,13 +39,56 @@ jobs:
           cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 3
           ctest --test-dir build --output-on-failure
+          python3 tests/integration/check-replay-gates.py
           python3 benchmarks/regression.py build/cache-sim --runs 1 --seed "$GITHUB_RUN_NUMBER"
+      - name: Test native trace runtime
+        run: |
+          cmake -S backend/runtime -B rt -DCMAKE_BUILD_TYPE=Release
+          cmake --build rt --parallel 3
+          ctest --test-dir rt --output-on-failure --no-tests=error
+      - name: Load a native plugin on the additional architectures
+        if: matrix.os != 'ubuntu-22.04'
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            bash scripts/install-intel-llvm.sh
+            prefix="$RUNNER_TEMP/llvm"
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            major=21
+          else
+            sudo apt-get update
+            sudo apt-get install -y llvm-18-dev clang-18 ninja-build
+            prefix=/usr/lib/llvm-18
+            major=18
+          fi
+          backend/scripts/build-passes.sh "$major" passes "$prefix/lib/cmake/llvm"
+          bash tests/integration/check-built-pass.sh "$prefix/bin/clang" passes/*.so rt/libcache-explorer-rt.a
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cmake -S backend/cache-simulator -B build -A x64
+      - run: cmake --build build --config Release --parallel 3
+      - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - run: python tests/integration/check-hierarchy.py build/Release/cache-sim.exe
+      - run: python tests/integration/check-replay-pair.py build/Release/cache-sim.exe
+  model-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check generated reference traces under ASan and UBSan
+        run: bash tests/integration/check-model-sanitizers.sh "$GITHUB_RUN_NUMBER"
   performance:
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -46,18 +99,41 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline
           persist-credentials: false
+      - name: Find the last successful scheduled baseline
+        id: nightly
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh run list --workflow replay.yml --event schedule --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.nightly.outputs.sha != ''
+        with:
+          ref: ${{ steps.nightly.outputs.sha }}
+          path: baseline
+          persist-credentials: false
       - name: Measure build and matched replay
         run: |
           args=()
-          if [[ -d baseline/backend/cache-simulator ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule && ! -f baseline/benchmarks/continuous.cpp ]]; then
+            echo "::notice::No compatible scheduled baseline. Applying absolute replay budgets."
+          elif [[ -d baseline/backend/cache-simulator ]]; then
             cmake -S baseline/backend/cache-simulator -B previous -DCMAKE_BUILD_TYPE=Release
             cmake --build previous --parallel 3 --target cache-sim
-            args+=(--base previous/cache-sim)
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            args+=(--base previous/cache-sim --max-rss-ratio 1.20)
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              cmake --build previous --parallel 3 --target continuous-replay
+            fi
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             args+=(--long)
+            export REPLAY_BASE_SHA="${{ steps.nightly.outputs.sha }}"
           fi
           cmake -S backend/cache-simulator -B build -DCMAKE_BUILD_TYPE=Release
           /usr/bin/time -f %e -o build-seconds.txt cmake --build build --parallel 3 --target cache-sim
+          cmake --build build --parallel 3 --target continuous-replay
+          python3 tests/integration/check-replay-gates.py build/continuous-replay
           REPLAY_BUILD_SECONDS="$(cat build-seconds.txt)" python3 benchmarks/regression.py build/cache-sim "${args[@]}" > replay.json
       - name: Chart the last ten successful scheduled replays
         if: github.event_name == 'schedule'
@@ -77,7 +153,7 @@ jobs:
           {
             echo '| Pattern | Events | Events/s | Peak RSS bytes | Time vs base |'
             echo '|---|---:|---:|---:|---:|'
-            jq -r '.cases[] | "| \(.pattern) | \(.events) | \(.candidate.events_per_second) | \(.candidate.peak_rss_bytes) | \(.time_ratio // "—") |"' replay.json
+            jq -r '.cases[] | "| \(.pattern) | \(.events) | \(.candidate.events_per_second) | \(.candidate.peak_rss_bytes // "—") | \(.time_ratio // "—") |"' replay.json
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()

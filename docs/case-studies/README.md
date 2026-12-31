@@ -4,6 +4,12 @@ These examples use LLVM 21 on macOS with the repository's Preview simulator.
 Numbers are observations from complete traces. They do not measure wall-clock
 speedups. Absolute counts can vary across toolchains, layout and scheduling.
 
+Run `python3 tests/integration/check-case-studies.py` to verify the BVH,
+particle, join and blur kernels below. The script also alternates seven native
+trials per layout and checks every checksum. `medianProcessWallNs` includes
+startup and output. Small kernels can spend most of that time launching.
+Use the raw samples to judge noise before interpreting any difference.
+
 ## Image processing · keep the stencil, change traversal
 
 [image_blur.c](../../examples/image_blur.c) computes the same 3×3 blur in two
@@ -77,7 +83,16 @@ attributing a cost to those flags. Repeat runs because scheduling varies.
 
 ### Reproducing the three kernels
 
-From the repository root, set `name` to `bvh`, `particles` or `join`. Compare
+Run `python3 tests/integration/check-case-studies.py` from the repository
+root with the project's Clang on your path. This builds and executes all six
+trusted variants, checks each known checksum and uses `--check-stdout` to
+require identical instrumented output and a successful exit. It rejects
+incomplete traces and requires fewer L3 misses for the compact BVH and
+fewer L1 misses for the particle layout. It prints sharing counts for the
+join without a directional assertion because scheduling changes those
+counts. Measure native speed separately.
+
+For manual inspection, set `name` to `bvh`, `particles` or `join`. Compare
 the two JSON files in a fresh directory. Keep the compiler and preset fixed.
 
 ```bash

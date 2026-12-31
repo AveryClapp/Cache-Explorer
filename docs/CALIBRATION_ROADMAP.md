@@ -67,7 +67,24 @@ named CPU profile, repository workload and source digests, declared variants,
 and expected metric relationship. Use the full metric name in both hardware
 and simulator data. A proxy counter alone cannot support a calibrated claim.
 
-A passing packet checks internal consistency. Reviewers still need to inspect
+To enforce a tolerance independently of the submitted packets, add
+`--max-p95=levels.l1d.hitRate:0.02` to validation. This example allows two
+percentage points of absolute error at p95 in each represented profile.
+Repeat for other normalized metrics. An absent requested metric fails the
+check. Choose tolerances before collecting data and check the observation
+counts. Use `--require-coverage` separately to enforce all six datasets.
+
+Each packet needs an independent capture. For the same CPU, workload, variant
+and metric, the validator rejects repeated timestamps or an identical counter
+value and wall-time sample series. Renaming a packet does not add evidence.
+
+Run `backend/scripts/cache-explore calibration --require-coverage --json`
+to check for at least one validated Level 2 or higher calibrated claim
+for each default vendor's cache hierarchy and branch prediction. The
+`missingCoverage` list suggests repository workloads for each gap. Fixtures
+alone should fail this check. Normal validation still accepts schema examples.
+
+This checks for missing evidence only. A passing packet checks internal consistency. Reviewers still need to inspect
 the original counter captures, host details, repeatability and variance before
 promoting a model. A synthetic test can exercise these checks without measuring
 any hardware.
@@ -120,6 +137,39 @@ field graduates only when the evidence packet proves the expected relationship,
 the workload hash is stable, the run is reproducible, and the caveats are shown
 in the profile trust packet.
 
+Run **Calibration promotion check** on the proposed revision with the
+reviewed p95 limits for L1 data hit rate (fraction) and branch mispredictions
+(count). It requires all six measured datasets and retains the gate result
+as `coverage.json` even on failure. It cannot change a profile or publish
+a release. Preview CI separately checks packet integrity.
+
+### Local observations before calibration
+
+With the project's upstream Clang on PATH, run
+`out=$(mktemp) && python3 benchmarks/calibration/collect-local.py > "$out"`
+from the repository root. Build the matching pass locally first. The
+collector requires its LLVM major sidecar and disables plugin downloads.
+It executes only the two bundled workload pairs.
+It checks their known outputs and all twelve same-compiler instrumented runs
+against the Intel, AMD and Apple manifests. The native samples refer to the
+one host running the command, regardless of the simulated presets.
+
+The collector alternates variants after a warmup. Wall times include process
+startup. On macOS, separate `/usr/bin/time -l` runs record retired instructions
+and elapsed cycles when available. Process-wide counters include work outside
+the simulated region. Neither those counters nor wall times measure L1 or
+branch misses. Keep this report outside the evidence directory. It is
+deliberately ineligible for calibration.
+
+On Linux, `--perf` requires separate cycles, instructions, branches,
+branch misses, L1 data loads and load misses for every trial. Unsupported
+or ambiguous counters fail the collection. These process-wide counters
+include startup, may be multiplexed, and cannot be directly equated with
+simulated demand traffic. Use `--cpu N` to pin to an allowed Linux CPU
+and record the visible governor and frequency bounds when available.
+`--power-mode NAME` records the operator's description without changing
+host settings. Missing policy data stays unknown.
+
 ### Submitting measured evidence
 
 Start with `image-blur-stencil-{intel,amd,apple}` and
@@ -159,3 +209,15 @@ packets and workload coverage alongside them.
 The validator rejects missing controls, exceeded tolerances and mismatched
 manifests. Coverage is separate for each profile. A passing packet alone
 cannot promote a vendor profile or remove Preview.
+
+Measured packets must include hexadecimal SHA-256 digests for the LLVM pass,
+runtime and simulator and a version for the counter tool. Map each exact
+relationship metric in `counterSource.metricCounters` to its nonempty list of
+declared counter names. Use the same keys in `counterSource.metricScope`.
+L1 data metrics require `demand-loads-and-stores`, including both misses
+and accesses across reads and writes. Load-only counters cannot validate
+a mixed trace. L1I requires `instruction-fetches`. L2 and L3 require
+`l2-demand-lookups` and `l3-demand-lookups` respectively, counting only
+demands reaching that level. Branch prediction requires `conditional-branches`.
+These declarations describe the population. Reviewers still need to
+verify the event semantics, raw counts and artifact identities on the host.

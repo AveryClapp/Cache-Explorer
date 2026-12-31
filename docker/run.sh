@@ -211,7 +211,8 @@ export HARDWARE_EXPLORER_TRACE=/dev/fd/3
 export CACHE_EXPLORER_SAMPLE_RATE="$SAMPLE_RATE"
 export CACHE_EXPLORER_MAX_EVENTS="$EVENT_LIMIT"
 
-SIM_ARGS=(--config "$CONFIG" --prefetch "$PREFETCH" --prefetch-degree 2 --json "${EXTRA_SIM_ARGS[@]}")
+SIM_ARGS=(--config "$CONFIG" --json "${EXTRA_SIM_ARGS[@]}")
+if [[ "$PREFETCH" != preset ]]; then SIM_ARGS+=(--prefetch "$PREFETCH" --prefetch-degree 2); fi
 if [[ "$LANGUAGE" != zig ]]; then SIM_ARGS+=(--expect-trace-end); fi
 if [[ "$FAST_MODE" == 1 ]]; then SIM_ARGS+=(--fast); fi
 if [[ "$CACHE_SEGMENTS" == 1 ]]; then SIM_ARGS+=(--cache-segments); fi

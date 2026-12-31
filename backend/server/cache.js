@@ -3,6 +3,7 @@
  * Caches compilation results to speed up repeat runs
  */
 
+import { sandboxResultError } from './services/sandboxResult.js';
 import crypto from 'crypto';
 import { getCache, setCache, pruneCache } from './db.js';
 
@@ -14,8 +15,8 @@ let pruneInterval = null;
  */
 export function generateCacheKey(inputs) {
   const normalized = {
-    // Earlier results count modified data forwards as invalidations and lack access windows.
-    schemaVersion: 9,
+    // Prior sandbox entries were decorated before the emitted profile was checked.
+    schemaVersion: 11,
     language: inputs.language,
     files: inputs.files.map(f => ({ name: f.name, code: f.code, language: f.language })),
     config: inputs.config,
@@ -47,6 +48,11 @@ export function generateCacheKey(inputs) {
   return crypto.createHash('sha256').update(json).digest('hex');
 }
 
+function cacheable(inputs, result) {
+  if (!result || result.error || result.traceCompleteness?.endMarker === false || result.traceCompleteness?.countMismatch) return false;
+  return inputs.executor !== 'sandbox' || (inputs.language !== 'zig' && !sandboxResultError(result, inputs));
+}
+
 /**
  * Try to get a cached result
  * Returns null if not found or expired
@@ -57,7 +63,8 @@ export function getCachedResult(inputs) {
 
   if (cached) {
     try {
-      return JSON.parse(cached);
+      const result = JSON.parse(cached);
+      return cacheable(inputs, result) ? result : null;
     } catch (e) {
       console.warn('Failed to parse cached result:', e);
       return null;
@@ -71,7 +78,7 @@ export function getCachedResult(inputs) {
  * Store a compilation result in cache
  */
 export function cacheResult(inputs, result) {
-  if (result?.error || result?.traceCompleteness?.endMarker === false || result?.traceCompleteness?.countMismatch) return false;
+  if (!cacheable(inputs, result)) return false;
   const hash = generateCacheKey(inputs);
   const json = JSON.stringify(result);
 

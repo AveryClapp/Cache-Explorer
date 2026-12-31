@@ -1,6 +1,8 @@
 .vscode/**
 .vscode-test/**
 src/**
+test/**
+eslint.config.cjs
 .gitignore
 .yarnrc
 vsc-extension-quickstart.md
@@ -8,4 +10,3 @@ vsc-extension-quickstart.md
 **/.eslintrc.json
 **/*.map
 **/*.ts
-node_modules/**

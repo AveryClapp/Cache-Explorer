@@ -1,5 +1,10 @@
 #include "CacheExplorerPass.hpp"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Support/JSON.h"
 #include <optional>
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
@@ -302,6 +307,7 @@ class Instrumentation {
   Module &M;
   LLVMContext &Ctx;
   StringMap<GlobalVariable *> Files;
+  std::string FunctionTag;
 
   Type *Ptr = PointerType::getUnqual(Ctx);
   Type *I32 = Type::getInt32Ty(Ctx);
@@ -328,10 +334,13 @@ class Instrumentation {
   FunctionCallee Branch = hook("__tag_branch", {I64, I32, Ptr, I32});
 
   Value *source(IRBuilder<> &Builder, const DebugLoc &Loc) {
-    auto &File = Files[Loc->getFilename()];
-    if (!File) File = Builder.CreateGlobalString(Loc->getFilename());
+    const StringRef Name = Loc->getFilename();
+    auto &File = Files[Name];
+    if (!File) File = Builder.CreateGlobalString(FunctionTag + Name.str());
     return File;
   }
+
+  void memoryCall(CallBase &Call);
 
   void access(Instruction &I, Value *Ptr, Type *Ty, FunctionCallee Hook) {
     IRBuilder<> Builder(&I);
@@ -346,7 +355,83 @@ public:
   void run(Function &F);
 };
 
+// Use a stable enclosing-function key independent of the IR fingerprint.
+// Inlined locations can share a filename and line across several callers.
+static std::string describeFunction(const Function &F) {
+  std::string text;
+  raw_string_ostream stream(text);
+  F.print(stream);
+  const auto hash = SHA256::hash(arrayRefFromStringRef(stream.str()));
+  const auto identity = F.getParent()->getModuleIdentifier() + '\0' + F.getName().str();
+  const auto id = toHex(SHA256::hash(arrayRefFromStringRef(identity)), true).substr(0, 16);
+  errs() << "HE-FUNCTION " << json::Value(json::Object{
+    {"name", F.getName()}, {"ir", toHex(hash, true)}, {"id", id}
+  }) << '\n';
+  return "\1" + id + "\2";
+}
+
+// Instrument completed libc transfers as well as compiler intrinsics. An
+// invoke may unwind, so place the hook on its normal edge only.
+void Instrumentation::memoryCall(CallBase &Call) {
+  auto *Callee = Call.getCalledFunction();
+  if (!Callee || !Callee->isDeclaration() || Call.isMustTailCall()) return;
+  const auto Name = Callee->getName();
+  const bool Hint = Name.starts_with("llvm.prefetch");
+  const bool Copy = Name.starts_with("llvm.memcpy") || Name == "memcpy" || Name == "__memcpy_chk";
+  const bool Move = Name.starts_with("llvm.memmove") || Name == "memmove" || Name == "__memmove_chk";
+  const bool Set = Name.starts_with("llvm.memset") || Name == "memset" || Name == "__memset_chk";
+  if (!Hint && !Copy && !Move && !Set) return;
+  DebugLoc Loc = Call.getDebugLoc();
+  while (Loc && isSystemHeader(Loc->getFilename())) Loc = Loc->getInlinedAt();
+  if (!Loc) return;
+  if (!Callee->isIntrinsic() &&
+      (Call.arg_size() != (Name.ends_with("_chk") ? 4u : 3u) ||
+       Call.getType() != Ptr ||
+       Call.getArgOperand(0)->getType() != Ptr ||
+       (Set ? !Call.getArgOperand(1)->getType()->isIntegerTy() : Call.getArgOperand(1)->getType() != Ptr) ||
+       !Call.getArgOperand(2)->getType()->isIntegerTy())) return;
+
+  Instruction *Where = &Call;
+  if (auto *Invoke = dyn_cast<InvokeInst>(&Call)) {
+    auto *Normal = Invoke->getNormalDest();
+    if (!Normal->getSinglePredecessor()) Normal = SplitEdge(Invoke->getParent(), Normal);
+    Where = &*Normal->getFirstInsertionPt();
+  } else if (!Callee->isIntrinsic()) {
+    Where = Call.getNextNode();
+  }
+  IRBuilder<> Builder(Where);
+  Builder.SetCurrentDebugLocation(Loc);
+  auto *File = source(Builder, Loc);
+  auto *Line = Builder.getInt32(Loc->getLine());
+  auto *Dest = Call.getArgOperand(0);
+  if (Hint) {
+    auto *Level = Builder.CreateZExtOrTrunc(Call.getArgOperand(3), Builder.getInt8Ty());
+    Builder.CreateCall(Prefetch, {Dest, Builder.getInt32(64), Level, File, Line});
+    return;
+  }
+  auto *Length = Call.getArgOperand(2);
+  // UINT32_MAX always exceeds the simulator's per-access line budget.
+  // Saturate larger transfers so a 4 GiB copy cannot wrap to a zero event.
+  if (Length->getType()->getIntegerBitWidth() > 32) {
+    auto *Maximum = ConstantInt::get(Length->getType(), UINT32_MAX);
+    Length = Builder.CreateSelect(Builder.CreateICmpUGT(Length, Maximum), Maximum, Length);
+  }
+  auto *Size = Builder.CreateZExtOrTrunc(Length, I32);
+  if (Set) Builder.CreateCall(Memset, {Dest, Size, File, Line});
+  else Builder.CreateCall(Copy ? Memcpy : Memmove, {Dest, Call.getArgOperand(1), Size, File, Line});
+}
+
 void Instrumentation::run(Function &F) {
+  if (std::getenv("HARDWARE_EXPLORER_DESCRIBE_FUNCTIONS")) {
+    Files.clear();
+    FunctionTag = describeFunction(F);
+    // Both module and manual function passes require a compatible runtime.
+    if (!M.getFunction("__cache_explorer_functions_v2")) {
+      auto Init = hook("__cache_explorer_functions_v2", {});
+      appendToGlobalCtors(M, cast<Function>(Init.getCallee()), 101);
+    }
+  }
+  SmallVector<CallBase *, 8> Calls;
   for (auto &BB : F) {
     // Count instructions in this basic block for I-cache simulation
     uint32_t instrCount = 0;
@@ -389,6 +474,11 @@ void Instrumentation::run(Function &F) {
       if (!I.getDebugLoc())
         continue;
 
+      if (auto *Call = dyn_cast<CallBase>(&I); Call && !isa<CallBrInst>(Call)) {
+        Calls.push_back(Call);
+        continue;
+      }
+
       // Also check per-instruction if it's from a system header
       // (handles inlined code from STL)
       if (const DebugLoc &DbgLoc = I.getDebugLoc()) {
@@ -409,28 +499,6 @@ void Instrumentation::run(Function &F) {
         Type *Ty = Op->getValueOperand()->getType();
         access(I, Op->getPointerOperand(), Ty,
                Op->isAtomic() ? AtomicStore : Ty->isVectorTy() ? VectorStore : Store);
-      } else if (auto *Call = dyn_cast<CallInst>(&I)) {
-        auto *Callee = Call->getCalledFunction();
-        if (!Callee) continue;
-        StringRef Name = Callee->getName();
-        bool Copy = Name.starts_with("llvm.memcpy");
-        bool Move = Name.starts_with("llvm.memmove");
-        bool Set = Name.starts_with("llvm.memset");
-        if (!Copy && !Move && !Set && !Name.starts_with("llvm.prefetch")) continue;
-
-        IRBuilder<> Builder(&I);
-        auto *File = source(Builder, I.getDebugLoc());
-        auto *Line = Builder.getInt32(I.getDebugLoc()->getLine());
-        auto *Dest = Call->getArgOperand(0);
-        if (Copy || Move || Set) {
-          auto *Size = Builder.CreateZExtOrTrunc(Call->getArgOperand(2), I32);
-          if (Set) Builder.CreateCall(Memset, {Dest, Size, File, Line});
-          else Builder.CreateCall(Copy ? Memcpy : Memmove,
-                                  {Dest, Call->getArgOperand(1), Size, File, Line});
-        } else {
-          auto *Hint = Builder.CreateZExtOrTrunc(Call->getArgOperand(3), Builder.getInt8Ty());
-          Builder.CreateCall(Prefetch, {Dest, Builder.getInt32(64), Hint, File, Line});
-        }
       } else if (auto *BI = dyn_cast<BranchInst>(&I); BI && BI->isConditional()) {
         IRBuilder<> Builder(&I);
         auto *Taken = Builder.CreateZExt(BI->getCondition(), I32);
@@ -440,6 +508,8 @@ void Instrumentation::run(Function &F) {
       }
     }
   }
+  // Splitting invoke edges must not change the basic blocks being counted.
+  for (auto *Call : Calls) memoryCall(*Call);
 }
 
 } // anonymous namespace

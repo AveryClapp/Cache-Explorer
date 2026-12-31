@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,7 @@ struct SimulatorOptions {
     int num_cores = 0;  // 0 = auto-detect from trace
     PrefetchPolicy prefetch_policy = PrefetchPolicy::NONE;
     int victim_lines = 0;
+    std::optional<InclusionPolicy> placement;
     int prefetch_degree = 2;
     bool verbose = false;
     bool json_output = false;
@@ -36,6 +38,10 @@ struct SimulatorOptions {
     bool check_config = false;
     // Trace comes from the LLVM runtime, which ends a clean run with a
     // '# hardware-explorer-end' trailer; report traceCompleteness in JSON.
+    bool function_trace = false;
+    unsigned at_event = 0;
+    unsigned timeline_cycles = 0;
+    std::string incremental_pair;
     bool expect_trace_end = false;
     bool require_events = false;
     std::vector<std::string> lab;

@@ -5,7 +5,9 @@
 #include <stdio.h>
 
 #define N 100000
+#ifndef REPS
 #define REPS 10
+#endif
 
 int arr[N];
 

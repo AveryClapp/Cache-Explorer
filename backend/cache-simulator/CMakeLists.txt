@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(CacheSimulator)
 
-set(CMAKE_CXX_STANDARD 17)
+if(MSVC)
+  # MSVC requires C++20 for designated aggregate initialization.
+  set(CMAKE_CXX_STANDARD 20)
+else()
+  set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(CacheSimulator
@@ -42,6 +47,11 @@ if(WIN32)
   target_compile_definitions(hardware-explorer-symbolize-pdb PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../benchmarks/continuous.cpp")
+  add_executable(continuous-replay EXCLUDE_FROM_ALL ../../benchmarks/continuous.cpp)
+  target_link_libraries(continuous-replay CacheSimulator)
+endif()
+
 # Tests
 
 include(CTest)
@@ -64,5 +74,5 @@ if(BUILD_TESTING)
 endif()
 
 # Experimental offline replay, excluded from product and release builds.
-add_executable(hardware-explorer-study EXCLUDE_FROM_ALL src/TraceStudy.cpp)
+add_executable(hardware-explorer-study src/TraceStudy.cpp)
 target_link_libraries(hardware-explorer-study CacheSimulator)

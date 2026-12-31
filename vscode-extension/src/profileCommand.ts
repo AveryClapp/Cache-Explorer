@@ -14,9 +14,7 @@ export async function profileCurrentFile(
   options: { allowRemotePrompt?: boolean } = {},
 ): Promise<CacheResult | null> {
   const generation = ++nextRequest;
-  pending.set(document, generation);
   const version = document.version;
-  const stale = () => pending.get(document) !== generation || document.version !== version || document.isClosed;
   const config = vscode.workspace.getConfiguration('cacheExplorer');
   const serverUrl = config.get<string>('serverUrl') || 'ws://localhost:3001/ws';
   const endpoint = validatedServerUrl(serverUrl);
@@ -31,6 +29,10 @@ export async function profileCurrentFile(
     );
     if (choice !== 'Send Source') return null;
   }
+  // Rejected automatic requests must not invalidate a confirmed manual run.
+  if ((pending.get(document) ?? 0) > generation || document.version !== version || document.isClosed) return null;
+  pending.set(document, generation);
+  const stale = () => pending.get(document) !== generation || document.version !== version || document.isClosed;
   const configuredProfile = config.get<string>('hardwarePreset') || 'educational';
   const hardwarePreset = LEGACY_PROFILE_ALIASES[configuredProfile] || configuredProfile;
 
@@ -43,153 +45,68 @@ export async function profileCurrentFile(
     async (progress, token) => {
       if (stale() || token.isCancellationRequested) return null;
       return new Promise<CacheResult | null>((resolve, reject) => {
-        let ws: WebSocket | null = null;
-        let resolved = false;
-        let timeoutHandle: NodeJS.Timeout | undefined;
+        progress.report({ message: 'Connecting to server...' });
+        const ws = new WebSocket(endpoint.toString());
+        let settled = false;
+        let cancellation: vscode.Disposable | undefined;
+        const timer = setTimeout(() => finish(null, new Error('Profile request timed out')), 300000);
 
-        const cleanup = () => {
-          if (timeoutHandle) {
-            clearTimeout(timeoutHandle);
-            timeoutHandle = undefined;
-          }
-          if (ws) {
-            try {
-              ws.close();
-            } catch {
-              // Ignore close errors
-            }
-            ws = null;
-          }
-        };
+        function finish(result: CacheResult | null, error?: unknown) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cancellation?.dispose();
+          try { ws.close(); } catch { /* transport already closed */ }
+          if (error) reject(error);
+          else resolve(result);
+        }
 
-        token.onCancellationRequested(() => {
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'cancel' }));
-          }
-          cleanup();
-          if (!resolved) {
-            resolved = true;
-            resolve(null);
-          }
+        ws.on('error', error => finish(null, new Error(`Connection failed: ${error.message}`)));
+        ws.on('close', () => finish(null, new Error('Connection closed unexpectedly')));
+        cancellation = token.onCancellationRequested(() => {
+          if (settled) return;
+          try {
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel' }));
+          } catch { /* cancellation still wins if the socket is closing */ }
+          finish(null);
         });
 
-        try {
-          progress.report({ message: 'Connecting to server...' });
-
-          ws = new WebSocket(endpoint.toString());
-
-          ws.on('open', () => {
-            if (resolved || stale() || token.isCancellationRequested) {
-              resolved = true;
-              cleanup();
-              resolve(null);
-              return;
-            }
+        ws.on('open', () => {
+          if (settled || stale() || token.isCancellationRequested) return finish(null);
+          try {
             progress.report({ message: 'Sending code...' });
+            ws.send(JSON.stringify({
+              code: document.getText(), language: document.languageId, config: hardwarePreset, optLevel: '-O2',
+            }));
+          } catch (error) { finish(null, error); }
+        });
 
-            const code = document.getText();
-            const language = document.languageId === 'cpp' ? 'cpp' : document.languageId;
-
-            ws!.send(
-              JSON.stringify({
-                code,
-                language,
-                config: hardwarePreset,
-                optLevel: '-O2',
-              })
-            );
-          });
-
-          ws.on('message', (data: WebSocket.Data) => {
-            try {
-              const message = JSON.parse(data.toString());
-
-              switch (message.type) {
-                case 'status':
-                  progress.report({ message: `${message.stage}...` });
-                  break;
-
-                case 'progress':
-                  if (message.eventsProcessed != null || message.events != null) {
-                    progress.report({
-                      message: `Processing ${(message.eventsProcessed ?? message.events).toLocaleString()} events...`,
-                    });
-                  }
-                  break;
-
-                case 'result':
-                  cleanup();
-                  if (!resolved) {
-                    if (stale()) {
-                      resolved = true;
-                      resolve(null);
-                      return;
-                    }
-                    // Multicore profiles aggregate L1 data under the l1 key.
-                    const levels = message.data?.levels;
-                    if (levels) levels.l1d ??= levels.l1;
-                    if (!levels?.l1d || !levels?.l2) {
-                      resolved = true;
-                      reject(new Error('Invalid cache analysis result'));
-                      return;
-                    }
-                    // Apply inline decorations if enabled
-                    if (config.get('showInlineAnnotations')) {
-                      applyDecorations(document, message.data);
-                    }
-
-                    resolved = true;
-                    resolve(message.data as CacheResult);
-                  }
-                  break;
-
-                case 'error':
-                  cleanup();
-                  if (!resolved) {
-                    resolved = true;
-                    reject(new Error(message.error || message.message || 'Unknown error'));
-                  }
-                  break;
+        ws.on('message', (data: WebSocket.Data) => {
+          if (settled || stale() || token.isCancellationRequested) return finish(null);
+          try {
+            const message = JSON.parse(data.toString());
+            switch (message.type) {
+              case 'status':
+                progress.report({ message: `${message.stage}...` });
+                break;
+              case 'progress': {
+                const events = message.eventsProcessed ?? message.events;
+                if (events != null) progress.report({ message: `Processing ${events.toLocaleString()} events...` });
+                break;
               }
-            } catch (parseError) {
-              cleanup();
-              if (!resolved) {
-                resolved = true;
-                reject(parseError);
+              case 'result': {
+                const levels = message.data?.levels;
+                if (levels) levels.l1d ??= levels.l1; // Multicore aggregate.
+                if (!levels?.l1d || !levels?.l2) throw new Error('Invalid cache analysis result');
+                if (config.get('showInlineAnnotations')) applyDecorations(document, message.data);
+                finish(message.data);
+                break;
               }
+              case 'error':
+                throw new Error(message.error || message.message || 'Unknown error');
             }
-          });
-
-          ws.on('error', (error) => {
-            cleanup();
-            if (!resolved) {
-              resolved = true;
-              reject(new Error(`Connection failed: ${error.message}`));
-            }
-          });
-
-          ws.on('close', () => {
-            if (!resolved) {
-              resolved = true;
-              reject(new Error('Connection closed unexpectedly'));
-            }
-          });
-
-          // Timeout after 5 minutes
-          timeoutHandle = setTimeout(() => {
-            if (!resolved) {
-              cleanup();
-              resolved = true;
-              reject(new Error('Profile request timed out'));
-            }
-          }, 300000);
-        } catch (error) {
-          cleanup();
-          if (!resolved) {
-            resolved = true;
-            reject(error);
-          }
-        }
+          } catch (error) { finish(null, error); }
+        });
       });
     }
   );
@@ -218,20 +135,38 @@ function applyDecorations(document: vscode.TextDocument, results: CacheResult) {
   changed.fire();
 }
 
-export function registerAnnotations(context: vscode.ExtensionContext) {
+export function registerAnnotations(context: vscode.ExtensionContext, invalidate: (document: vscode.TextDocument) => void) {
   function forget(document: vscode.TextDocument) {
     pending.delete(document);
+    invalidate(document);
     if (!hints.delete(document)) return;
     vscode.window.visibleTextEditors.filter(e => e.document === document).forEach(paint);
     changed.fire();
   }
+  const explain = 'cacheExplorer.explainLine';
   context.subscriptions.push(...markers, changed,
+    vscode.commands.registerCommand(explain, (doc: vscode.TextDocument, row: ReturnType<typeof lineHints>[number]) => {
+      if (vscode.window.activeTextEditor?.document !== doc || !hints.get(doc)?.includes(row)) return;
+      vscode.window.showInformationMessage(row.title, {
+        modal: true, detail: row.suggestions.join('\n\n'),
+      });
+    }),
+    vscode.languages.registerCodeActionsProvider(['c', 'cpp', 'rust'], {
+      provideCodeActions(document, range) {
+        const row = hints.get(document)?.find(h => h.index === range.start.line && h.suggestions.length);
+        if (!row) return [];
+        const action = new vscode.CodeAction('Review cache suggestions for this line', vscode.CodeActionKind.QuickFix);
+        action.command = { title: action.title, command: explain, arguments: [document, row] };
+        return [action];
+      },
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.languages.registerCodeLensProvider(['c', 'cpp', 'rust'], {
       onDidChangeCodeLenses: changed.event,
       provideCodeLenses(document) {
         return (hints.get(document) ?? []).map(row =>
           new vscode.CodeLens(document.lineAt(row.index).range, {
-            title: row.title, command: 'editor.action.showHover',
+            title: row.title, command: row.suggestions.length ? explain : 'editor.action.showHover',
+            arguments: row.suggestions.length ? [document, row] : [],
           }));
       },
     }),

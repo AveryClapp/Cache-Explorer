@@ -1,8 +1,12 @@
 #pragma once
 
 #include <cstdint>
+#ifdef _MSC_VER
+#include <bit>
+#endif
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include "../include/TLB.hpp"
 
@@ -253,12 +257,20 @@ struct CacheConfig {
                : 0;
   }
 
+  static constexpr int trailing_zeros(unsigned value) noexcept {
+#ifdef _MSC_VER
+    return std::countr_zero(value);
+#else
+    return __builtin_ctz(value);
+#endif
+  }
+
   [[nodiscard]] constexpr int offset_bits() const noexcept {
-    return line_size > 0 ? __builtin_ctz(static_cast<unsigned>(line_size)) : 0;
+    return line_size > 0 ? trailing_zeros(static_cast<unsigned>(line_size)) : 0;
   }
   [[nodiscard]] constexpr int index_bits() const noexcept {
     const int sets = num_sets();
-    return sets > 0 ? __builtin_ctz(static_cast<unsigned>(sets)) : 0;
+    return sets > 0 ? trailing_zeros(static_cast<unsigned>(sets)) : 0;
   }
   [[nodiscard]] constexpr int tag_bits() const noexcept { return 64 - offset_bits() - index_bits(); }
 
@@ -293,4 +305,5 @@ struct CacheHierarchyConfig {
   int bandwidth_bytes_per_cycle = 16; // Hypothetical service capacity, not measured GB/s.
   std::map<std::string, std::string> lab_overrides;
   size_t victim_lines = 0;
+  std::optional<InclusionPolicy> preset_inclusion{};
 };

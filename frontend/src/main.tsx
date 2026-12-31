@@ -14,7 +14,7 @@ function renderLocation() {
     <StrictMode>
       {workspaceStarted && <div hidden={report !== null} inert={report !== null}><App /></div>}
       {report !== null && <Suspense fallback={<p>Opening report…</p>}>
-        <SharedReport encoded={report} returnToWorkspace={workspaceStarted} />
+        <SharedReport key={report} encoded={report} returnToWorkspace={workspaceStarted} />
       </Suspense>}
     </StrictMode>,
   )

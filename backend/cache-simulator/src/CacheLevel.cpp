@@ -181,6 +181,20 @@ bool CacheLevel::is_dirty(uint64_t address) const {
   return line && line->dirty;
 }
 
+std::optional<CacheLevel::PeerCopy> CacheLevel::snoop(uint64_t address, bool exclusive) {
+  auto *line = lookup(address);
+  if (!line) return std::nullopt;
+  const PeerCopy previous{line->coherence_state, line->dirty};
+  if (exclusive) {
+    ++stats.invalidations;
+    line->reset();
+  } else {
+    line->coherence_state = CoherenceState::Shared;
+    line->dirty = false;
+  }
+  return previous;
+}
+
 bool CacheLevel::get_line_for_writeback(uint64_t address, bool &was_dirty) {
   auto *line = lookup(address);
   was_dirty = line && line->dirty;

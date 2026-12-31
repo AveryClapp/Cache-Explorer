@@ -17,20 +17,17 @@ SnoopResult CoherenceController::snoop(int requester, uint64_t address, bool exc
   for (int core = 0; core < num_cores; ++core) {
     auto *cache = l1_caches[core];
     if (core == requester || !cache) continue;
-    bool dirty = false;
+    const auto copy = cache->snoop(address, exclusive);
+    if (!copy) continue;
     if (exclusive) {
-      if (!cache->is_present(address)) continue;
-      dirty = cache->is_dirty(address);
-      record(CoherenceEvent::Invalidate, address, requester, core);
-      cache->invalidate(address);
+      record(CoherenceEvent::Invalidate, address, requester, core, copy->state);
+      ++result.invalidated_copies;
     } else {
-      if (!cache->get_line_for_writeback(address, dirty)) continue;
-      cache->downgrade_to_shared(address);
-      record(CoherenceEvent::BusRead, address, requester, core);
-      if (dirty) record(CoherenceEvent::Writeback, address, core, requester);
+      record(CoherenceEvent::BusRead, address, requester, core, copy->state);
+      if (copy->dirty) record(CoherenceEvent::Writeback, address, core, requester);
     }
     result.found = true;
-    if (dirty) {
+    if (copy->dirty) {
       result.was_modified = true;
       result.data_source_core = core;
     }

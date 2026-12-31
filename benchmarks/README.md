@@ -61,6 +61,16 @@ backend/scripts/cache-explore workloads --history-summary reports/workloads/hist
 tests/integration/test-workload-snapshots.sh
 ```
 
+## Local macOS architecture checks
+
+With upstream Clang, CMake, Ninja and Python on PATH, run
+`tests/integration/check-macos-architectures.sh` in a native Apple Silicon
+shell with Rosetta installed. It builds both the runtime and simulator with
+Apple Clang and upstream Clang for arm64 and x86-64, checks each architecture
+and runs CTest and reference replay. Results stay in the printed temporary
+directory. Translated x86-64 checks validate behavior on macOS. They cannot
+establish native Intel performance or validate a Linux or Windows build.
+
 ## Reference replay in CI
 
 Run `python3 benchmarks/regression.py path/to/cache-sim --base path/to/previous`
@@ -69,10 +79,21 @@ LRU model for aligned and unaligned loads and stores, including accesses
 that cross multiple lines. Alternating writers must invalidate
 on every handoff. Vary `--seed` to repeat a specific mixed trace.
 
-The PR check fails above 1.20 times the base median for one million events.
-Shorter trials include startup and are informational. Nightly `--long` measures
-100 independent million-event replays with cold caches, **not** a continuous
-100M-event trace. Artifacts include wall time, peak process RSS, executable
+The PR check fails above 1.10 times the base median for one million events.
+Paired reports also include candidate/base ratios for binary size and peak RSS.
+Add `--max-rss-ratio 1.20` to reject a missing RSS reading or more than 20%
+peak memory growth on sustained replays (1M and, with `--long`, 100M).
+A paired long run uses up to three measured 100M trials per binary. Three
+trials enable the same 10% median timing gate as the 1M run. Scheduled
+runs build the last successful scheduled revision on the same runner when
+available and use absolute budgets alone on the first run. Compare equivalent builds
+on the same host. Each peak is the maximum across measured trials.
+Shorter trials include startup and are informational. For nightly `--long` build the `continuous-replay` target
+beside `cache-sim`. One process parses and replays a million-event chunk
+100 times on the same simulated CPU. Each pass inherits cache and predictor
+state. The reference independently counts the first cold pass and 99 warm
+passes. Nightly wall-time budgets are 100 ms, 5 s and 300 s for 10K,
+1M and 100M events respectively. This measures repeated steady work, excluding report generation. Artifacts include wall time, peak process RSS, executable
 size and build time. Compare on one runner. These are simulator measurements,
 not evidence of physical CPU accuracy.
 
@@ -80,3 +101,10 @@ The 1M performance gate fails if the reference binary fails correctness checks.
 Scheduled runs collect recent successful scheduled artifacts into `history.json`
 and `history.html`. Run `python3 benchmarks/replay_history.py path/to/*/replay.json`
 to produce the same chart locally for matching seeds and platforms.
+
+For a local Clang ASan/UBSan pass, run
+`CC=clang CXX=clang++ bash tests/integration/check-model-sanitizers.sh 42`.
+On macOS, select `CC=/usr/bin/clang CXX=/usr/bin/clang++` for the system sanitizer runtime.
+This runs the native suite, hierarchy and trace-study contracts and seeded
+valid replay families. The script prints the temporary build directory.
+The optional seed selects a reproducible mixed trace.

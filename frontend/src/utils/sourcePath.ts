@@ -5,7 +5,7 @@
 // that survive across runs.
 
 const RUN_DIR_PATTERN = /[/\\]cache-explorer-[^/\\]+[/\\]/
-const SINGLE_FILE_PATTERN = /^(main|input)\.[A-Za-z0-9]+$/
+const SINGLE_FILE_PATTERN = /^(main|input)\.(c|cpp|rs|zig)$/
 
 export function sourceBasename(path: string): string {
   return path.split(/[/\\]/).pop() || path

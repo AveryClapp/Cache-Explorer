@@ -2,49 +2,59 @@
 #include "TraceEvent.hpp"
 #include <unordered_map>
 
-// Own the filename so map keys stay valid across event and map lifetimes.
-struct SourceKey {
-  std::string file;
-  uint32_t line;
-
-  bool operator==(const SourceKey &other) const {
-    return line == other.line && file == other.file;
-  }
-};
-
-struct SourceKeyHash {
-  size_t operator()(const SourceKey &k) const {
-    size_t h = std::hash<std::string>{}(k.file);
-    h ^= std::hash<uint32_t>{}(k.line) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    return h;
-  }
-};
-
-// C++17 unordered_map has no heterogeneous lookup. Reuse the probe's
-// filename storage across events, copying a key into the table only on insert.
+// Intern filenames once per table. Repeated accesses from the same file
+// need one integer lookup and the key never borrows storage from an event.
 template <typename Row>
 class SourceRows {
-  std::unordered_map<SourceKey, Row, SourceKeyHash> rows;
-  SourceKey probe{};
+  std::unordered_map<std::string, uint32_t> files;
+  std::unordered_map<uint64_t, Row> rows;
+  std::string_view last_file;
+  uint32_t last_id = 0;
+  uint64_t last_key = 0;
+  Row *last_row = nullptr;
 
 public:
+  // A replay checkpoint must own both the rows and their interned keys.
+  SourceRows() = default;
+  SourceRows(const SourceRows &other) : files(other.files), rows(other.rows) {
+    for (auto &[key, row] : rows) row.file = files.find(std::string(row.file))->first;
+  }
+  const Row &corresponding(const Row &row) const {
+    return rows.at((uint64_t(files.at(std::string(row.file))) << 32) | row.line);
+  }
+  SourceRows &operator=(const SourceRows &) = delete;
+
   Row *get(const TraceEvent &event, size_t limit = SIZE_MAX) {
-    if (probe.file != event.file) probe.file = event.file;
-    probe.line = event.line;
+    if (!last_id || last_file != event.file) {
+      auto it = files.find(event.file);
+      if (it == files.end()) {
+        if (rows.size() >= limit) return nullptr;
+        // The number of distinct files cannot exceed the trace event cap.
+        it = files.emplace(event.file, files.size() + 1).first;
+      }
+      last_file = it->first;
+      last_id = it->second;
+    }
+    const uint64_t key = (uint64_t(last_id) << 32) | event.line;
+    if (key == last_key) return last_row;
     if (rows.size() >= limit) {
-      auto it = rows.find(probe);
+      auto it = rows.find(key);
       return it == rows.end() ? nullptr : &it->second;
     }
-    auto [it, inserted] = rows.try_emplace(probe);
+    auto [it, inserted] = rows.try_emplace(key);
     if (inserted) {
-      it->second.file = event.file;
+      it->second.file = last_file;
       it->second.line = event.line;
     }
-    return &it->second;
+    last_key = key;
+    last_row = &it->second;
+    return last_row;
   }
 
   size_t size() const { return rows.size(); }
+  auto begin() { return rows.begin(); }
+  auto end() { return rows.end(); }
   auto begin() const { return rows.begin(); }
   auto end() const { return rows.end(); }
-  void clear() { rows.clear(); }
+  void clear() { rows.clear(); last_file = {}; last_id = 0; last_key = 0; last_row = nullptr; files.clear(); }
 };

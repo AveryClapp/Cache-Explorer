@@ -7,16 +7,17 @@ import { createHash, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import * as yaml from 'js-yaml';
-import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, verifyRunnerIdle } from './sandbox.js';
-import { initDb, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
+import { checkSandboxAvailable, checkAdmission, cleanupPending, retryCleanup, sandboxImageId, shutdownTimeout, stopSandboxes, verifyRunnerIdle } from './sandbox.js';
+import { initDb, revokeShortUrl, createShortUrl, getShortUrl, getDbStats, pruneShortUrls } from './db.js';
 import { getCachedResult, cacheResult, startCachePruning } from './cache.js';
 import { incCounter, recordDuration, getPrometheusMetrics, getHealthStatus } from './metrics.js';
 import { discoverCompilers, getDefaultCompiler } from './compilers.js';
 import { listHardwareProfiles, getHardwareProfile } from './hardwareProfiles.js';
 
+import { canonicalPolicy } from './services/sandboxResult.js';
 import { prepareCompile, executeCompile, compileFlags, hardwareOptionError } from './services/compile.js';
 import { comparisonFidelity, experimentReport } from './services/comparison.js';
-import { runSandboxPlan } from './services/sandboxPlan.js';
+import { runSandboxPlan, sandboxPlanResponse, verifySandboxExecution } from './services/sandboxPlan.js';
 import { CONFIG } from './config.js';
 import { createErrorResponse } from './services/errorParser.js';
 import { runProcess } from './services/processRunner.js';
@@ -157,14 +158,21 @@ function attachHardwareProfile(result, config) {
 
 function attachResultProvenance(result, options) {
   if (!result || typeof result !== 'object') return result;
+  const active = result.profile?.details?.prefetch;
   attachHardwareProfile(result, options.config);
   result.provenance = resultProvenance(options, result.provenance || {});
-  if (result.prefetch) result.provenance.fidelity.prefetchDegree = result.prefetch.degree;
-  const coverage = result.traceCompleteness;
-  if (coverage?.endMarker === false || coverage?.countMismatch || coverage?.limitReached) {
-    result.provenance.fidelity.trace = coverage.countMismatch || !coverage.endMarker ? 'incomplete' : 'limited';
+  const { fidelity } = result.provenance;
+  if (options.prefetch === 'preset') {
+    fidelity.requestedPrefetch = 'preset';
+    fidelity.prefetch = canonicalPolicy(result.prefetch?.policy ?? active?.activePolicy ?? 'none');
   }
-  if (result.summary && (result.provenance.fidelity.trace !== 'full' || !result.events)) {
+  if (result.prefetch || active) fidelity.prefetchDegree = result.prefetch?.degree ?? active?.activeDegree;
+  const coverage = result.traceCompleteness;
+  if (!coverage && options.language === 'zig') fidelity.trace = 'unverified';
+  if (coverage?.endMarker === false || coverage?.countMismatch || coverage?.limitReached) {
+    fidelity.trace = coverage.countMismatch || !coverage.endMarker ? 'incomplete' : 'limited';
+  }
+  if (result.summary && (fidelity.trace !== 'full' || !result.events)) {
     result.summary.confidence = 'low';
   }
   return applyHardwareLabTrust(result);
@@ -198,6 +206,7 @@ function isExecutionHttpRequest(req) {
 
 function isRateLimitedHttpRequest(req) {
   return isExecutionHttpRequest(req)
+    || (req.method === 'DELETE' && routePath(req).startsWith('/api/share/'))
     || (req.method === 'POST' && ['/shorten', '/api/share'].includes(routePath(req)));
 }
 
@@ -287,7 +296,9 @@ async function initializeExecutionMode() {
   await verifyRunnerIdle();
   sandboxAvailable = await checkSandboxAvailable();
   if (sandboxAvailable) {
-    console.log('Docker sandbox: ENABLED (secure mode)');
+    await verifySandboxExecution();
+    await verifyRunnerIdle(undefined, true);
+    console.log('Docker sandbox: startup replay passed');
     return;
   }
 
@@ -423,13 +434,8 @@ async function respondSandboxPlan(req, res, configs, variants) {
   try {
     const result = await runSandboxPlan(req.body, configs, variants, req.executionSignal,
       (data, options) => attachResultProvenance(stripCacheState(data), options));
-    if (!result.summary.length) {
-      const type = result.failures[0]?.type;
-      return res.status(type === 'timeout' ? 504 : 422).json({
-        type, message: 'No sandbox runs completed: ' + type, failures: result.failures,
-      });
-    }
-    return res.json(result);
+    const { status, body } = sandboxPlanResponse(result);
+    return res.status(status).json(body);
   } catch (err) {
     return res.status(err.statusCode || 500).json({
       type: err.type || 'sandbox_error', message: err.statusCode ? err.message : 'Sandbox plan failed',
@@ -713,102 +719,59 @@ function logShareError(action, err) {
   console.error(`${action}:`, err);
 }
 
-// Create short link
-app.post('/shorten', (req, res) => {
-  incCounter('requests', { type: 'share' });
-  const { state } = req.body;
-  if (!state) {
-    return res.status(400).json({ error: 'No state provided' });
-  }
-  const payloadError = validateSharePayload(state);
-  if (payloadError) {
-    return res.status(413).json({ error: payloadError, type: 'payload_too_large' });
-  }
+function pruneShares() {
+  const { maxShareEntries, shareMaxAgeDays, maxShareTotalBytes } = CONFIG.persistence;
+  pruneShortUrls(maxShareEntries, shareMaxAgeDays, maxShareTotalBytes);
+}
 
-  try {
-    const code = createShortUrl(state);
-    pruneShortUrls(
-      CONFIG.persistence.maxShareEntries,
-      CONFIG.persistence.shareMaxAgeDays,
-      CONFIG.persistence.maxShareTotalBytes,
-    );
-    res.json({ id: code, url: `/s/${code}` });
-  } catch (err) {
-    logShareError('Failed to create short URL', err);
-    incCounter('errors', { type: 'share' });
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
+// Both wire formats share retention, revocation and response cache policy.
+for (const [post, get, field, key] of [
+  ['/shorten', '/s/:code', 'state', 'id'],
+  ['/api/share', '/api/s/:code', 'data', 'code'],
+]) {
+  app.post(post, (req, res) => {
+    incCounter('requests', { type: 'share' });
+    const value = req.body?.[field];
+    if (!value) return res.status(400).json({ error: `No ${field} provided` });
+    const error = validateSharePayload(value);
+    if (error) return res.status(413).json({ error, type: 'payload_too_large' });
+    try {
+      const { maxShareEntries, shareMaxAgeDays, maxShareTotalBytes } = CONFIG.persistence;
+      const { code, ...management } = createShortUrl(value, shareMaxAgeDays, maxShareEntries, maxShareTotalBytes);
+      res.set('Cache-Control', 'no-store').json({ [key]: code, url: `/s/${code}`, ...management });
+    } catch (err) {
+      shareFailure(res, err);
     }
-    res.status(500).json({ error: 'Failed to create short URL' });
+  });
+
+  app.get(get, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const value = getShortUrl(req.params.code, CONFIG.persistence.shareMaxAgeDays);
+      if (!value) return res.status(404).json({ error: 'Link not found' });
+      res.json({ [field]: value });
+    } catch (err) {
+      shareFailure(res, err);
+    }
+  });
+}
+
+app.delete('/api/share/:code', (req, res) => {
+  const token = /^Bearer ([0-9a-f]{64})$/.exec(req.get('authorization') || '')?.[1];
+  try {
+    if (!token || !revokeShortUrl(req.params.code, token)) return res.sendStatus(404);
+    res.sendStatus(204);
+  } catch (err) {
+    shareFailure(res, err);
   }
 });
 
-// Retrieve short link
-app.get('/s/:id', (req, res) => {
-  const { id } = req.params;
-
-  try {
-    const data = getShortUrl(id, CONFIG.persistence.shareMaxAgeDays);
-    if (!data) {
-      return res.status(404).json({ error: 'Link not found' });
-    }
-    res.json({ state: data });
-  } catch (err) {
-    logShareError('Failed to retrieve short URL', err);
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
-    }
-    res.status(500).json({ error: 'Failed to retrieve link' });
-  }
-});
-
-// API endpoint for sharing (alternative route)
-app.post('/api/share', (req, res) => {
-  incCounter('requests', { type: 'share' });
-  const { data } = req.body;
-  if (!data) {
-    return res.status(400).json({ error: 'No data provided' });
-  }
-  const payloadError = validateSharePayload(data);
-  if (payloadError) {
-    return res.status(413).json({ error: payloadError, type: 'payload_too_large' });
-  }
-
-  try {
-    const code = createShortUrl(data);
-    pruneShortUrls(
-      CONFIG.persistence.maxShareEntries,
-      CONFIG.persistence.shareMaxAgeDays,
-      CONFIG.persistence.maxShareTotalBytes,
-    );
-    res.json({ code, url: `/s/${code}` });
-  } catch (err) {
-    logShareError('Failed to create short URL', err);
-    incCounter('errors', { type: 'share' });
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
-    }
-    res.status(500).json({ error: 'Failed to create short URL' });
-  }
-});
-
-app.get('/api/s/:code', (req, res) => {
-  const { code } = req.params;
-
-  try {
-    const data = getShortUrl(code, CONFIG.persistence.shareMaxAgeDays);
-    if (!data) {
-      return res.status(404).json({ error: 'Not found' });
-    }
-    res.json({ data });
-  } catch (err) {
-    logShareError('Failed to retrieve short URL', err);
-    if (err.code === 'DB_UNAVAILABLE') {
-      return dbUnavailableResponse(res);
-    }
-    res.status(500).json({ error: 'Failed to retrieve' });
-  }
-});
+function shareFailure(res, err) {
+  logShareError('Share request failed', err);
+  incCounter('errors', { type: 'share' });
+  if (err.code === 'DB_UNAVAILABLE') return dbUnavailableResponse(res);
+  res.status(500).json({ error: 'Share request failed' });
+}
 
 // ============================================================================
 // OpenAPI Documentation Endpoints
@@ -954,6 +917,7 @@ wss.on('connection', (ws) => {
       if (!controller.signal.aborted && ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
     };
     try {
+      if (sandboxAvailable) checkAdmission();
       const plan = prepareCompile(data, sandboxAvailable);
       const result = await analyze(plan, controller.signal, send);
       send({ type: 'status', stage: 'done' });
@@ -988,14 +952,14 @@ wss.on('connection', (ws) => {
 
 async function startServer() {
   await initializeExecutionMode();
+  if (closing) return;
 
   try {
-    initDb();
-    pruneShortUrls(
-      CONFIG.persistence.maxShareEntries,
-      CONFIG.persistence.shareMaxAgeDays,
-      CONFIG.persistence.maxShareTotalBytes,
-    );
+    initDb(CONFIG.persistence.shareMaxAgeDays);
+    pruneShares();
+    setInterval(() => {
+      try { pruneShares(); } catch (err) { logShareError('Share expiry failed', err); }
+    }, 60000).unref();
     startCachePruning();
     console.log('Database and cache initialized');
   } catch (err) {
@@ -1010,39 +974,30 @@ async function startServer() {
 }
 
 startServer().catch(err => {
+  if (closing) return; // Shutdown owns the runner cleanup and exit status.
   console.error(`Server startup refused: ${err.message}`);
   process.exit(1);
 });
 
-// Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('Received SIGTERM, shutting down gracefully...');
-
-  // Cleanup all connections
-  for (const [id, tracker] of connectionResources) {
-    await tracker.cleanup();
-  }
+// Drain direct HTTP work, but stop accepting sandbox jobs before cancellation.
+let closing = false;
+async function shutdown(signal) {
+  if (closing) return;
+  closing = true;
+  console.log(`Received ${signal}, shutting down...`);
+  const drained = new Promise(resolve => server.close(resolve));
+  const stopped = stopSandboxes();
+  for (const tracker of connectionResources.values()) tracker.cleanup();
   connectionResources.clear();
-
-  // Close server
-  server.close(() => {
-    console.log('Server closed');
+  for (const ws of wss.clients) ws.terminate();
+  setTimeout(() => process.exit(1), shutdownTimeout).unref();
+  try {
+    await Promise.all([drained, stopped]);
     process.exit(0);
-  });
-
-  // Force close after 10 seconds
-  setTimeout(() => {
-    console.log('Forcing shutdown');
+  } catch (err) {
+    console.error('Shutdown failed:', err.message);
     process.exit(1);
-  }, 10000);
-});
-
-process.on('SIGINT', async () => {
-  console.log('Received SIGINT, shutting down...');
-
-  for (const [id, tracker] of connectionResources) {
-    await tracker.cleanup();
   }
-
-  process.exit(0);
-});
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

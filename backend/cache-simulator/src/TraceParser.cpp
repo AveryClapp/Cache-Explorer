@@ -27,13 +27,6 @@ bool is_directive(const std::string &line, const char *prefix,
 
 TraceLineResult ignored() { return {}; }
 
-TraceLineResult parsed_event(TraceEvent event) {
-  TraceLineResult result;
-  result.kind = TraceLineKind::Event;
-  result.event = std::move(event);
-  return result;
-}
-
 } // namespace
 
 TraceLineResult TraceParser::fail(const std::string &message) const {
@@ -56,7 +49,7 @@ std::optional<TraceCodeLocation> TraceParser::resolve(uint32_t site_id) const {
 
 TraceLineResult TraceParser::parse_end_marker(const std::string &line) {
   constexpr char end_prefix[] = "# hardware-explorer-end";
-  const bool strict = manifest_.version == 2;
+  const bool strict = terminal_marker_ || manifest_.version == 2;
 
   std::istringstream input(line.substr(sizeof(end_prefix) - 1));
   std::string emitted_token;
@@ -77,6 +70,10 @@ TraceLineResult TraceParser::parse_end_marker(const std::string &line) {
 }
 
 TraceLineResult TraceParser::parse_metadata(const std::string &line) {
+  if (line == "# hardware-explorer-functions 1" && !saw_event_ && !saw_header_) {
+    manifest_.function_tags = true;
+    return ignored();
+  }
   constexpr char header_prefix[] = "# hardware-explorer-trace";
   constexpr char end_prefix[] = "# hardware-explorer-end";
 
@@ -241,13 +238,14 @@ TraceLineResult TraceParser::parse_metadata(const std::string &line) {
 
 TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   ++line_number_;
+  if (terminal_marker_ && manifest_.end) return fail("record after end marker");
   // Legacy (v1) traces share stdout with the analyzed program, so oversized or
   // binary lines are program output, not trace records: skip them.
   const bool strict = manifest_.version == 2;
   if (raw_line.size() > kMaxLineBytes)
-    return strict ? fail("record exceeds the 16384-byte safety limit") : ignored();
+    return (strict || terminal_marker_) ? fail("record exceeds the 16384-byte safety limit") : ignored();
   if (raw_line.find('\0') != std::string::npos)
-    return strict ? fail("record contains a NUL byte") : ignored();
+    return (strict || terminal_marker_) ? fail("record contains a NUL byte") : ignored();
   auto line = raw_line;
   while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.remove_prefix(1);
   if (line.empty()) return ignored();
@@ -259,18 +257,24 @@ TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   if (manifest_.version == 2 && manifest_.end)
     return fail("trace event follows the trace end marker");
 
-  auto event = parse_trace_event(line, strict ? (manifest_.capture ? manifest_.capture->address_width : 64) : 0);
-  if (!event) {
-    if (manifest_.version == 2)
+  TraceLineResult result;
+  const auto width = strict ? (manifest_.capture ? manifest_.capture->address_width : 64) : 0;
+  if (!decode_trace_event(line, width, result.event)) {
+    if (strict || terminal_marker_)
       return fail("malformed event record");
     return ignored();
   }
 
+  auto &event = result.event;
+  // Offline v1 supports runtime-specific extensions, but has no interleaved stdout.
+  if (terminal_marker_ && event->is_branch && event->size > 1)
+    return fail("invalid branch outcome");
   saw_event_ = true;
   if (manifest_.version == 2 && event->code_site_id) {
     event->code_location = resolve(*event->code_site_id);
   }
-  return parsed_event(std::move(*event));
+  result.kind = TraceLineKind::Event;
+  return result;
 }
 
 std::optional<TraceLineResult> TraceParser::next(std::istream &input) {
@@ -281,7 +285,7 @@ std::optional<TraceLineResult> TraceParser::next(std::istream &input) {
     return fail("input failed");
   }
   if (input.fail() && !input.eof()) {
-    if (manifest_.version == 2 || input.gcount() == 0) {
+    if (manifest_.version == 2 || terminal_marker_ || input.gcount() == 0) {
       ++line_number_;
       return fail("input failed or record exceeds the 16384-byte safety limit");
     }

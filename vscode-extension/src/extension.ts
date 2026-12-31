@@ -1,16 +1,14 @@
 import * as vscode from 'vscode';
+import { autoProfileEnabled } from './profileData';
 import { CacheExplorerProvider } from './cacheExplorerProvider';
 import { profileCurrentFile, registerAnnotations } from './profileCommand';
-
-let cacheExplorerProvider: CacheExplorerProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
   console.log('Hardware Explorer extension is now active');
 
-  registerAnnotations(context);
-
   // Create the provider for the results panel
-  cacheExplorerProvider = new CacheExplorerProvider(context.extensionUri);
+  const cacheExplorerProvider = new CacheExplorerProvider(context.extensionUri);
+  registerAnnotations(context, document => cacheExplorerProvider.invalidate(document));
 
   // Register the webview provider
   context.subscriptions.push(
@@ -46,10 +44,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       try {
-        const results = await profileCurrentFile(document);
-        if (results && cacheExplorerProvider) {
-          cacheExplorerProvider.updateResults(results, document);
-        }
+        await cacheExplorerProvider.profile(document, profileCurrentFile);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         vscode.window.showErrorMessage(`Hardware Explorer: ${message}`);
@@ -66,13 +61,10 @@ export function activate(context: vscode.ExtensionContext) {
   // Auto-profile on save if enabled
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument(async (document) => {
-      const config = vscode.workspace.getConfiguration('cacheExplorer');
-      if (vscode.workspace.isTrusted && config.get('autoProfile') && ['c', 'cpp', 'rust'].includes(document.languageId)) {
+      const config = vscode.workspace.getConfiguration('cacheExplorer', document.uri);
+      if (vscode.workspace.isTrusted && autoProfileEnabled(config.inspect<boolean>('autoProfile')) && ['c', 'cpp', 'rust'].includes(document.languageId)) {
         try {
-          const results = await profileCurrentFile(document, { allowRemotePrompt: false });
-          if (results && cacheExplorerProvider) {
-            cacheExplorerProvider.updateResults(results, document);
-          }
+          await cacheExplorerProvider.profile(document, doc => profileCurrentFile(doc, { allowRemotePrompt: false }));
         } catch (error) {
           // Silently fail for auto-profile
           console.error('Auto-profile failed:', error);

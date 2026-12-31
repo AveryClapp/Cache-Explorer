@@ -154,13 +154,15 @@ try {
     await chooser.locator(`[data-value="${profile.id}"]`).click()
     await setup.click()
     const policy = (await setup.getAttribute('title')).toLowerCase()
-    assert(policy.includes(`prefetch: ${prefetch.activePolicy}`), `Prefetch mismatch for ${profile.id}`)
+    assert(policy.includes('prefetch: cpu default'), `Prefetch mismatch for ${profile.id}`)
     const core = page.locator('.core-model')
     await visible(core.getByText(profile.details.executionCore.branchPredictor, { exact: true }), 'profile predictor')
     const values = await core.locator('dd').allTextContents()
     assert(values[0] === profile.details.executionCore.issueWidth + ' per cycle'
       && values[1] === profile.details.executionCore.robSize + ' instructions'
       && values[3] === profile.details.memory.dramCycles + ' cycles', `Processor mismatch for ${profile.id}`)
+    const expected = prefetch.activePolicy + (prefetch.activePolicy === 'none' ? '' : ' ×' + prefetch.activeDegree)
+    assert(values[4] === expected, 'Default prefetch policy or degree mismatch for ' + profile.id)
     const labels = page.locator('.cache-stack .stack-label')
     const levels = [cache.levels.l1d, cache.levels.l2, cache.levels.l3].filter(l => l.sizeKB)
     await labels.first().waitFor()

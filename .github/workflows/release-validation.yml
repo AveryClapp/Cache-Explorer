@@ -11,7 +11,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   attestations: read
   packages: read
 
@@ -25,10 +25,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out the release tag
+      - name: Check out the verifier from the default branch
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Download release assets
@@ -37,6 +38,7 @@ jobs:
           TAG: ${{ env.RELEASE_TAG }}
           REPO: ${{ github.repository }}
         run: |
+          [[ "$TAG" =~ ^v[A-Za-z0-9._+-]+$ ]]
           mkdir -p release-validation
           gh release download "$TAG" \
             --repo "$REPO" \
@@ -47,16 +49,24 @@ jobs:
           test -s release-validation/SHA256SUMS
           ls -la release-validation
 
-      - name: Verify checksums and attestations
+      - name: Verify matrix and checksums against the tag
+        run: |
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          python3 scripts/release_assets.py release-validation "$commit" --tag "$RELEASE_TAG"
+
+      - name: Verify release attestations
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
           cd release-validation
-          sha256sum -c SHA256SUMS
-          test "$(cat SOURCE_COMMIT)" = "$(git rev-parse HEAD)"
-          for asset in SOURCE_COMMIT CacheProfiler-*.so; do
-            gh attestation verify "$asset" --repo "$REPO"
+          assets=(CacheProfiler-*.so)
+          if [[ -f SOURCE_COMMIT ]]; then assets+=(SOURCE_COMMIT); fi
+          for asset in "${assets[@]}"; do
+            gh attestation verify "$asset" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$commit"
           done
 
       - name: Set up Docker Buildx
@@ -94,6 +104,12 @@ jobs:
             fi
           done
 
+  archive:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Archive published workload history
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,7 +136,7 @@ jobs:
           const { readFileSync } = require('fs')
           const index = JSON.parse(readFileSync(`${process.env.ARCHIVE_DIR}/workload-history-index.json`, 'utf8'))
           for (const entry of index.files || []) {
-            if (/^workload-history.*\.json$/.test(entry.file || '')) {
+            if (typeof entry.file === 'string' && /^workload-history[A-Za-z0-9_.-]*\.json$/.test(entry.file)) {
               console.log(entry.file)
             }
           }

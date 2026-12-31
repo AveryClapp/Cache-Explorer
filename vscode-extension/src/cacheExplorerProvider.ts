@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
+import { basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { CacheResult, reportView } from './profileData';
+import { CacheResult, isInputFile, reportView } from './profileData';
 
 export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'cacheExplorer.resultsView';
@@ -9,6 +10,8 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   private _results?: ReturnType<typeof reportView>;
   private _document?: vscode.TextDocument;
   private _version?: number;
+  private requested = 0;
+  private displayed = 0;
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
 
@@ -19,6 +22,9 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
   ) {
     this._view = webviewView;
 
+    webviewView.onDidDispose(() => {
+      if (this._view === webviewView) this._view = undefined;
+    });
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [this._extensionUri],
@@ -26,33 +32,57 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
 
     // Handle messages from the webview
     webviewView.webview.onDidReceiveMessage((data) => {
-      switch (data.type) {
+      if (webviewView !== this._view) return;
+      switch (data?.type) {
         case 'ready':
-          if (this._results) webviewView.webview.postMessage({ type: 'updateResults', results: this._results });
+          if (this._results) this.publish();
           break;
         case 'goToLine':
-          this._goToLine(data.file, data.line);
+          if (this._document && data.reportId === this.displayed) void this._goToLine(data.file, data.line);
           break;
       }
     });
     webviewView.webview.html = this._getHtmlForWebview();
   }
 
-  public updateResults(result: CacheResult, document: vscode.TextDocument) {
+  // Inline hints belong to individual documents. The shared sidebar
+  // belongs to the newest successful request. Declined runs cannot supersede it.
+  public async profile(document: vscode.TextDocument, run: (doc: vscode.TextDocument) => Promise<CacheResult | null>) {
+    const request = ++this.requested;
+    const version = document.version;
+    const result = await run(document);
+    if (!result || request <= this.displayed || document.isClosed || version !== document.version) return;
+    this.displayed = request;
     this._document = document;
     this._version = document.version;
-    this._results = reportView(result);
-    this._view?.webview.postMessage({ type: 'updateResults', results: this._results });
+    this._results = reportView(result, document.languageId, document.lineCount);
+    this.publish();
   }
 
-  private async _goToLine(_file: string, line: number) {
+  public invalidate(document: vscode.TextDocument) {
+    if (this._document !== document) return;
+    this._document = this._version = this._results = undefined;
+    this.publish();
+  }
+
+  private publish() {
+    this._view?.webview.postMessage({
+      type: 'updateResults', results: this._results, reportId: this.displayed,
+      source: this._document && basename(this._document.fileName),
+    });
+  }
+
+  private async _goToLine(file: string, line: number) {
     const document = this._document;
     if (!document || document.isClosed || document.version !== this._version) {
       vscode.window.showInformationMessage('Profile the current file again to navigate to a source line.');
       return;
     }
+    if (!isInputFile(file, document.languageId)) return;
     if (!Number.isSafeInteger(line) || line < 1 || line > document.lineCount) return;
+    const showing = this.displayed;
     const editor = await vscode.window.showTextDocument(document);
+    if (this.displayed !== showing || document.isClosed || document.version !== this._version) return;
     const position = new vscode.Position(line - 1, 0);
     editor.selection = new vscode.Selection(position, position);
     editor.revealRange(new vscode.Range(position, position));
@@ -198,21 +228,23 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
     window.addEventListener('message', event => {
       const message = event.data;
       if (message.type === 'updateResults') {
-        renderResults(message.results);
+        renderResults(message.results, message.reportId, message.source);
       }
     });
 
     vscode.postMessage({ type: 'ready' });
 
-    function renderResults(results) {
+    function renderResults(results, reportId, source) {
+      const goToLine = (file, line) => vscode.postMessage({ type: 'goToLine', file, line, reportId });
       const content = document.getElementById('content');
       content.replaceChildren();
 
       if (!results) {
-        content.append(element('div', 'no-results', 'No results available'));
+        content.append(element('div', 'no-results', 'Source or settings changed. Profile the file again to see updated results.'));
         return;
       }
 
+      if (source) content.append(element('strong', '', source));
       if (results.warning) content.append(element('p', 'warning', results.warning));
 
       const statsSection = section('Cache Statistics');
@@ -247,13 +279,15 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
         const suggestionSection = section('Suggestions');
         for (const suggestion of results.suggestions.slice(0, 5)) {
           const severity = ['high', 'medium', 'low'].includes(suggestion.severity) ? suggestion.severity : 'low';
-          const item = element('button', \`suggestion \${severity}\`);
+          const linked = suggestion.file && suggestion.line;
+          const item = element(linked ? 'button' : 'div', \`suggestion \${severity}\`);
           item.type = 'button';
           const heading = element('strong', '', String(suggestion.type || 'Suggestion'));
-          item.append(heading, document.createTextNode(\` at line \${safeLine(suggestion.line)}\`));
+          item.append(heading);
+          if (linked) item.append(document.createTextNode(\` at line \${safeLine(suggestion.line)}\`));
           item.append(element('div', '', String(suggestion.message || '')));
           if (suggestion.fix) item.append(element('em', '', \`Fix: \${String(suggestion.fix)}\`));
-          item.addEventListener('click', () => goToLine(suggestion.file, suggestion.line));
+          if (linked) item.addEventListener('click', () => goToLine(suggestion.file, suggestion.line));
           suggestionSection.append(item);
         }
         content.append(suggestionSection);
@@ -291,9 +325,6 @@ export class CacheExplorerProvider implements vscode.WebviewViewProvider {
       return Number.isSafeInteger(value) && value > 0 ? value : 1;
     }
 
-    function goToLine(file, line) {
-      vscode.postMessage({ type: 'goToLine', file, line });
-    }
   </script>
 </body>
 </html>`;

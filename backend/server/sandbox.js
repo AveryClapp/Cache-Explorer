@@ -9,9 +9,10 @@
  */
 
 import { execFile, spawn } from 'child_process';
-import { chmod, writeFile, mkdir, rm } from 'fs/promises';
+import fs, { chmod, writeFile, mkdir } from 'fs/promises';
 import { promisify } from 'node:util';
 import { randomUUID } from 'crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'path';
 import { CONFIG } from './config.js';
 
@@ -26,26 +27,48 @@ const SANDBOX_CONFIG = {
 };
 
 const exec = promisify(execFile);
-const docker = args => exec('docker', args, { timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4096 });
+const dockerTimeout = 2000;
+const removalAttempts = 2;
+// One create, two passes of rm + ps, then a margin for filesystem cleanup.
+export const shutdownTimeout = dockerTimeout * (1 + 2 * 2 * removalAttempts) + 3000;
+const docker = args => exec('docker', args, { timeout: dockerTimeout, killSignal: 'SIGKILL', maxBuffer: 4096 });
 let imageId;
 const pendingCleanup = new Set();
+// Failed directories keep a single in-flight retry. Ordinary successful
+// deletions must not close admission to independent jobs.
+const pendingSources = new Map();
+async function removeSource(dir) {
+  try {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    pendingSources.delete(dir);
+  } catch {
+    pendingSources.set(dir, null);
+    throw unavailable('Sandbox source cleanup failed');
+  }
+}
 const stopping = new Set();
 // An empty listing alone cannot disprove a delayed, unacknowledged create.
 const unconfirmedCreates = new Set();
 const runnerId = process.env.HARDWARE_EXPLORER_RUNNER_ID || 'default';
 const ownerLabel = 'org.hardware-explorer.sandbox=' + runnerId;
 export const sandboxImageId = () => imageId;
-export const cleanupPending = () => stopping.size > 0 || pendingCleanup.size > 0;
+export const cleanupPending = () => pendingSources.size > 0 || stopping.size > 0 || pendingCleanup.size > 0;
 const unavailable = message => Object.assign(new Error(message), { statusCode: 503, type: 'sandbox_unavailable' });
 
 // Fail closed on a previous instance's live containers. Never remove a sibling
 // runner's work on startup. Docker --rm clears exited jobs automatically.
-export async function verifyRunnerIdle(run = docker) {
+export async function verifyRunnerIdle(run = docker, afterReplay = false) {
   if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(runnerId)) {
     throw unavailable('Invalid sandbox runner identity');
   }
-  const { stdout } = await run(['ps', '-aq', '--filter', 'label=' + ownerLabel]);
-  if (stdout.trim()) throw unavailable('Outstanding sandbox jobs. Confirm cleanup before restarting.');
+  // Successful --rm jobs can still appear briefly after the attach client exits.
+  // Only allow that grace period immediately after our own readiness replay.
+  for (const delay of afterReplay ? [0, 50, 150, 300] : [0]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const { stdout } = await run(['ps', '-aq', '--filter', 'label=' + ownerLabel]);
+    if (!stdout.trim()) return;
+  }
+  throw unavailable('Outstanding sandbox jobs. Confirm cleanup before restarting.');
 }
 
 const removals = new Map();
@@ -57,8 +80,14 @@ export function confirmRemoval(name, run = docker) {
 }
 
 // Cleanup has its own bounded deadline. Never add those retries to a new job.
-export function retryCleanup() {
-  for (const name of pendingCleanup) void confirmRemoval(name).catch(() => {});
+export function retryCleanup(run = docker) {
+  for (const [dir, attempt] of pendingSources) {
+    if (!attempt) pendingSources.set(dir, removeSource(dir));
+  }
+  return Promise.allSettled([
+    ...Array.from(pendingCleanup, name => confirmRemoval(name, run)),
+    ...pendingSources.values(),
+  ]);
 }
 
 export function checkAdmission() {
@@ -70,7 +99,7 @@ export function checkAdmission() {
 // Refuse further work when the daemon cannot confirm that cancelled runs are gone.
 async function removeContainer(name, run) {
   pendingCleanup.add(name);
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < removalAttempts; attempt++) {
     try {
       await run(['rm', '-f', name]);
     } catch {
@@ -128,7 +157,29 @@ async function inspectImage(run) {
  * @param {Function} options.onProgress - Progress callback
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-export async function runInSandbox(options, run = docker) {
+const shutdown = new AbortController();
+const active = new Set();
+
+export async function stopSandboxes(run = docker) {
+  shutdown.abort();
+  await Promise.allSettled(active);
+  await retryCleanup(run);
+  if (cleanupPending()) throw unavailable('Sandbox shutdown could not confirm cleanup');
+}
+
+export async function runInSandbox(options, run = docker, start = spawn) {
+  if (shutdown.signal.aborted) throw unavailable('Sandbox runner shutting down');
+  const signal = options.signal ? AbortSignal.any([options.signal, shutdown.signal]) : shutdown.signal;
+  const job = executeSandbox({ ...options, signal }, run, start);
+  active.add(job);
+  try {
+    return await job;
+  } finally {
+    active.delete(job);
+  }
+}
+
+async function executeSandbox(options, run, start) {
   const {
     code,
     language = 'c',
@@ -165,10 +216,11 @@ export async function runInSandbox(options, run = docker) {
   let interrupted = false;
   let containerId;
   let creating = false;
+  let createdDir = false;
   // Create temp directory for this execution
   const execId = randomUUID();
   const containerName = `hardware-explorer-${execId}`;
-  const tempDir = `/tmp/cache-explorer-${execId}`;
+  const tempDir = join(tmpdir(), `cache-explorer-${execId}`);
 
   // Determine file extension
   const extensions = { c: 'c', cpp: 'cpp', zig: 'zig' };
@@ -178,6 +230,7 @@ export async function runInSandbox(options, run = docker) {
   try {
     // Create temp directory and write source file
     await mkdir(tempDir, { mode: 0o700 });
+    createdDir = true;
     await writeFile(inputFile, code, { flag: 'wx', mode: 0o600 });
     // Only the bind-mounted file is readable by the container UID. Its parent stays private.
     await chmod(inputFile, 0o444);
@@ -242,13 +295,20 @@ export async function runInSandbox(options, run = docker) {
       if (!/^[0-9a-f]{64}$/.test(stdout.trim())) throw unavailable('Invalid container ID');
       containerId = stdout.trim();
       creating = false;
+    } catch (err) {
+      // Only an OS failure to launch the client proves the daemon never saw create.
+      if (err.syscall === 'spawn docker' && ['ENOENT', 'EACCES'].includes(err.code)) {
+        creating = false;
+        throw unavailable('Sandbox client unavailable');
+      }
+      throw err;
     } finally {
       signal?.removeEventListener('abort', blockAdmission);
     }
 
     const result = await new Promise((resolve, reject) => {
       const remaining = budget();
-      const proc = spawn('docker', ['start', '--attach', containerId]);
+      const proc = start('docker', ['start', '--attach', containerId]);
 
       const stdoutChunks = [];
       const stderrChunks = [];
@@ -296,16 +356,24 @@ export async function runInSandbox(options, run = docker) {
         appendOutput(stdoutChunks, data);
       });
 
+      // Only forward stage names from the entrypoint. Diagnostics can contain
+      // source text, and one progress record can span multiple stream chunks.
+      let pendingStage = '';
+      let nextStage = 'running';
       proc.stderr.on('data', (data) => {
         appendOutput(stderrChunks, data);
-        // Parse progress from stderr
-        const chunk = data.toString();
-        if (chunk.includes('Compiling') && onProgress) {
-          onProgress({ stage: 'compiling', message: chunk.trim() });
-        } else if (chunk.includes('Running') && onProgress) {
-          onProgress({ stage: 'running' });
-        } else if (chunk.includes('Processing') && onProgress) {
-          onProgress({ stage: 'processing' });
+        if (!onProgress || outputExceeded) return;
+        const lines = (pendingStage + data.toString()).split('\n');
+        pendingStage = lines.pop();
+        if (pendingStage.length > 256) pendingStage = 'ignored';
+        for (const line of lines) {
+          if (line.length > 256 || !line.startsWith('{')) continue;
+          let record;
+          try { record = JSON.parse(line); } catch { continue; }
+          if (nextStage && record.type === 'progress' && record.stage === nextStage) {
+            nextStage = nextStage === 'running' ? 'processing' : null;
+            onProgress({ stage: record.stage });
+          }
         }
       });
 
@@ -347,7 +415,6 @@ export async function runInSandbox(options, run = docker) {
     });
 
     containerId = undefined; // Successful exit is auto-removed by Docker.
-    if (onProgress) onProgress({ stage: 'done' });
 
     return result;
 
@@ -357,7 +424,7 @@ export async function runInSandbox(options, run = docker) {
     try {
       if (creating || containerId) await confirmRemoval(containerId ?? containerName, run);
     } finally {
-      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      if (createdDir) await removeSource(tempDir);
     }
   }
 }

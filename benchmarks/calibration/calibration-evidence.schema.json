@@ -85,6 +85,19 @@
       "properties": {
         "tool": { "type": "string" },
         "version": { "type": "string" },
+        "metricCounters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "metricScope": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
         "counters": {
           "type": "array",
           "items": { "type": "string" },
@@ -120,6 +133,7 @@
         "additionalProperties": false,
         "properties": {
           "variant": { "type": "string" },
+          "command": { "type": "string", "minLength": 1 },
           "trace": {
             "type": "object",
             "required": ["endMarker", "limitReached", "sampleRate", "events", "eventsEmitted", "eventsObserved"],

@@ -73,7 +73,7 @@ jobs:
           cd backend/runtime/build
           cmake .. -G Ninja
           ninja
-          ctest --output-on-failure
+          ctest --output-on-failure --no-tests=error
 
       - name: Build LLVM pass
         run: |
@@ -133,12 +133,12 @@ jobs:
       - name: Summarize workload benchmark history
         if: always()
         run: |
-          if compgen -G "reports/workloads/workload-history*.json" > /dev/null; then
-            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history*.json \
+          if compgen -G "reports/workloads/workload-history-${{ matrix.os }}-llvm${{ matrix.llvm }}.json" > /dev/null; then
+            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history-${{ matrix.os }}-llvm${{ matrix.llvm }}.json \
               | tee reports/workloads/workload-history-summary-${{ matrix.os }}-llvm${{ matrix.llvm }}.txt
-            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history*.json --json \
+            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history-${{ matrix.os }}-llvm${{ matrix.llvm }}.json --json \
               > reports/workloads/workload-history-summary-${{ matrix.os }}-llvm${{ matrix.llvm }}.json
-            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history*.json --html \
+            backend/scripts/cache-explore workloads --history-summary reports/workloads/workload-history-${{ matrix.os }}-llvm${{ matrix.llvm }}.json --html \
               > reports/workloads/workload-history-report-${{ matrix.os }}-llvm${{ matrix.llvm }}.html
             {
               echo "### Workload benchmark history (${{ matrix.os }}, LLVM ${{ matrix.llvm }})"

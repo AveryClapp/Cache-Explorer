@@ -1,3 +1,4 @@
+import { activeShares, rememberShare, revokeShare } from './utils/shares'
 import { useProjectModels, useVim } from './hooks/useProjectModels'
 import { useComparison, compareProfiles, postAnalysis, readApiFailureMessage, type ComparisonRow } from './hooks/useComparison'
 import { lazy, Suspense, useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo } from 'react'
@@ -49,7 +50,6 @@ import {
   DEFAULT_EXAMPLE,
   EXAMPLES,
   API_BASE,
-  PREFETCH_DEFAULTS,
   CONFIG_NAMES,
   HARDWARE_OPTIONS,
   defaultCustomConfig,
@@ -368,9 +368,11 @@ function App() {
   const [config, setConfig] = useState('educational')
   const [optLevel, setOptLevel] = useState('-O0')
   const [prefetchPolicy, setPrefetchPolicy] = useState<PrefetchPolicy>('none')
-  const [selectedCompiler, setSelectedCompiler] = useState<string>('')
+  const [compilerOverride, setCompilerOverride] = useState('')
   const [availableCompilers, setAvailableCompilers] = useState<string[]>([])
   const [defaultCompilerId, setDefaultCompilerId] = useState<string>('')
+  // Discovering the server default must not invalidate a run already using it.
+  const selectedCompiler = compilerOverride || defaultCompilerId
   const [environmentNotices, setEnvironmentNotices] = useState<string[]>([])
   const [environmentHealth, setEnvironmentHealth] = useState<EnvironmentHealth | null>(null)
   const [environmentHealthError, setEnvironmentHealthError] = useState<string | null>(null)
@@ -391,9 +393,9 @@ function App() {
   const [requestedLimit, setEventLimit] = useState(1000000)  // Default 1M events
   const eventLimit = Math.min(requestedLimit || 2000000, 2000000)
   const runKey = useCallback((files: FileTab[], cpu = config, opt = optLevel, geometry = customConfig) => JSON.stringify([
-    files, cpu, opt, prefetchPolicy, selectedCompiler, cpu === 'custom' ? geometry : null,
+    files, cpu, opt, prefetchPolicy, compilerOverride, cpu === 'custom' ? geometry : null,
     defines, sampleRate, fastMode, cacheSegments, eventLimit,
-  ]), [config, optLevel, prefetchPolicy, selectedCompiler, customConfig,
+  ]), [config, optLevel, prefetchPolicy, compilerOverride, customConfig,
     defines, sampleRate, fastMode, cacheSegments, eventLimit])
   const runInputs = useMemo(() => runKey(files), [files, runKey])
   const primary = useAnalysis(runInputs)
@@ -614,10 +616,7 @@ function App() {
           : compilerIds[0] || ''
 
         setAvailableCompilers(compilerIds)
-        if (fallbackCompiler) {
-          setDefaultCompilerId(fallbackCompiler)
-          setSelectedCompiler(prev => prev || fallbackCompiler)
-        }
+        setDefaultCompilerId(fallbackCompiler)
       })
       .catch(err => {
         console.warn('Failed to fetch compilers:', err)
@@ -658,7 +657,7 @@ function App() {
     if (!fallbackCompiler || fallbackCompiler === selectedCompiler) return
 
     const missingCompiler = selectedCompiler
-    setSelectedCompiler(fallbackCompiler)
+    setCompilerOverride(fallbackCompiler === defaultCompilerId ? '' : fallbackCompiler)
     addEnvironmentNotice(`Shared compiler "${missingCompiler}" is not available here; using ${fallbackCompiler}.`)
   }, [addEnvironmentNotice, availableCompilers, defaultCompilerId, selectedCompiler])
 
@@ -712,17 +711,21 @@ function App() {
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
+  function openCommands(query = '') {
+    setRunSetupOpen(false)
+    setExamplesOpen(false)
+    setShowCommandPalette(true)
+    setCommandQuery(query)
+    setSelectedCommandIndex(0)
+  }
+
   // Capture the exact shortcuts before Monaco consumes them as editor commands.
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (document.querySelector('.shared-report, dialog.run-report[open]')) return
+    if (new URLSearchParams(location.hash.slice(1)).has('report') || document.querySelector('dialog.run-report[open]')) return
     const primary = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     if (!primary || e.isComposing || e.altKey || e.shiftKey) return
     if (!isEmbedMode && e.code === 'KeyK') {
-      setRunSetupOpen(false)
-      setExamplesOpen(false)
-      setShowCommandPalette(true)
-      setCommandQuery('')
-      setSelectedCommandIndex(0)
+      openCommands()
     } else if (e.key === 'Enter' && activeProductArea === 'analyze' && !showCommandPalette
       && !(e.target instanceof Element && e.target.closest('[role="dialog"], dialog'))) {
       if (!isLoading && !e.repeat) runAnalysis()
@@ -798,7 +801,7 @@ function App() {
         setOptLevel(state.optLevel)
         if (state.defines) setDefines(state.defines)
         if (state.prefetchPolicy) setPrefetchPolicy(state.prefetchPolicy)
-        if (state.selectedCompiler) setSelectedCompiler(state.selectedCompiler)
+        if (state.selectedCompiler) setCompilerOverride(state.selectedCompiler)
         if (typeof state.sampleRate === 'number') setSampleRate(state.sampleRate)
         if (typeof state.eventLimit === 'number') setEventLimit(state.eventLimit)
         if (typeof state.fastMode === 'boolean') setFastMode(state.fastMode)
@@ -814,8 +817,19 @@ function App() {
         if (state.experimentVariants) {
           setExperimentVariants(state.experimentVariants)
           if (Array.isArray(state.experimentVariantSources) && state.experimentVariantSources.length) {
-            setExperimentVariantSources(state.experimentVariantSources)
-            setExperimentVariantSourceLabel(state.experimentVariantSourceLabel || 'Shared variant set')
+            // The server prioritizes files over code. Review the same single-file
+            // payload it will execute, never a separate display string from the URL.
+            const sources = state.experimentVariantSources
+            if (sources.every(v => typeof v?.id === 'string' && /^[\w.-]+$/.test(v.id) &&
+                (v.defines === undefined || (Array.isArray(v.defines) && v.defines.every(d => typeof d === 'string'))) &&
+                (v.files === undefined || (Array.isArray(v.files) && v.files.length === 1 && typeof v.files[0]?.code === 'string')) &&
+                (v.code === undefined || typeof v.code === 'string'))) {
+              setExperimentVariantSources(sources)
+              setExperimentVariantSourceLabel(null)
+            } else {
+              setExperimentVariants(null)
+              addEnvironmentNotice('Shared builds were invalid and have been skipped.')
+            }
           }
         }
       }
@@ -843,18 +857,19 @@ function App() {
   }, [addEnvironmentNotice])
 
   const handleShare = useCallback(async () => {
-    if (!window.confirm('Save all source files, variants and settings on this server? Anyone with the link and server access can read them.')) return
+    if (!window.confirm('Save all source files, variants and settings on this server? Anyone with the link and server access can read them. To revoke before reloading, use More → Manage shared links.')) return
     try {
       const response = await fetch(`${API_BASE}/shorten`, {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ state: shareState }),
       })
       const data = await response.json()
-      if (!response.ok || !data.id) {
+      if (!response.ok) {
         throw new Error(readApiFailureMessage(data, 'Share service unavailable'))
       }
 
+      rememberShare(data ?? {}, response)
       const url = `${window.location.origin}${window.location.pathname}?s=${data.id}`
       await navigator.clipboard.writeText(url)
       setCopied(true)
@@ -1150,7 +1165,7 @@ function App() {
     setConfig(workloadConfig)
     setSelectedHardwareProfileId(workloadConfig)
     setRunHardwareConfigIds([canonicalHardwareRunSetId(workload.config) || workloadConfig])
-    setPrefetchPolicy((workload.prefetch as PrefetchPolicy | undefined) || PREFETCH_DEFAULTS[workloadConfig] || PREFETCH_DEFAULTS[workload.config] || 'none')
+    setPrefetchPolicy((workload.prefetch as PrefetchPolicy | undefined) || 'preset')
     if (workload.optLevel) setOptLevel(workload.optLevel)
     if (typeof workload.limit === 'number') setEventLimit(workload.limit)
     setExperimentVariants(workload.variants.map(variant => {
@@ -1227,7 +1242,7 @@ function App() {
 
   const applyHardwareProfile = useCallback((profileId: string) => {
     setConfig(profileId)
-    setPrefetchPolicy(PREFETCH_DEFAULTS[profileId] || 'none')
+    setPrefetchPolicy('preset')
     setSelectedHardwareProfileId(profileId)
     setRunHardwareConfigIds(prev => prev.includes(profileId) ? prev : [...prev, profileId])
   }, [])
@@ -1263,6 +1278,18 @@ function App() {
       { id: 'diff-toggle', icon: '@', label: diffMode ? 'Exit diff mode' : 'Enter diff mode', action: () => { if (baselineResult) setDiffMode(!diffMode) }, category: 'actions' },
       { id: 'diff-clear', icon: '@', label: 'Clear diff baseline', action: () => { clearBaselineHook(); setBaselineFiles([]) }, category: 'actions' },
     ] as CommandItem[]),
+    ...activeShares().map(({ id, expiresAt }): CommandItem => ({
+      id: 'revoke-' + id, icon: '@', category: 'actions',
+      label: `Revoke shared link …${id.slice(-6)} · expires ${new Date(expiresAt).toLocaleDateString()}`,
+      action: async () => {
+        try {
+          if (!await revokeShare(id)) throw new Error()
+          addEnvironmentNotice('Shared link …' + id.slice(-6) + ' revoked.')
+        } catch {
+          addEnvironmentNotice('Could not confirm revocation. The link may have expired.')
+        }
+      },
+    })),
     { id: 'export-json', icon: '@', label: 'Export results as JSON', action: () => result && exportAsJSON(result), category: 'actions' },
     { id: 'export-csv', icon: '@', label: 'Export results as CSV', action: () => result && exportAsCSV(result), category: 'actions' },
     { id: 'batch-analyze', icon: '@', label: copy ? 'Run A across CPUs' : 'Run this code across CPUs', action: runBatchAnalysis, category: 'actions' },
@@ -1370,6 +1397,7 @@ function App() {
           onNavigate={navigateProductArea}
           onExploreHardware={openHardwareExplorer}
           onOpenWorkloads={openWorkloadCatalog}
+          onManageLinks={() => openCommands('Revoke shared link')}
           onPreloadProductArea={preloadProductArea}
           onRun={runAnalysis}
           runIssue={runIssue}
@@ -1434,6 +1462,8 @@ function App() {
                 onEditSource={openAnalyzeWorkspace}
                 variantsText={experimentVariants}
                 variantSourceLabel={experimentVariantSourceLabel}
+                sources={experimentVariantSources}
+                editorFiles={files}
                 hardwareConfigIds={hardwareConfigsOrDefault(runHardwareConfigIds)}
                 onToggleProfile={toggleRunHardwareConfig}
                 onVariantsTextChange={setExperimentVariants}
@@ -1611,7 +1641,7 @@ function App() {
               onConfigChange={cpu => {
                 if (showB) setCopy({ ...copy, config: cpu })
                 else setConfig(cpu)
-                if (!copy) setPrefetchPolicy(PREFETCH_DEFAULTS[cpu] || 'none')
+                if (!copy) setPrefetchPolicy(cpu === 'custom' ? 'none' : 'preset')
               }}
               onOptLevelChange={opt => showB ? setCopy({ ...copy, optLevel: opt }) : setOptLevel(opt)}
               onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}

@@ -37,60 +37,9 @@ usage() {
 }
 
 CONFIGS="educational,intel14,amd,apple"
-JSON_OUTPUT=""
-OPT_LEVEL="-O0"
-COMMON_DEFINES=()
-INCLUDES=()
-VARIANTS=()
-SAMPLE_RATE="${HARDWARE_EXPLORER_SAMPLE_RATE:-${CACHE_EXPLORER_SAMPLE_RATE:-1}}"
-EVENT_LIMIT=""
-PREFETCH=""
-PREFETCH_DEGREE=""
-FAST_MODE=""
-CACHE_SEGMENTS=""
-COMPILER_PATH=""
-INPUT_FILE=""
-
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --variant) VARIANTS+=("$2"); shift 2 ;;
-    --configs) CONFIGS="$2"; shift 2 ;;
-    --json) JSON_OUTPUT="1"; shift ;;
-    --sample) SAMPLE_RATE="$2"; shift 2 ;;
-    --limit) EVENT_LIMIT="$2"; shift 2 ;;
-    --prefetch) PREFETCH="$2"; shift 2 ;;
-    --prefetch-degree) PREFETCH_DEGREE="$2"; shift 2 ;;
-    --fast) FAST_MODE="1"; shift ;;
-    --cache-segments) CACHE_SEGMENTS="1"; shift ;;
-    --compiler) COMPILER_PATH="$2"; shift 2 ;;
-    -O*) OPT_LEVEL="$1"; shift ;;
-    -D) COMMON_DEFINES+=("$2"); shift 2 ;;
-    -D*) COMMON_DEFINES+=("${1#-D}"); shift ;;
-    -I) INCLUDES+=("-I" "$2"); shift 2 ;;
-    -I*) INCLUDES+=("$1"); shift ;;
-    --help) usage; exit 0 ;;
-    -*) echo "Unknown option: $1"; usage; exit 1 ;;
-    *) INPUT_FILE="$1"; shift ;;
-  esac
-done
-
-if [[ -z "$INPUT_FILE" ]]; then
-  echo "Error: No input file specified" >&2
-  usage
-  exit 1
-fi
-
-if [[ ! -f "$INPUT_FILE" ]]; then
-  echo "Error: File not found: $INPUT_FILE" >&2
-  exit 1
-fi
-
-EXT="${INPUT_FILE##*.}"
-case "$EXT" in
-  c) LANG="c" ;;
-  cpp|cc|cxx|C) LANG="c++" ;;
-  *) echo "Error: Unsupported extension: .$EXT" >&2; exit 1 ;;
-esac
+source "$SCRIPT_DIR/comparison-options.sh"
+parse_comparison_options experiment "$@"
+source "$SCRIPT_DIR/trace-runtime.sh"
 
 if [[ ${#VARIANTS[@]} -eq 0 ]]; then
   VARIANTS=("baseline")
@@ -98,40 +47,7 @@ fi
 
 RESULT_DIR=""
 
-enrich_json_output() {
-  local defines_list=""
-  local includes_list=""
-  local variants_list=""
-
-  if [[ ${#COMMON_DEFINES[@]} -gt 0 ]]; then
-    defines_list="$(printf '%s\n' "${COMMON_DEFINES[@]}")"
-  fi
-  if [[ ${#INCLUDES[@]} -gt 0 ]]; then
-    includes_list="$(printf '%s\n' "${INCLUDES[@]}")"
-  fi
-  if [[ ${#VARIANTS[@]} -gt 0 ]]; then
-    variants_list="$(printf '%s\n' "${VARIANTS[@]}")"
-  fi
-
-  CACHE_EXPLORER_RESULT_KIND="hardware-experiment" \
-  CACHE_EXPLORER_EXECUTOR="cli" \
-  CACHE_EXPLORER_SOURCE="$INPUT_FILE" \
-  CACHE_EXPLORER_LANGUAGE="$LANG" \
-  CACHE_EXPLORER_CONFIGS="$CONFIGS" \
-  CACHE_EXPLORER_VARIANTS="$variants_list" \
-  CACHE_EXPLORER_OPT_LEVEL="$OPT_LEVEL" \
-  CACHE_EXPLORER_DEFINES="$defines_list" \
-  CACHE_EXPLORER_INCLUDES="$includes_list" \
-  CACHE_EXPLORER_SAMPLE_RATE="${SAMPLE_RATE:-1}" \
-  CACHE_EXPLORER_EVENT_LIMIT="${EVENT_LIMIT:-0}" \
-  CACHE_EXPLORER_PREFETCH="${PREFETCH:-none}" \
-  CACHE_EXPLORER_PREFETCH_DEGREE="${PREFETCH_DEGREE:-0}" \
-  CACHE_EXPLORER_FAST_MODE="$FAST_MODE" \
-  CACHE_EXPLORER_CACHE_SEGMENTS="$CACHE_SEGMENTS" \
-  CACHE_EXPLORER_CLI="$SCRIPT_DIR/cache-explore-experiment" \
-  CACHE_EXPLORER_PROJECT_ROOT="$PROJECT_ROOT" \
-  "$SCRIPT_DIR/cache-explore-enrich-json"
-}
+source "$SCRIPT_DIR/provenance.sh"
 
 cleanup() {
   if [[ -n "$RESULT_DIR" ]]; then
@@ -143,6 +59,12 @@ trap cleanup EXIT
 RESULT_DIR=$(mktemp -d /tmp/cache-explore-experiment-results.XXXXXX)
 SUMMARY_ARGS=()
 VARIANT_NAMES=()
+
+common=("$INPUT_FILE" --configs "$CONFIGS" "$OPT_LEVEL" --json --sample "$SAMPLE_RATE" --limit "$EVENT_LIMIT"
+        "${DEFINES[@]}" "${INCLUDES[@]}" "${PREFETCH_ARGS[@]}")
+if [[ -n "$FAST_MODE" ]]; then common+=("--fast"); fi
+if [[ -n "$CACHE_SEGMENTS" ]]; then common+=("--cache-segments"); fi
+if [[ -n "$COMPILER_PATH" ]]; then common+=(--compiler "$COMPILER_PATH"); fi
 
 for i in "${!VARIANTS[@]}"; do
   spec="${VARIANTS[$i]}"
@@ -167,11 +89,7 @@ for i in "${!VARIANTS[@]}"; do
   done
   VARIANT_NAMES+=("$name")
   result_path="$RESULT_DIR/variant-$i.json"
-  compare_args=("$INPUT_FILE" "--configs" "$CONFIGS" "$OPT_LEVEL" "--json")
-
-  for define in "${COMMON_DEFINES[@]}"; do
-    compare_args+=("-D" "$define")
-  done
+  compare_args=("${common[@]}")
 
   if [[ -n "$defines_csv" ]]; then
     IFS=',' read -ra variant_defines <<< "$defines_csv"
@@ -180,31 +98,6 @@ for i in "${!VARIANTS[@]}"; do
         compare_args+=("-D" "$define")
       fi
     done
-  fi
-
-  if [[ ${#INCLUDES[@]} -gt 0 ]]; then
-    compare_args+=("${INCLUDES[@]}")
-  fi
-  if [[ -n "$SAMPLE_RATE" ]]; then
-    compare_args+=("--sample" "$SAMPLE_RATE")
-  fi
-  if [[ -n "$EVENT_LIMIT" ]]; then
-    compare_args+=("--limit" "$EVENT_LIMIT")
-  fi
-  if [[ -n "$PREFETCH" ]]; then
-    compare_args+=("--prefetch" "$PREFETCH")
-  fi
-  if [[ -n "$PREFETCH_DEGREE" ]]; then
-    compare_args+=("--prefetch-degree" "$PREFETCH_DEGREE")
-  fi
-  if [[ -n "$FAST_MODE" ]]; then
-    compare_args+=("--fast")
-  fi
-  if [[ -n "$CACHE_SEGMENTS" ]]; then
-    compare_args+=("--cache-segments")
-  fi
-  if [[ -n "$COMPILER_PATH" ]]; then
-    compare_args+=("--compiler" "$COMPILER_PATH")
   fi
 
   if [[ -z "$JSON_OUTPUT" ]]; then
@@ -218,7 +111,7 @@ done
 report=(python3 "$SCRIPT_DIR/comparison.py" experiment "$INPUT_FILE" "$JSON_OUTPUT" "${SUMMARY_ARGS[@]}")
 if [[ -n "$JSON_OUTPUT" ]]; then
   set -o pipefail
-  "${report[@]}" | enrich_json_output
+  "${report[@]}" | enrich_json_output hardware-experiment
 else
   "${report[@]}"
 fi

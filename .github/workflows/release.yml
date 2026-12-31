@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (for example, v1.8.0-preview.1)'
+        description: 'Tag to release (also select this tag as the workflow ref)'
         required: true
         type: string
       prerelease:
@@ -35,7 +35,8 @@ jobs:
       - id: resolve
         run: |
           git check-ref-format "refs/tags/$RELEASE_TAG"
-          [[ "$RELEASE_TAG" == v* ]]
+          [[ "$RELEASE_TAG" =~ ^v[A-Za-z0-9._+-]+$ && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
@@ -52,6 +53,12 @@ jobs:
             platform: linux-x64
           - os: macos-15
             platform: darwin-arm64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            llvm-version: 18
+          - os: macos-15-intel
+            platform: darwin-x64
+            llvm-version: 21
 
     steps:
       - name: Checkout code
@@ -61,7 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Install LLVM (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSLo llvm.sh https://apt.llvm.org/llvm.sh
           echo '03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae  llvm.sh' | sha256sum -c -
@@ -69,15 +76,39 @@ jobs:
           sudo ./llvm.sh ${{ matrix.llvm-version }}
           sudo apt-get install -y llvm-${{ matrix.llvm-version }}-dev ninja-build
 
+      - name: Install distribution LLVM (Linux ARM64)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18-dev clang-18 ninja-build
+
       - name: Install LLVM (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install llvm@${{ matrix.llvm-version }} ninja
+          if [[ $RUNNER_ARCH == X64 ]]; then
+            bash scripts/install-intel-llvm.sh
+            prefix="$RUNNER_TEMP/llvm"
+            echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          else
+            brew install llvm@${{ matrix.llvm-version }} ninja
+            prefix=$(brew --prefix llvm@${{ matrix.llvm-version }})
+          fi
+          echo "LLVM_PREFIX=$prefix" >> "$GITHUB_ENV"
 
       - name: Build CacheProfiler.so
         run: |
-          chmod +x ./backend/scripts/build-passes.sh
-          ./backend/scripts/build-passes.sh ${{ matrix.llvm-version }} ./passes
+          major=${{ matrix.llvm-version }}
+          prefix="${LLVM_PREFIX:-/usr/lib/llvm-$major}"
+          ./backend/scripts/build-passes.sh "$major" ./passes "$prefix/lib/cmake/llvm"
+
+      - name: Verify packaged architecture and instrument a trusted fixture
+        run: |
+          major=${{ matrix.llvm-version }}
+          prefix="${LLVM_PREFIX:-/usr/lib/llvm-$major}"
+          cmake -S backend/runtime -B rt -DCMAKE_BUILD_TYPE=Release
+          cmake --build rt --target cache-explorer-rt --parallel 2
+          bash tests/integration/check-built-pass.sh "$prefix/bin/clang" \
+            "passes/CacheProfiler-llvm$major-${{ matrix.platform }}.so" rt/libcache-explorer-rt.a
 
       - name: Upload artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -115,14 +146,8 @@ jobs:
 
       - name: Prepare release assets
         run: |
-          mkdir -p release-assets
-          find ./artifacts -name "*.so" -exec cp {} ./release-assets/ \;
-          cd release-assets
-          git rev-parse HEAD > SOURCE_COMMIT
-          sha256sum SOURCE_COMMIT *.so | sort -k2 > SHA256SUMS
-          cat SHA256SUMS
-          cd ..
-          ls -la ./release-assets/
+          python3 scripts/release_assets.py release-assets "$(git rev-parse HEAD)" --artifacts artifacts
+          (cd release-assets && sha256sum -c SHA256SUMS)
 
       - name: Attest release assets
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4

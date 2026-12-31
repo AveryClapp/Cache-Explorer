@@ -150,27 +150,12 @@ function shellQuote(value) {
 }
 
 function commandForVariant(workload, variant) {
-  const args = ['cache-explore', variant.example || workload.example]
-  const optLevel = variant.optLevel || workload.optLevel
-  if (optLevel) args.push(optLevel)
-
-  for (const define of variant.defines || []) {
-    args.push('-D', define)
-  }
-
-  const prefetch = variant.prefetch || workload.prefetch
-  if (prefetch) args.push('--prefetch', prefetch)
-
-  args.push('--config', variant.config || workload.config)
-  const limit = variant.limit ?? workload.limit
-  if (limit) args.push('--limit', String(limit))
-  args.push('--sample', '1', '--json')
-
-  return args.map(shellQuote).join(' ')
+  return ['cache-explore', ...argsForVariant(workload, variant, '')].map(shellQuote).join(' ')
 }
 
-function argsForVariant(workload, variant) {
-  const args = [join(projectRoot(), variant.example || workload.example)]
+function argsForVariant(workload, variant, root = projectRoot()) {
+  const file = variant.example || workload.example
+  const args = [root ? join(root, file) : file]
   const optLevel = variant.optLevel || workload.optLevel
   if (optLevel) args.push(optLevel)
 
@@ -200,11 +185,13 @@ function printCommands(workloads) {
   }
 }
 
-function metricValue(result, metric) {
-  return metric.split('.').reduce((value, key) => {
-    if (value === undefined || value === null) return undefined
-    return value[key]
-  }, result)
+// Only unused advanced-instrumentation groups are omitted. A present
+// group must supply the counter, and an explicit null is never a zero.
+function metricValue(result, metric, fallback) {
+  const keys = metric.split('.')
+  const stats = result?.advancedStats
+  if (keys[0] === 'advancedStats' && stats !== null && stats?.[keys[1]] === undefined) return fallback
+  return keys.reduce((value, key) => value?.[key], result)
 }
 
 function parseRelationship(relationship) {
@@ -235,7 +222,8 @@ function compareValues(left, operator, right) {
 
 function validateTrace(data, limit) {
   const trace = data?.traceCompleteness
-  if ((data.provenance?.fidelity?.sampleRate ?? 1) !== 1) throw new Error('Cannot verify a sampled trace')
+  if (data.capture?.truncated) throw new Error('Cannot verify a truncated capture')
+  if ((data.capture?.sampleRate ?? 1) !== 1 || (data.provenance?.fidelity?.sampleRate ?? 1) !== 1) throw new Error('Cannot verify a sampled trace')
   if (trace?.endMarker !== true || trace.countMismatch ||
       !Number.isSafeInteger(data.events) || data.events < 1 || trace.eventsEmitted !== data.events ||
       !Number.isSafeInteger(trace.eventsObserved) || trace.eventsObserved < data.events ||
@@ -249,6 +237,8 @@ function runVariant(workload, variant, variantTimeoutMs) {
   const start = Date.now()
   const result = spawnSync(join(projectRoot(), 'backend', 'scripts', 'cache-explore'), argsForVariant(workload, variant), {
     cwd: projectRoot(),
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(CACHE|HARDWARE)_EXPLORER_(INSTRUMENT_ONLY|EXCLUDE)$/.test(key))),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     timeout: variantTimeoutMs > 0 ? variantTimeoutMs : undefined,
@@ -297,12 +287,12 @@ function evaluateRelationships(workload, variants) {
     const { leftVariant, operator, rightVariant } = parseRelationship(item.relationship)
     const left = variants[leftVariant]
     const right = variants[rightVariant]
-    const missingValue = typeof item.missingValue === 'number' ? item.missingValue : undefined
-    const leftRaw = left?.ok ? metricValue(left.result, item.metric) : undefined
-    const rightRaw = right?.ok ? metricValue(right.result, item.metric) : undefined
-    const leftValue = leftRaw ?? missingValue
-    const rightValue = rightRaw ?? missingValue
-    const numeric = left?.ok === true && right?.ok === true && typeof leftValue === 'number' && typeof rightValue === 'number'
+    const missingValue = item.missingValue
+    const leftValue = left?.ok ? metricValue(left.result, item.metric, missingValue) : undefined
+    const rightValue = right?.ok ? metricValue(right.result, item.metric, missingValue) : undefined
+    const partial = item.metric === 'coherence.falseSharingEvents' &&
+      (left?.result?.coherence?.falseSharingLimited || right?.result?.coherence?.falseSharingLimited)
+    const numeric = !partial && Number.isFinite(leftValue) && Number.isFinite(rightValue)
     const passed = numeric ? compareValues(leftValue, operator, rightValue) : false
 
     return {
@@ -315,7 +305,7 @@ function evaluateRelationships(workload, variants) {
       rightValue,
       passed,
       missingValue,
-      error: numeric ? undefined : 'relationship values must be numeric',
+      error: partial ? 'false-sharing history is incomplete' : numeric ? undefined : 'relationship values must be numeric',
     }
   })
 }
@@ -418,6 +408,7 @@ function historyRecord(summary, results) {
           ok: variant.ok,
           durationMs: variant.durationMs,
           events: variant.summary?.events,
+          traceCompleteness: variant.summary?.traceCompleteness,
           estimatedCycles: variant.summary?.estimatedCycles,
           primaryBottleneck: variant.summary?.primaryBottleneck,
           hitRates: variant.summary?.hitRates,
@@ -455,6 +446,12 @@ async function loadHistoryRecords(paths) {
   const records = []
   for (const file of [...new Set(files)]) {
     const record = JSON.parse(await readFile(file, 'utf8'))
+    if (record?.schemaVersion !== 1 || !Array.isArray(record.workloads) ||
+        ![record.summary?.passed, record.summary?.failed].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        !Number.isFinite(Date.parse(record.generatedAt)) ||
+        !record.workloads.every(row => typeof row?.id === 'string' && Array.isArray(row.checks))) {
+      throw new Error(`Expected a raw workload history record in ${file}`)
+    }
     records.push({ file, record })
   }
 
@@ -671,7 +668,7 @@ function printHistoryHtmlReport(summary, records) {
     <div class="cards">
       <div class="card"><span class="label">Status</span><span class="value ${status}">${status}</span></div>
       <div class="card"><span class="label">History Files</span><span class="value">${summary.files.length}</span></div>
-      <div class="card"><span class="label">Latest Checks</span><span class="value">${latest?.summary?.passed || 0} / ${latest?.summary?.failed || 0}</span></div>
+      <div class="card"><span class="label">Latest Checks</span><span class="value">${escapeHtml(latest?.summary?.passed || 0)} / ${escapeHtml(latest?.summary?.failed || 0)}</span></div>
       <div class="card"><span class="label">Latest Duration</span><span class="value">${formatMs(latest?.summary?.durationMs)}</span></div>
     </div>
     <section>

@@ -81,6 +81,12 @@ compared. A trace that ends early cannot establish a full-program improvement.
 Use **Export** for local JSON or CSV. Review files for private paths and source
 before distributing them. A shared workspace sends source and settings to the
 configured server. Anyone with the link may be able to read them.
+**Upload expiring summary** sends numbered metrics and settings only. The
+server defaults to 30 days, configurable with `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS`.
+Storage quotas can evict links sooner. To delete a server link, use **More → Manage shared links**
+on the creating page before refreshing, or search the command palette for
+**Revoke shared link**. Check the last six characters. Only that page has
+the deletion token. Existing copies and embedded report links remain readable.
 
 For interpretation and examples see [How to read results](HOW_TO_READ_RESULTS.md),
 [optimization patterns](OPTIMIZATION_PATTERNS.md) and the
@@ -110,13 +116,15 @@ the order you saved them, followed by the active runs. Switching the reference
 leaves this chart in place. Partial runs have no bar. In baseline mode, check **Baseline**
 to include it alongside the current result.
 
-**Copy report link** puts the visible labels and summaries in the URL fragment.
+**Copy report link** puts the comparison summaries in the URL fragment.
 It does not upload the program, require sign-in or expire. Treat the link as
 public, including any labels you typed. A recipient sees a static, unverified
 summary without running the program. **Clear saved runs** clears local history
-only. To produce a PDF, download HTML, open it and choose Print → Save as PDF.
+only. Links and Markdown use numbers for saved runs by default. Uncheck
+**Replace run names with numbers** to include their labels. Settings and metrics remain visible. **Print / PDF** opens
+the browser print dialog. Choose Save as PDF or download standalone HTML.
 
 For a fresh split, select **Include source changes and hot lines** to add a
-local HTML appendix. It shows the full span between the first and last change
+local HTML and print appendix. It shows the full span between the first and last change
 in each modified file. Treat that HTML and any PDF made from it as source code.
 Links, saved summaries, CSV and Markdown exclude this appendix.

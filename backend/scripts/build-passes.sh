@@ -47,6 +47,9 @@ elif [ "$OS" = "darwin" ]; then
     # macOS: Check Homebrew paths
     # Check both Apple Silicon and Intel Homebrew locations
     HOMEBREW_PREFIXES=("/opt/homebrew" "/usr/local")
+    if command -v brew >/dev/null; then
+        HOMEBREW_PREFIXES=("$(brew --prefix)" "${HOMEBREW_PREFIXES[@]}")
+    fi
 
     for PREFIX in "${HOMEBREW_PREFIXES[@]}"; do
         # Try versioned path first (llvm@N)

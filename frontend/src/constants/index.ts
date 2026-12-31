@@ -6,7 +6,6 @@ export type { Example, ExampleFile } from './examples'
 export {
   API_BASE,
   WS_URL,
-  PREFETCH_DEFAULTS,
   CONFIG_NAMES,
   hardwareLabel,
   defaultCustomConfig,

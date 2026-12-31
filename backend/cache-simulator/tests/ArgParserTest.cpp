@@ -24,6 +24,21 @@ private:
   std::vector<char*> args;
 };
 
+void test_placement() {
+  auto parse = [](const char *mode, bool buffer = false) {
+    ArgvBuilder b;
+    b.add("--json").add("--config").add("custom").add("--prefetch").add("none").add("--placement").add(mode);
+    if (buffer) b.add("--victim-lines").add("4");
+    return ArgParser::parse(b.argc(), b.argv()).cache_config;
+  };
+  assert(parse("exclusive").inclusion_policy == InclusionPolicy::Exclusive);
+  assert(parse("inclusive").inclusion_policy == InclusionPolicy::Inclusive);
+  assert(parse("nine", true).victim_lines == 4);
+  for (const auto *mode : {"invalid", "exclusive", "inclusive"}) {
+    try { parse(mode, true); assert(false); } catch (const std::invalid_argument &) {}
+  }
+}
+
 void test_default_options() {
   ArgvBuilder builder;
   auto opts = ArgParser::parse(builder.argc(), builder.argv());
@@ -340,6 +355,7 @@ int main() {
   std::cout << "Running ArgParser tests...\n\n";
 
   // Default and basic flags
+  test_placement();
   test_default_options();
   test_expect_trace_end_flag();
   test_config_flag();

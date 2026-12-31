@@ -1,7 +1,8 @@
 import { RUN_SHORTCUT_LABEL } from "../constants/options";
 import { Icon } from "./Icon";
 import { useDismissableDetails } from "../hooks/useDismissableDetails";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { activeShares } from "../utils/shares";
 import type { CacheResult, EnvironmentHealth, Stage } from "../types";
 import { EnvironmentStatus } from "./EnvironmentStatus";
 import { STAGE_TEXT } from "../constants";
@@ -30,6 +31,7 @@ interface HeaderProps {
   onNavigate: (area: ProductArea) => void;
   onExploreHardware: () => void;
   onOpenWorkloads: () => void;
+  onManageLinks: () => void;
   onPreloadProductArea: (area: ProductArea) => void;
   onRun: () => void;
   onCancel: () => void;
@@ -41,16 +43,19 @@ function MoreMenu({
   links,
   activeProductArea,
   onPreload,
+  onManageLinks,
 }: {
+  onManageLinks: () => void;
   links: { area: ProductArea; label: string; open: () => void }[];
   activeProductArea: ProductArea;
   onPreload: (area: ProductArea) => void;
 }) {
   const ref = useDismissableDetails();
+  const [hasLinks, setHasLinks] = useState(false);
   const active = links.find((link) => link.area === activeProductArea);
 
   return (
-    <details ref={ref} className="header-more">
+    <details ref={ref} className="header-more" onToggle={() => setHasLinks(activeShares().length > 0)}>
       <summary className={`header-nav-item${active ? " active" : ""}`}>
         {active ? active.label : "More"}
         <span className="header-more-caret" aria-hidden="true">▾</span>
@@ -73,6 +78,10 @@ function MoreMenu({
             {label}
           </a>
         ))}
+        {hasLinks && <button className="popover-menu-item" type="button" onClick={() => {
+          if (ref.current) ref.current.open = false;
+          onManageLinks();
+        }}>Manage shared links</button>}
       </div>
     </details>
   );
@@ -161,6 +170,7 @@ export function Header({
   onNavigate,
   onExploreHardware,
   onOpenWorkloads,
+  onManageLinks,
   onPreloadProductArea,
   onRun,
   onCancel,
@@ -208,7 +218,7 @@ export function Header({
             {label}
           </a>
         ))}
-        <MoreMenu links={moreLinks} activeProductArea={activeProductArea} onPreload={onPreloadProductArea} />
+        <MoreMenu onManageLinks={onManageLinks} links={moreLinks} activeProductArea={activeProductArea} onPreload={onPreloadProductArea} />
       </nav>
 
       <div className="header-center">

@@ -119,7 +119,7 @@ const char* JsonOutput::coherence_state_char(CoherenceState state) {
 
 void JsonOutput::write_cache_state(std::ostream& out, const CacheLevel& cache,
                                    int core, bool first, bool multicore) {
-    const auto& sets = cache.get_sets();
+    const auto& sets = cache.get_sets(false);
     int num_sets = cache.get_num_sets();
     int assoc = cache.get_associativity();
 
@@ -132,11 +132,11 @@ void JsonOutput::write_cache_state(std::ostream& out, const CacheLevel& cache,
     bool first_line = true;
     for (int set = 0; set < num_sets; set++) {
         for (int way = 0; way < assoc; way++) {
-            const auto& line = sets[set][way];
             if (!first_line) out << ",";
             first_line = false;
 
-            if (line.valid) {
+            if (!sets[set].empty() && sets[set][way].valid) {
+                const auto& line = sets[set][way];
                 const char* state;
                 if (multicore) {
                     state = coherence_state_char(line.coherence_state);
@@ -209,36 +209,6 @@ void JsonOutput::write_timing_stats(std::ostream& out, const TimingStats& timing
     out << "      \"tlbMissPenalty\": " << latency.tlb_miss_penalty << "\n";
     out << "    }\n";
     out << "  },\n";
-}
-
-void JsonOutput::write_timing_stats_multicore(std::ostream& out,
-                                               const CacheStats& l1_total,
-                                               const CacheStats& l2,
-                                               const CacheStats& l3,
-                                               const LatencyConfig& latency) {
-    uint64_t l1_hit_cycles = l1_total.hits * latency.l1_hit;
-    uint64_t l2_hit_cycles = l2.hits * latency.l2_hit;
-    uint64_t l3_hit_cycles = l3.hits * latency.l3_hit;
-    uint64_t memory_cycles = l3.misses * latency.memory;
-    uint64_t total_cycles = l1_hit_cycles + l2_hit_cycles + l3_hit_cycles + memory_cycles;
-    uint64_t total_accesses = l1_total.hits + l1_total.misses;
-    double avg_latency = total_accesses > 0 ? static_cast<double>(total_cycles) / total_accesses : 0.0;
-
-    out << ",\"timing\":{"
-        << "\"totalCycles\":" << total_cycles << ","
-        << "\"avgLatency\":" << std::fixed << std::setprecision(2) << avg_latency << ","
-        << "\"breakdown\":{\"l1HitCycles\":" << l1_hit_cycles
-        << ",\"l2HitCycles\":" << l2_hit_cycles
-        << ",\"l3HitCycles\":" << l3_hit_cycles
-        << ",\"memoryCycles\":" << memory_cycles
-        << ",\"tlbMissCycles\":0},"
-        << "\"latencyConfig\":{"
-        << "\"l1Hit\":" << latency.l1_hit << ","
-        << "\"l2Hit\":" << latency.l2_hit << ","
-        << "\"l3Hit\":" << latency.l3_hit << ","
-        << "\"memory\":" << latency.memory << ","
-        << "\"tlbMissPenalty\":" << latency.tlb_miss_penalty
-        << "}}";
 }
 
 // ========== Execution Engine Statistics ==========
@@ -360,10 +330,16 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out << std::defaultfloat << std::setprecision(10);
     out << ",\"memorySystem\":{\"available\":true,\"model\":\"estimated\",\"demandAccesses\":" << evidence.accesses
         << ",\"dramDemandFills\":" << evidence.dram_fills << ",\"dramDemandFillBytes\":" << bytes
+        << ",\"loadFills\":" << evidence.dram_fills - evidence.store_fills
+        << ",\"storeFills\":" << evidence.store_fills
         << ",\"assumedMlp\":" << cfg.assumed_mlp << ",\"assumedBandwidthBytesPerCycle\":" << cfg.bandwidth_bytes_per_cycle
         << ",\"bandwidthServiceCycles\":" << service << ",\"pressureAvailable\":" << (available ? "true" : "false")
         << ",\"bandwidthPressure\":";
     if (available) out << pressure; else out << "null";
+    out << ",\"pressureWithoutDramStalls\":";
+    if (available && pipeline.total_cycles() > pipeline.dram_stall_cycles)
+        out << service / (pipeline.total_cycles() - pipeline.dram_stall_cycles);
+    else out << "null";
     out << ",\"saturationWarning\":" << (available && pressure >= 1 ? "true" : "false")
         << ",\"classification\":\"" << (!available ? "insufficient-instruction-trace" : pressure >= .8 ? "bandwidth-pressure" :
             pipeline.memory_stall_cycles() > pipeline.total_cycles() / 2 ? "latency-pressure" : "mixed") << "\""
@@ -373,34 +349,111 @@ void JsonOutput::write_memory_observations(std::ostream& out, const TraceProcess
     out.flags(saved_flags);
     out.precision(saved_precision);
     out << ",\"cacheEvidence\":{\"available\":true,\"model\":\"modeled-with-heuristics\",\"lineSize\":" << cfg.l1_data.line_size
-        << ",\"omittedSourceAccesses\":" << evidence.omitted_accesses
-        << ",\"addresses\":[";
+        << ",\"omittedSourceAccesses\":" << evidence.omitted_accesses;
+    const auto counts = [&](const DemandSeries &row) {
+        out << ",\"accesses\":" << row.accesses << ",\"misses\":" << row.misses
+            << ",\"dramFills\":" << row.dram_fills << ",\"transitions\":[";
+        for (size_t i = 0; i < row.transitions.size(); ++i) out << (i ? "," : "") << row.transitions[i];
+        out << ']';
+    };
+    if (!evidence.functions.empty()) {
+        out << ",\"functionCounts\":[";
+        bool first = true;
+        std::vector<uint64_t> ids;
+        ids.reserve(evidence.functions.size());
+        for (const auto &entry : evidence.functions) ids.push_back(entry.first);
+        std::sort(ids.begin(), ids.end());
+        for (auto id : ids) {
+            const auto &row = evidence.functions.at(id);
+            if (!first) out << ',';
+            first = false;
+            out << "{\"id\":\"" << hex_address(id, 16).substr(2) << '"';
+            counts(row);
+            out << '}';
+        }
+        out << ']';
+    }
+    if (evidence.cycle_target)
+        out << ",\"intervalTargetCycles\":" << evidence.cycle_target * (evidence.width / 16);
+    out << ",\"addresses\":[";
     for (size_t i = 0; i < evidence.addresses.size(); ++i)
         out << (i ? "," : "") << '"' << hex_address(evidence.addresses[i]) << '"';
     out << "],\"windows\":[";
+    // Index only sites sampled by the timeline, independent of miss ranking.
+    std::unordered_map<const LineEvidence *, size_t> ids;
+    std::vector<const LineEvidence *> sites;
+    size_t path_bytes = 0;
+    uint64_t last_demand = 0;
     for (const auto &w : evidence.windows) {
         if (!w.count) break;
+        last_demand = w.end_cycles;
         if (&w != evidence.windows.data()) out << ',';
         out << "{\"accesses\":" << w.count << ",\"misses\":" << w.misses << ",\"fills\":" << w.fills << ",\"touches\":[";
         for (size_t i = 0; i < evidence.addresses.size(); ++i) out << (i ? "," : "") << w.touches[i];
-        out << "]}";
+        out << "],\"lastSource\":[";
+        for (size_t i = 0; i < evidence.addresses.size(); ++i) {
+            if (i) out << ',';
+            const auto *site = w.last_source[i];
+            if (!site) { out << "null"; continue; }
+            if (auto it = ids.find(site); it != ids.end()) out << it->second;
+            else if (path_bytes + site->file.size() > 65536) out << "null";
+            else {
+                path_bytes += site->file.size();
+                ids.emplace(site, sites.size());
+                out << sites.size();
+                sites.push_back(site);
+            }
+        }
+        out << "],\"dirtyL1\":" << w.dirty << ",\"resident\":[";
+        for (size_t i = 0; i < w.probed; ++i) {
+            const auto &[a, b, c] = w.ways[i];
+            out << (i ? "," : "") << ((a >= 0) + 2 * (b >= 0) + 4 * (c >= 0));
+        }
+        out << "],\"ways\":[";
+        for (size_t i = 0; i < w.probed; ++i) {
+            const auto &[a, b, c] = w.ways[i];
+            out << (i ? ",[" : "[") << a << ',' << b << ',' << c << ']';
+        }
+        out << ']';
+        if (available) out << ",\"endCycles\":" << w.end_cycles;
+        out << '}';
     }
-    out << "]"
-        << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
+    out << "],\"touchSources\":[";
+    for (size_t i = 0; i < sites.size(); ++i)
+        out << (i ? "," : "") << "{\"file\":\"" << escape(sites[i]->file) << "\",\"line\":" << sites[i]->line << '}';
+    out << "]";
+    if (available && evidence.accesses && pipeline.total_cycles() > last_demand)
+        out << ",\"trailingCycles\":" << pipeline.total_cycles() - last_demand;
+    out << ",\"coverage\":\"Top 24 of the first 512 source locations; one observed miss sample per location.\","
         << "\"caveats\":[\"Capacity/conflict classes are the existing simulator heuristic, not counterfactual proof.\","
         << "\"Reuse gap counts intervening demand accesses, not unique-line stack distance; history is bounded.\","
         << "\"A same-set competitor is an observation, not proof of eviction causality.\","
         << "\"Prefetch lateness and pollution are unavailable: this model installs prefetches immediately.\"],\"lines\":[";
     bool first = true;
-    for (const auto& row : evidence.hottest()) {
+    for (const auto* entry : evidence.ranked()) {
+        const auto &row = *entry;
         if (!first) out << ',';
         first = false;
         const auto& sample = row.sample;
-        out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"accesses\":" << row.accesses
-            << ",\"misses\":" << row.misses << ",\"dramFills\":" << row.dram_fills << ",\"tlbMisses\":" << row.tlb_misses
-            << ",\"transitions\":[" << row.transitions[0] << ',' << row.transitions[1] << ',' << row.transitions[2]
-            << ',' << row.transitions[3] << ',' << row.transitions[4] << ']'
-            << ",\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
+        out << "{\"file\":\"" << escape(row.file) << "\",\"line\":" << row.line << ",\"tlbMisses\":" << row.tlb_misses;
+        if (row.function_id) out << ",\"functionId\":\"" << hex_address(row.function_id, 16).substr(2) << '"';
+        counts(row);
+        if (row.accesses > 1000) {
+            std::array<unsigned, 5> counts{};
+            for (auto kind : row.recent) ++counts[kind];
+            // The first step has no preceding stride inside the selected range.
+            if (row.recent[(row.accesses - 1) % row.recent.size()] == 3) {
+                --counts[3];
+                ++counts[4];
+            }
+            out << ",\"recentTransitions\":[";
+            for (size_t i = 0; i < counts.size(); ++i) out << (i ? "," : "") << counts[i];
+            out << ']';
+        }
+        out << ",\"intervalMisses\":[";
+        for (size_t i = 0; i < evidence.windows.size() && evidence.windows[i].count; ++i)
+            out << (i ? "," : "") << row.interval_misses[i];
+        out << "],\"compulsory\":" << row.compulsory << ",\"capacity\":" << row.capacity << ",\"conflict\":" << row.conflict
             << ",\"unclassified\":" << row.unclassified << ",\"sample\":{\"address\":\"" << hex_address(sample.address)
             << "\",\"set\":" << sample.set << ",\"tag\":\"" << hex_address(sample.tag) << "\",\"hitLevel\":" << sample.hit_level
             << ",\"missClass\":\"" << sample.miss_class << "\",\"prefetched\":" << (sample.prefetched ? "true" : "false")
@@ -450,7 +503,12 @@ void JsonOutput::write_topology(std::ostream& out, const MultiCoreCacheSystem* c
         first = false;
         const char* type = event.type == CoherenceEvent::Invalidate ? "invalidate-for-write" : event.type == CoherenceEvent::Writeback ? "modified-data-forward" : "read-shared";
         out << "{\"sequence\":" << event.sequence << ",\"type\":\"" << type << "\",\"address\":\"" << hex_address(event.address)
-            << "\",\"sourceCore\":" << event.source_core << ",\"targetCore\":" << event.target_core << '}';
+            << "\",\"sourceCore\":" << event.source_core << ",\"targetCore\":" << event.target_core;
+        if (event.type == CoherenceEvent::Invalidate || event.type == CoherenceEvent::BusRead) {
+            out << ",\"targetBefore\":\"" << coherence_state_char(event.peer_before)
+                << "\",\"targetAfter\":\"" << (event.type == CoherenceEvent::Invalidate ? "I" : "S") << '"';
+        }
+        out << '}';
     }
     out << "],\"contention\":[";
     first = true;
@@ -458,8 +516,11 @@ void JsonOutput::write_topology(std::ostream& out, const MultiCoreCacheSystem* c
         if (!first) out << ',';
         first = false;
         out << "{\"address\":\"" << hex_address(r.address) << "\",\"invalidatingWrites\":" << r.writes
+            << ",\"invalidatedCopies\":" << r.copies
             << ",\"accesses\":" << r.accesses << ",\"byCore\":[";
         for (size_t i = 0; i < r.by_core.size(); ++i) out << (i ? "," : "") << r.by_core[i];
+        out << "],\"invalidatedCopiesByWriter\":[";
+        for (size_t i = 0; i < r.invalidating_by_core.size(); ++i) out << (i ? "," : "") << r.invalidating_by_core[i];
         out << "]}";
     }
     out << "]}";
@@ -610,11 +671,14 @@ void JsonOutput::write_binary_attribution(
             << ",\"l1dMissRate\":" << std::fixed << std::setprecision(4)
             << hotspot.l1d_miss_rate()
             << ",\"l2Hits\":" << hotspot.l2_hits;
+        if (hotspot.peer_fills) out << ",\"peerFills\":" << hotspot.peer_fills;
         if (hotspot.victim_hits) out << ",\"victimHits\":" << hotspot.victim_hits;
         out << ",\"l3Hits\":" << hotspot.l3_hits
             << ",\"memoryAccesses\":" << hotspot.memory_accesses
-            << ",\"estimatedMemoryStallCycles\":"
-            << estimated_memory_stall_cycles(hotspot, config) << "}}";
+            << ",\"estimatedMemoryStallCycles\":";
+        if (hotspot.peer_fills) out << "null";
+        else out << estimated_memory_stall_cycles(hotspot, config);
+        out << "}}";
     }
     out << "]";
 }
@@ -639,51 +703,62 @@ void JsonOutput::write_suggestions(std::ostream& out,
 // ========== False Sharing ==========
 
 void JsonOutput::write_false_sharing(std::ostream& out,
-                                     const std::vector<FalseSharingReport>& reports) {
+                                     const MultiCoreCacheSystem& cache) {
     out << "  \"falseSharing\": [\n";
-    for (size_t i = 0; i < reports.size(); i++) {
-        const auto& fs = reports[i];
-        out << "    {\"cacheLineAddr\": \"0x" << std::hex << fs.cache_line_addr << std::dec << "\", "
-            << "\"accessCount\": " << fs.total_accesses << ", "
+    bool first_line = true;
+    cache.for_each_sharing_line([&](uint64_t address, const auto& history) {
+        if (!first_line) out << ",\n";
+        first_line = false;
+        out << "    {\"cacheLineAddr\": \"0x" << std::hex << address << std::dec << "\", "
+            << "\"accessCount\": " << history.total_accesses << ", "
             << "\"accesses\": [";
 
-        struct Samples { const FalseSharingEvent *first = nullptr; size_t count = 0; };
-        std::unordered_map<uint32_t, Samples> by_thread;
-        auto count_access = [&](const FalseSharingEvent& a) {
-            auto &samples = by_thread[a.thread_id];
-            if (!samples.first) samples.first = &a;
-            samples.count += a.repeats;
+        struct Samples {
+            std::string_view file;
+            uint32_t line, byte_offset;
+            bool is_write;
+            uint64_t count = 0;
         };
-        for (const auto& a : fs.accesses) count_access(a);
-        for (const auto& a : fs.overflow) count_access(a);
+        std::unordered_map<uint32_t, Samples> by_thread;
+        history.for_each_sample([&](const auto& a) {
+            auto& sample = by_thread[a.thread_id];
+            // Prefer a write and, for equal access types, a different offset
+            // from the first thread. Counts include every recorded access.
+            const auto& first = history.samples.front();
+            const bool differs = a.thread_id != first.thread_id && a.byte_offset != first.byte_offset;
+            if (!sample.count || (a.is_write && !sample.is_write) ||
+                (a.is_write == sample.is_write && differs && sample.byte_offset == first.byte_offset))
+                sample = {a.file, a.line, a.byte_offset, a.is_write, sample.count};
+            sample.count += a.repeats;
+        });
 
         bool first_thread = true;
-        for (const auto& [tid, samples] : by_thread) {
+        for (const auto& [tid, a] : by_thread) {
             if (!first_thread) out << ", ";
             first_thread = false;
-            const auto& a = *samples.first;
             out << "{\"threadId\": " << tid << ", "
                 << "\"offset\": " << a.byte_offset << ", "
                 << "\"isWrite\": " << (a.is_write ? "true" : "false") << ", "
                 << "\"file\": \"" << escape(a.file) << "\", "
                 << "\"line\": " << a.line << ", "
-                << "\"count\": " << samples.count << "}";
+                << "\"count\": " << a.count << "}";
         }
-        out << "]}"
-            << (i + 1 < reports.size() ? ",\n" : "\n");
-    }
+        out << "]}";
+    });
+    if (!first_line) out << "\n";
     out << "  ]";
 }
 
 void JsonOutput::write_false_sharing_compact(std::ostream& out,
-                                             const std::vector<FalseSharingReport>& reports) {
+                                             const MultiCoreCacheSystem& cache) {
     out << ",\"falseSharing\":[";
-    for (size_t i = 0; i < reports.size(); i++) {
-        if (i > 0) out << ",";
-        const auto& fs = reports[i];
-        out << "{\"addr\":\"0x" << std::hex << fs.cache_line_addr << std::dec << "\""
-            << ",\"accesses\":" << fs.total_accesses << "}";
-    }
+    bool first = true;
+    cache.for_each_sharing_line([&](uint64_t address, const auto& history) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"addr\":\"0x" << std::hex << address << std::dec << "\""
+            << ",\"accesses\":" << history.total_accesses << "}";
+    });
     out << "]";
 }
 
@@ -773,7 +848,7 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
     out << "      \"cache\": {\n";
     const auto effective = shared_hierarchy ? InclusionPolicy::NINE : cfg.inclusion_policy;
     out << "        \"effectiveInclusion\": \"" << inclusion_policy_name(effective) << "\",\n";
-    out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.inclusion_policy) << "\",\n";
+    out << "        \"inclusion\": \"" << inclusion_policy_name(cfg.preset_inclusion.value_or(cfg.inclusion_policy)) << "\",\n";
     out << "        \"levels\": {\n";
     write_cache_level_detail(out, "l1d", cfg.l1_data, false);
     write_cache_level_detail(out, "l1i", cfg.l1_inst, false);
@@ -831,13 +906,13 @@ void JsonOutput::write_profile_metadata(std::ostream& out,
 
 // ========== Coherence Statistics ==========
 
-void JsonOutput::write_coherence_stats(std::ostream& out, uint64_t invalidations,
-                                       uint64_t false_sharing_events, bool limited, uint64_t forwards) {
+void JsonOutput::write_coherence_stats(std::ostream& out, const MultiCoreStats& stats) {
     out << "  \"coherence\": {\n";
-    out << "    \"invalidations\": " << invalidations << ",\n";
-    out << "    \"modifiedForwards\": " << forwards << ",\n";
-    if (limited) out << "    \"falseSharingLimited\": true,\n";
-    out << "    \"falseSharingEvents\": " << false_sharing_events << "\n";
+    out << "    \"invalidations\": " << stats.coherence_invalidations << ",\n";
+    out << "    \"modifiedForwards\": " << stats.modified_forwards << ",\n";
+    if (stats.peer_fills) out << "    \"peerFills\": " << stats.peer_fills << ",\n";
+    if (stats.false_sharing_limited) out << "    \"falseSharingLimited\": true,\n";
+    out << "    \"falseSharingEvents\": " << stats.false_sharing_events << "\n";
     out << "  },\n";
 }
 

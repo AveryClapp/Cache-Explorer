@@ -20,7 +20,10 @@ Recommended hosted defaults:
   secret/config system.
 - Set `HARDWARE_EXPLORER_DEPLOYMENT_MODE=hosted` and
   `HARDWARE_EXPLORER_ENABLE_SANDBOX=1`. Startup fails closed unless the Docker
-  sandbox image and daemon are available.
+  sandbox image and daemon are available. Before listening, the server runs
+  one fixed C program in the configured sandbox and requires a matching,
+  nonempty educational trace, L1 counters and an idle runner. This checks
+  operational readiness. Container isolation still requires independent tests.
 - Put the service behind a reverse proxy and set
   `HARDWARE_EXPLORER_TRUST_PROXY=1` so rate limits
   use the client-facing address rather than the proxy address.
@@ -36,8 +39,11 @@ Recommended hosted defaults:
 - Bound database-backed shares with `HARDWARE_EXPLORER_MAX_SHARE_BYTES`,
   `HARDWARE_EXPLORER_MAX_SHARE_ENTRIES`,
   `HARDWARE_EXPLORER_MAX_SHARE_TOTAL_BYTES`, and
-  `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS`; share URLs keep source out of the URL
-  itself but the server still stores that source until retention removes it.
+  `HARDWARE_EXPLORER_SHARE_MAX_AGE_DAYS` (default 30 days). Quotas can evict
+  links sooner. Workspace links store source on the server. View-only summaries
+  use numbered runs and omit source. Anyone with a link can read its contents.
+  Keep authorization headers and share API bodies out of proxy logs. The
+  creating tab holds the revocation token in memory until reload or closure.
 - Keep stress workloads opt-in. Default verification should not include
   `--include-stress` until those workloads are tuned on a dedicated machine.
 
@@ -46,12 +52,20 @@ smoke checks. Do not expose it to untrusted users. In Preview, `/compare` and
 `/experiment` are intentionally unavailable in hosted sandbox mode; local Docker mode can
 exercise the multi-run executor with a rebuilt image. Each profile and variant
 starts a fresh container. Use deterministic programs. All runs share a deadline
-and output budget. Inspect `failures` for skipped or failed runs. A requested
+and output budget. Inspect `failures` for skipped or failed runs. Missing
+or inconsistent runtime counts exclude the run. A consistent event cap
+keeps partial results visible and suppresses experiment cycle deltas. A requested
 sandbox that cannot start stops server startup. Keep hosted multi-run access
 disabled until real container abuse and cancellation tests and an independent
 security review pass.
 
-Build the execution image before starting a hosted server:
+Run `npm test --prefix backend/server` for local checks of the Docker arguments,
+status messages, output limits, cancellation and cleanup. These tests use
+fixed child processes. To check the actual image and daemon, run
+`node --test tests/integration/sandbox-plan.test.mjs` on an isolated Docker
+test host with the production image built.
+
+Build the execution image before starting a hosted server.
 
 ```bash
 ./docker/build-image.sh

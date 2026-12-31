@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, stat, utimes } from 'fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, join, sep } from 'path';
 
@@ -45,16 +45,20 @@ test('cleanupOrphanedTempDirs removes only old cache explorer directories', asyn
   try {
     const oldProject = await createTempProject('int main(){return 0;}', 'c', { tempRoot });
     const freshProject = await createTempProject('int main(){return 0;}', 'c', { tempRoot });
-    const unrelatedDir = join(tempRoot, 'not-cache-explorer');
+    const unrelatedDir = join(tempRoot, 'cache-explorer-user-project');
+    const unrelatedFile = join(tempRoot, 'cache-explorer-00000000-0000-4000-8000-000000000000');
+    await writeFile(unrelatedFile, 'keep');
     await mkdir(unrelatedDir);
     const oldTimestamp = new Date(0);
     await utimes(oldProject.tempDir, oldTimestamp, oldTimestamp);
-    await utimes(freshProject.tempDir, oldTimestamp, oldTimestamp);
+    await utimes(unrelatedDir, oldTimestamp, oldTimestamp);
+    await utimes(unrelatedFile, oldTimestamp, oldTimestamp);
 
-    const removed = await cleanupOrphanedTempDirs({ tempRoot, maxAgeMs: 1 });
-    assert.equal(removed, 2);
+    const removed = await cleanupOrphanedTempDirs({ tempRoot, maxAgeMs: 60000 });
+    assert.equal(removed, 1);
     await assert.rejects(access(oldProject.tempDir));
-    await assert.rejects(access(freshProject.tempDir));
+    await access(freshProject.tempDir);
+    await access(unrelatedFile);
     await access(unrelatedDir);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });

@@ -3,6 +3,11 @@
 This guide explains how to interpret Hardware Explorer Preview results without
 confusing modeled evidence with hardware measurement.
 
+With `--cache-segments`, replay can reuse a repeated segment that hit in
+L1 and the TLB throughout. A fill, translation miss or coherence transfer
+invalidates prior matches. Skipped hits do not update replacement order
+or per-source history, so use full replay for attribution and timing.
+
 ## The Summary Panel
 
 When you run code, you'll see a summary like this:
@@ -110,10 +115,16 @@ Total stalls include all modeled stall sources,
 so a different line can lead the list for a specific bottleneck.
 
 For multicore runs the simulator tracks up to 65,536 cache lines at once.
-It keeps detected false sharing and recycles the oldest unconfirmed lines.
+It retains possible false-sharing reports. Other contended lines get one
+extra turn through the queue before their history can be recycled.
 When `coherence.falseSharingLimited` is true, detection is partial. Thread
 counts include all accesses in each retained history, even when the example
 locations are sampled.
+
+When a modified line is supplied by a peer after leaving the shared caches,
+`coherence.peerFills` counts these transfers, including prefetches. The model
+has no latency for them, so these reports omit aggregate `timing`. A missing
+latency means the cost is unknown.
 
 **Limited**, **Incomplete** and **Sampled** describe trace coverage. These
 runs can help locate hot lines, but they do not support speedup claims.
@@ -195,7 +206,7 @@ False sharing events: 3
 
 **Coherence invalidations**: Times one core's write invalidated another core's cached copy. Some is normal; excessive indicates contention.
 
-**False sharing events**: Different threads modifying adjacent bytes in the same cache line. Always bad - add padding.
+**Possible false sharing** counts retained cache lines touched by multiple threads at different starting offsets, including at least one write. Accesses can overlap, happen during initialization or involve intentionally shared data. The simulator groups advice by source location and keeps the individual lines in the JSON report.
 
 ## False Sharing Visualization
 
@@ -206,9 +217,9 @@ Cache Line 0x7fff5000
        ^--- Thread 2 writes here (SAME CACHE LINE!)
 ```
 
-Even though threads access different bytes, they share a cache line. Every write invalidates the other core's copy.
+Even though threads access different bytes, they share a cache line. A write can invalidate a copy still resident on another core.
 
-**Fix**: Add padding to separate data:
+If independent counters are active together, test separate cache lines and measure the impact. This example assumes 64-byte lines and four-byte integers.
 ```c
 struct Data {
     int thread1_counter;
@@ -222,19 +233,20 @@ struct Data {
 Hardware Explorer provides optimization suggestions:
 
 ```
-[HIGH] false_sharing at line 45
-  Multiple threads writing to same cache line
-  Fix: Add 56 bytes padding between fields
+[MEDIUM] false_sharing at line 45
+  Threads touched different offsets in the same cache line, including a write
+  Check whether the fields are independent and active together.
 
 [MEDIUM] poor_locality overall
-  L1 miss rate is 15%
+  L1 miss rate is 45%
   Fix: Review data structure layout
 ```
 
-**Severity levels**:
-- HIGH: Significant performance impact, fix first
-- MEDIUM: Noticeable impact, worth addressing
-- LOW: Minor optimization opportunity
+**Severity levels** indicate which suggestions to investigate first. The simulator does not measure the speedup from a proposed change.
+
+- HIGH indicates a strong signal in this run.
+- MEDIUM indicates a pattern worth checking.
+- LOW indicates a lower-priority opportunity.
 
 ## Common Patterns and Fixes
 
@@ -288,19 +300,75 @@ same-workload directional comparisons. See [VALIDATION.md](VALIDATION.md) and
 
 Under **Memory behavior → Access timeline**, each column covers a consecutive
 range of demand data accesses. Windows merge in pairs up to 32 columns.
-The upper bars count L1 misses as a fraction of all demand accesses in each
+Select L1 hits, L1 misses or DRAM fills for the upper bars, shown as a fraction of all demand accesses in each
 interval. The heatmap tracks the first 16 distinct cache lines, including
 stack traffic. Brightness uses the square root of the touch count relative
-to the hottest cell. Select a column to read the counts. The axis represents
-trace order, not wall time. SVG exports contain line addresses.
+to the hottest cell. Select a column to read the counts. Choose a cache level from **Map** to
+see which sampled lines were resident at interval boundaries. The axis represents
+trace order. When every interval has a positive cycle estimate, select
+**Estimated cycles** for proportional widths. Each column still covers a
+demand range. **Interval target** combines adjacent windows through the first
+recorded boundary at or beyond the requested number of estimated cycles.
+The final interval can be shorter. Counts are summed before computing rates.
+**Demand fill bandwidth** divides DRAM demand fills times cache line size
+by estimated cycles. The chart scales to the peak across all intervals,
+including those outside the zoomed view. This estimate omits writebacks
+and prefetch traffic. Physical bandwidth requires a separate measurement.
+Choose a source to jump to its code or expand the top three
+to see all retained sources with misses in the interval. Each count covers just the selected interval. The addresses
+table shows the occupied way in L1D, L2 and L3 after the last demand in each
+interval. **Last touch** jumps to the last observed demand in that interval
+when its source was retained and the corresponding file is open. A dirty L1
+marker means the sampled line had a pending write. These snapshots do not
+recover intermediate states or per-core coherence history.
+For native sampling use `cache-explore examples/matrix_col.c --json --timeline-cycles 10000`.
+The sampler closes each interval at the first demand that meets the target,
+then restarts its estimate from that boundary. After 32 intervals it folds
+pairs together and doubles the target. `intervalTargetCycles` gives the
+final target. Actual endpoints are in `endCycles`. A program without
+instruction counts cannot use this mode.
+Work after the final demand contributes to the total estimate
+and appears separately as trailing cycles. Victim buffers
+are excluded. Unknown means the line had not been sampled yet. A prefetch
+can install a line before its first demand. Cycles are cumulative model estimates when the trace includes
+instructions. Zoom follows the selected interval without changing the sample.
+The table also shows the corresponding set and **final** L1 residency when a
+single-core snapshot is available. A line may have been evicted since the
+selected interval. SVG, PNG and CSV exports include addresses. The CSV records
+inclusive access ranges, misses, fills and per-address touch counts.
+
+Segment replay skips repeated work, so access totals remain available
+but latency is omitted. A binary hotspot with one or more peer fills
+has no stall estimate. Its `peerFills` count explains the missing value,
+including when other accesses at the same site went to DRAM.
 
 Per-source transitions compare successive cache-line bases for that source.
+For longer runs, **Last 1,000 accesses here** shows the 999 most recent
+transitions at that location. Advice follows the selected range.
 Forward and reverse move exactly one line. Repeated stride requires two
 matching non-unit strides. Other changes do not establish random access.
+Advice requires a full, unsampled trace without cached segments and at
+least 16 accesses at the location. A pattern must account for more than
+half the successive transitions. Load and store fill counts identify what
+triggered a fill. A store that allocates a line can require a memory read.
+These counts exclude writebacks and cannot measure bus direction.
 
-**Topology & coherence** ranks retained lines by stores that invalidated at
-least one other core. Dividing that count by accesses gives the displayed
-share. The per-core counts describe the retained tracking window. Inspect
+**Topology & coherence** ranks lines by copies invalidated per access.
+The matrix attributes each copy to the writing core. One store can invalidate
+multiple peer copies. The percentage counts that store only once. The per-core counts describe the retained tracking window. Inspect
 offsets before inferring false sharing. Small local runs can also inspect the
 final L1 grid by core under **Cache and timing**. Grids larger than 4,096
 entries, bulk comparisons and sandbox responses omit that snapshot.
+
+Under **Coherence timeline**, select a cache line to follow the peer's
+state before and after each retained snoop. The sequence counts cross-core
+events. A modified-data forward is a separate transfer, without a second
+state transition. The most recent 256 events are available.
+
+To inspect the full L1 grid after an individual trace event, run
+`backend/cache-simulator/build/cache-sim --json --at-event 120 < run.trace`.
+The simulator reads the entire input to preserve core assignment, then
+replays through event 120 inclusive. It requires a matching end marker.
+`replayBoundary` distinguishes the prefix from the input. Trace completeness
+refers to the input. These are one-based trace records including instructions
+and branches, distinct from snoop sequence numbers or hardware cycles.
