@@ -4,6 +4,8 @@ const { createHash } = require('node:crypto')
 const { readdir, readFile } = require('fs/promises')
 const { join, dirname, resolve } = require('path')
 
+const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+
 function usage() {
   console.log(`Usage: cache-explore calibration [options] [evidence.json ...]
 
@@ -227,7 +229,6 @@ async function verifyMeasurement(packet, errors) {
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(workload.id)) return errors.push('Invalid workload ID')
   const manifestBytes = await readFile(join(projectRoot(), 'benchmarks/workloads', workload.id + '.json'))
   const manifest = JSON.parse(manifestBytes)
-  const sha = bytes => createHash('sha256').update(bytes).digest('hex')
   if (manifest.id !== workload.id || sha(manifestBytes) !== workload.manifestSha256 ||
       getHardwareProfile(manifest.config)?.id !== profile?.id) errors.push('Workload identity or profile mismatch')
   if (!/^examples\/[\w.-]+\.(c|cc|cpp|zig|rs)$/.test(manifest.example) ||
@@ -403,6 +404,7 @@ async function main() {
 
   const results = []
   const measuredIds = new Set()
+  const captures = new Set()
   let failed = false
   for (const file of selectedFiles) {
     try {
@@ -416,6 +418,22 @@ async function main() {
           await verifyMeasurement(packet, errors)
         }
       }
+      const deviations = []
+      if (!errors.length && !fixture && packet.subsystems.some(s => s.level >= 2)) {
+        const keys = []
+        for (const { relationship: { metric }, hardwareCounters, simulator, variant, wallTimeNs } of packet.measurements) {
+          const name = metric.replace(/^levels\.execution\./, 'execution.').replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
+          // Packet names and metric aliases do not identify independent observations.
+          const cpu = packet.machine.cpu.trim().toLowerCase().replace(/\s+/g, ' ')
+          const scope = [packet.profileId, cpu, packet.workload.manifestSha256, variant, name]
+          const stamp = JSON.stringify([...scope, Date.parse(packet.capturedAt)])
+          const samples = sha(JSON.stringify([...scope, hardwareCounters[metric], wallTimeNs]))
+          if (captures.has(stamp) || captures.has(samples)) errors.push('Duplicate capture for ' + variant + ' ' + name)
+          keys.push(stamp, samples)
+          deviations.push({ metric: name, variant, delta: simulator[metric] - hardwareCounters[metric] })
+        }
+        if (!errors.length) for (const key of keys) captures.add(key)
+      }
       if (errors.length > 0) failed = true
       results.push({
         file,
@@ -425,12 +443,7 @@ async function main() {
         profileId: packet.profileId,
         subsystems: Array.isArray(packet.subsystems) ? packet.subsystems.length : 0,
         subsystemClaims: subsystemClaims(packet),
-        deviations: errors.length || fixture || !packet.subsystems.some(s => s.level >= 2) ? [] : packet.measurements.flatMap(m => {
-          const metric = m.relationship.metric
-          const delta = m.simulator[metric] - m.hardwareCounters[metric]
-          const name = metric.replace(/^levels\.execution\./, 'execution.').replace(/^(l1d|l1i|l2|l3)\./, 'levels.$1.')
-          return Number.isFinite(delta) ? [{ metric: name, variant: m.variant, delta }] : []
-        }),
+        deviations: errors.length ? [] : deviations,
         measurements: Array.isArray(packet.measurements) ? packet.measurements.length : 0,
         errors,
       })

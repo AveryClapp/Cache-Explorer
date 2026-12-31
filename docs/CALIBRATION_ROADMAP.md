@@ -74,6 +74,10 @@ Repeat for other normalized metrics. An absent requested metric fails the
 check. Choose tolerances before collecting data and check the observation
 counts. Use `--require-coverage` separately to enforce all six datasets.
 
+Each packet needs an independent capture. For the same CPU, workload, variant
+and metric, the validator rejects repeated timestamps or an identical counter
+value and wall-time sample series. Renaming a packet does not add evidence.
+
 Run `backend/scripts/cache-explore calibration --require-coverage --json`
 to check for at least one validated Level 2 or higher calibrated claim
 for each default vendor's cache hierarchy and branch prediction. The

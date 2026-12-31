@@ -84,6 +84,19 @@ Note: L3/LLC counters are not available on EC2 virtualization.
 
 The validation script auto-detects CPU vendor (Intel, AMD, ARM) and selects the appropriate simulator config and perf counters.
 
+### Quick comparisons
+
+`scripts/validate-accuracy.sh` uses five bounded-v1 workloads from
+`validation/benchmarks`. Earlier versions embedded different loops and repetition
+counts. Establish a new baseline before comparing deltas across versions.
+
+For trusted local code, `backend/validation/validate-cache.sh file.c -O2 --runs 3`
+reports perf loads alongside simulated data accesses, which include stores.
+These populations differ, so the script gives no pass/fail grade.
+`backend/validation/validate.sh file.c` compares the educational cache model
+against Cachegrind in Docker and prints the path of the temporary raw log.
+Both commands require complete simulator traces.
+
 ### On Linux with perf
 
 ```bash

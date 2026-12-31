@@ -21,69 +21,27 @@ TOTAL_PASSED=0
 TOTAL_FAILED=0
 
 run_test_suite() {
-    local script="$1"
-    local name="$2"
-
+    local name="$1"
+    shift
     echo -e "${BLUE}Running: $name${NC}"
-    echo "----------------------------------------"
-
-    local full_path="$script"
-    if [[ "$script" != /* ]]; then
-        full_path="$SCRIPT_DIR/$script"
-    fi
-    if "$full_path"; then
+    if "$@"; then
+        TOTAL_PASSED=$((TOTAL_PASSED + 1))
         echo -e "${GREEN}✓ $name passed${NC}"
-        echo ""
-        return 0
     else
+        TOTAL_FAILED=$((TOTAL_FAILED + 1))
         echo -e "${RED}✗ $name failed${NC}"
-        echo ""
-        return 1
     fi
 }
 
-# Run test suites
-if run_test_suite "test-all-presets.sh" "Hardware Presets"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-if run_test_suite "test-features.sh" "Core Features"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-if run_test_suite "test-golden-kernels.sh" "Golden Kernels"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-if run_test_suite "test-workload-snapshots.sh" "Workload Snapshots"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-if run_test_suite "test-structured-experiment.sh" "Structured Experiments"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-if run_test_suite "test-server-health.sh" "Server Health"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-if run_test_suite "$PROJECT_ROOT/tests/cmake-integration/run_tests.sh" "CMake Integration"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
+run_test_suite "Hardware Presets" "$SCRIPT_DIR/test-all-presets.sh"
+run_test_suite "Core Features" "$SCRIPT_DIR/test-features.sh"
+run_test_suite "Golden Kernels" "$SCRIPT_DIR/test-golden-kernels.sh"
+run_test_suite "Workload Snapshots" "$SCRIPT_DIR/test-workload-snapshots.sh"
+run_test_suite "Structured Experiments" "$SCRIPT_DIR/test-structured-experiment.sh"
+run_test_suite "Server Health" "$SCRIPT_DIR/test-server-health.sh"
+run_test_suite "CMake Integration" "$PROJECT_ROOT/tests/cmake-integration/run_tests.sh"
+run_test_suite "Action matrix" python3 "$SCRIPT_DIR/check-action-matrix.py"
+run_test_suite "Trace contracts" bash "$SCRIPT_DIR/test-trace-contracts.sh"
 
 # Final summary
 echo -e "${BLUE}========================================"

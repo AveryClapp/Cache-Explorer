@@ -35,8 +35,8 @@ def rate(hits, misses):
     return Fraction(100 * hits, hits + misses)
 
 
-def simulate(source, profile, options):
-    command = [CLI, source, "--config", profile, "-O2", "--sample", "1", *options, "--json"]
+def simulate(source, profile, options, opt="-O2"):
+    command = [CLI, source, "--config", profile, opt, "--sample", "1", *options, "--json"]
     result = json.loads(subprocess.check_output(command, env=trace_environment(), timeout=120))
     if not full_trace(result):
         raise ValueError(f"{source.name} has a partial or unverified trace")
@@ -49,16 +49,21 @@ def read_counts(text, names, mode):
     return {"l1": (loads - misses, misses), "l2": (first if mode == "hit_miss" else first - second, second)}
 
 
+def perf(source, names, flags, runs=1, compiler="gcc"):
+    with tempfile.TemporaryDirectory() as directory:
+        binary, output = Path(directory) / "work", Path(directory) / "counters"
+        subprocess.run([compiler, *flags, source, "-o", binary], check=True, timeout=120)
+        for _ in range(runs):
+            subprocess.run(["perf", "stat", "--no-big-num", "-x", ";", "-o", output,
+                            "-e", ",".join(names), "--", binary], stdout=subprocess.DEVNULL,
+                           env=dict(os.environ, LC_ALL="C"), timeout=120, check=True)
+            yield output.read_text()
+
+
 def measure(source, vendor, flags):
     _, mode, hit, miss = COUNTERS[vendor]
     names = ["L1-dcache-loads", "L1-dcache-load-misses", hit, miss]
-    with tempfile.TemporaryDirectory() as directory:
-        binary, output = Path(directory) / "work", Path(directory) / "counters"
-        subprocess.run(["gcc", "-O2", *flags, source, "-o", binary], check=True, timeout=120)
-        subprocess.run(["perf", "stat", "--no-big-num", "-x", ";", "-o", output,
-                        "-e", ",".join(names), "--", binary], stdout=subprocess.DEVNULL,
-                       env=dict(os.environ, LC_ALL="C"), timeout=120, check=True)
-        return read_counts(output.read_text(), names, mode)
+    return read_counts(next(perf(source, names, ["-O2", *flags])), names, mode)
 
 
 def host(config):
@@ -113,17 +118,20 @@ def compare(report, live):
                 value = row["hardware_hit_rate"]
                 if type(value) not in (float, int) or not 0 <= value <= 100 or row.get("hardware_loads", 1) <= 0:
                     raise ValueError(f"{name} invalid {level} hardware rate")
-                if both:
+                if both or {"hardware_loads", "hardware_hits", "hardware_misses"} & row.keys():
                     misses = row["hardware_misses"]
                     if level == "l1" and type(row["hardware_loads"]) is not int:
                         raise ValueError(f"{name} invalid load count")
                     hits = row["hardware_loads"] - misses if level == "l1" else row["hardware_hits"]
+                    if "hardware_hits" in row and (type(row["hardware_hits"]) is not int or row["hardware_hits"] != hits):
+                        raise ValueError(f"{name} inconsistent {level} hits")
                     actual = rate(hits, misses)
                     # Older per-level baselines truncate their displayed rates to tenths.
                     tolerance = 1e-10 if report.get("suite") else 0.1
                     if abs(float(actual) - value) > tolerance:
                         raise ValueError(f"{name} inconsistent {level} counters")
                 else:
+                    print(f"{name} legacy rate only, counters unverified", file=sys.stderr)
                     actual = Fraction(str(value))
             delta = predicted - actual
             ok = abs(delta) <= LIMITS[level]

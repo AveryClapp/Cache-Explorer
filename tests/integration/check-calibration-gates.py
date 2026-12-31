@@ -156,6 +156,18 @@ class CalibrationGates(unittest.TestCase):
         accepted = subprocess.run([CHECK, "--json", path], capture_output=True)
         self.assertEqual(accepted.returncode, 0, accepted.stdout)
 
+    def independent_capture(self, alias, original):
+        packet = json.loads(alias.read_text())
+        packet["machine"]["cpu"] += " "
+        packet["capturedAt"] = "2026-07-02T00:00:01Z"
+        alias.write_text(json.dumps(packet))
+        repeated = subprocess.run([CHECK, "--json", original, alias], capture_output=True)
+        self.assertEqual(repeated.returncode, 1)
+        self.assertIn(b"Duplicate capture", repeated.stdout)
+        for measurement in packet["measurements"]:
+            measurement["wallTimeNs"] = [13, 14, 15, 16, 17]
+        alias.write_text(json.dumps(packet))
+
     def verify_synthetic_coverage(self, template, directory):
         # Test data only. Never write these packets into the evidence directory.
         files = []
@@ -203,6 +215,10 @@ class CalibrationGates(unittest.TestCase):
         alias = directory / "alias.json"
         alias.write_text(branch.read_text().replace("synthetic-", "repeated-"))
         branch.write_text(branch.read_text().replace("execution.branchPrediction.", "levels.execution.branchPrediction."))
+        repeated = subprocess.run([CHECK, "--json", branch, alias], capture_output=True)
+        self.assertEqual(repeated.returncode, 1)
+        self.assertIn(b"Duplicate capture", repeated.stdout)
+        self.independent_capture(alias, branch)
         combined = json.loads(subprocess.check_output([CHECK, "--json", branch, alias]))
         self.assertEqual([(d["metric"], d["count"]) for d in combined["errorsByProfile"]], [(metric, 4)])
         for scope in ({}, {"levels.execution.branchPrediction.mispredictions": "loads-only"}):
@@ -266,6 +282,10 @@ class CalibrationGates(unittest.TestCase):
             alias = Path(directory) / "alias.json"
             alias.write_text(json.dumps({**packet, "profileId": "intel12",
                                          "packetId": "synthetic-alias"}).replace("levels.l1d.", "l1d."))
+            repeated = subprocess.run([CHECK, "--json", path, alias], capture_output=True)
+            self.assertEqual(repeated.returncode, 1)
+            self.assertEqual(json.loads(repeated.stdout)["errorsByProfile"][0]["count"], 2)
+            self.independent_capture(alias, path)
             merged = json.loads(subprocess.check_output([CHECK, "--json", path, alias]))
             self.assertEqual([row["packets"] for row in merged["coverage"]], [2])
             gaps = merged["missingCoverage"]
@@ -361,6 +381,25 @@ class CalibrationGates(unittest.TestCase):
                 with self.assertRaises(KeyError):
                     compare(report, False)
 
+    def test_comparison_counters(self):
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT / "validation"), *sys.path]):
+            from compare_cache import cachegrind_counts, measured
+        rows = "D   refs: 1,020\nD1  misses: 33\nI   refs: 500\nI1  misses: 22\nLLd misses: 10"
+        text = "\n".join("==900== " + row for row in rows.splitlines())
+        self.assertEqual(cachegrind_counts(text), {"l1d": (1020, 33), "l1i": (500, 22), "l2": (None, 10)})
+        for invalid in ("", text + "\n" + text):
+            with self.assertRaises(ValueError):
+                cachegrind_counts(invalid)
+        samples = [f"{n};;L1-dcache-loads;\n2;;L1-dcache-load-misses;" for n in (5, 8)]
+        with patch("platform.system", return_value="Linux"), patch.dict(measured.__globals__, perf=lambda *_: samples):
+            self.assertEqual(measured(Path("main.c"), "-O2", 2), {"l1d": (6.5, 2)})
+            for invalid in ("", "0;;L1-dcache-loads;\n0;;L1-dcache-load-misses;",
+                            "1;;L1-dcache-loads;\n2;;L1-dcache-load-misses;"):
+                samples[0] = invalid
+                with self.assertRaises(ValueError):
+                    measured(Path("main.c"), "-O2", 2)
+
     def test_baseline_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             cli = Path(directory) / "cli"
@@ -381,7 +420,11 @@ echo '{"events":20,"provenance":{"fidelity":{"trace":"full","sampleRate":1,"cach
             self.assertEqual(check(), 0)
             records["random"] = {"hardware_hit_rate": 5}
             self.assertEqual(check(), 0)
-            records["random"]["hardware_hit_rate"] = 6
+            records["random"].update(hardware_loads=100, hardware_misses=95)
+            self.assertEqual(check(), 0)
+            records["random"]["hardware_misses"] = 99
+            self.assertNotEqual(check(), 0)
+            records["random"] = {"hardware_hit_rate": 6}
             self.assertNotEqual(check(), 0)
             records["random"]["hardware_hit_rate"] = 0
             cli.write_text(cli.read_text().replace('"eventsObserved":20', '"eventsObserved":21'))
