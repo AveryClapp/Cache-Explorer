@@ -28,27 +28,18 @@ void TraceProcessor::process_line_access(const TraceEvent &event,
                                          const CacheLineAccess &access, uint32_t instructions) {
   const auto [line_addr, access_addr, is_write] = access;
   const bool is_icache = event.is_icache;
-  SystemAccessResult result;
-  const auto before = cache.get_l1d().get_stats();
-  const auto useful_before = cache.get_prefetch_stats().prefetches_useful;
-  if (is_icache) {
-    result = cache.fetch(line_addr);
-  } else if (is_write) {
-    result = cache.write(line_addr);
-  } else {
-    result = cache.read(line_addr);
-  }
-  if (collect_evidence && !is_icache) memory_evidence.record(event, line_addr, result, before,
+  const bool observe = collect_evidence && !is_icache;
+  const auto before = observe ? cache.get_l1d().get_stats() : CacheStats{};
+  const auto useful_before = observe ? cache.get_prefetch_stats().prefetches_useful : 0;
+  const auto result = is_icache ? cache.fetch(line_addr)
+                               : is_write ? cache.write(line_addr) : cache.read(line_addr);
+  if (observe) memory_evidence.record(event, line_addr, result, before,
       cache.get_l1d().get_stats(), cache.get_prefetch_stats().prefetches_useful > useful_before, is_write);
 
   SourceRow *source = event.file.empty() ? nullptr : source_stats.get(event);
   if (source != nullptr) {
-    if (result.l1_hit)
-      source->hits++;
-    else
-      source->misses++;
-    if (result.memory_access)
-      source->memory_misses++;
+    ++(result.l1_hit ? source->hits : source->misses);
+    source->memory_misses += result.memory_access;
   }
 
   // Feed the OoO pipeline model: instruction fetches supply the dynamic
