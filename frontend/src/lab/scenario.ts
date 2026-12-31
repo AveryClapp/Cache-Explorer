@@ -102,7 +102,7 @@ export function parseScenario(source: string): LabScenario {
   })
   if (!files.length || new Set(files.map(file => file.name)).size !== files.length || files.reduce((n, file) => n + file.code.length, 0) > 262144) throw new Error('Provide 1–16 unique source files, at most 256 KiB total.')
   const settings = object(input.settings, ['optLevel', 'prefetch', 'sample', 'limit', 'fast', 'defines', 'compiler'])
-  if (!['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'].includes(String(settings.optLevel)) || !['none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel'].includes(String(settings.prefetch)) || typeof settings.fast !== 'boolean') throw new Error('Invalid capture settings.')
+  if (!['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'].includes(String(settings.optLevel)) || !['preset', 'none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel'].includes(String(settings.prefetch)) || typeof settings.fast !== 'boolean') throw new Error('Invalid capture settings.')
   const compiler = settings.compiler === undefined ? undefined : text(settings.compiler, 80)
   if (compiler !== undefined && !/^[a-zA-Z0-9_.+-]+$/.test(compiler)) throw new Error('Compiler must be a local compiler identifier, not a path.')
   const scenario: LabScenario = { schemaVersion: 1, kind: 'hardware-explorer-scenario', name: text(input.name, 120), config,

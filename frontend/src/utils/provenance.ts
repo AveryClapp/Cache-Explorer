@@ -187,8 +187,8 @@ export function buildReproCommand(result: CacheResult) {
   }
 
   const fidelity = provenance?.fidelity
-  if (fidelity?.prefetch) args.push('--prefetch', fidelity.prefetch)
-  if (fidelity?.prefetchDegree && fidelity.prefetchDegree > 0) {
+  if (fidelity?.prefetch && fidelity.prefetch !== 'preset') args.push('--prefetch', fidelity.prefetch)
+  if (fidelity?.prefetch !== 'preset' && fidelity?.prefetchDegree && fidelity.prefetchDegree > 0) {
     args.push('--prefetch-degree', String(fidelity.prefetchDegree))
   }
   if (fidelity?.sampleRate && fidelity.sampleRate > 1) args.push('--sample', String(fidelity.sampleRate))

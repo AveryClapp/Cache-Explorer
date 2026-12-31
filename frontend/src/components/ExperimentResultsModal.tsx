@@ -1,9 +1,10 @@
+import { useState } from 'react'
 import { ExportMenu } from './ExportMenu'
 import { assessExperiment, coverageIssue } from '../utils/resultQuality'
 import { formatPercent, formatRelativeChange } from '../utils/formatting'
 import { formatTrustLabel, provenanceClass } from '../utils/provenance'
 import { ComparisonProfiles, ExecutionCells, ExecutionHeaders } from './ComparisonProfiles'
-import type { CacheResult, HardwareExperimentResult } from '../types'
+import type { CacheResult, ExperimentVariantSource, HardwareExperimentResult } from '../types'
 
 interface ExperimentResultsModalProps {
   result: HardwareExperimentResult | null
@@ -12,6 +13,7 @@ interface ExperimentResultsModalProps {
   onOpenPair: () => void
   onEditSource: () => void
   variantsText: string
+  sources: ExperimentVariantSource[] | null
   variantSourceLabel?: string | null
   hardwareConfigIds: string[]
   onToggleProfile: (id: string) => void
@@ -53,7 +55,7 @@ function resultForSummaryRow(result: HardwareExperimentResult, row: HardwareExpe
 }
 
 export function ExperimentResultsModal({
-  result, running, error, onOpenPair, onEditSource, variantsText, variantSourceLabel,
+  result, running, error, onOpenPair, onEditSource, variantsText, variantSourceLabel, sources,
   hardwareConfigIds, onToggleProfile, onVariantsTextChange, onRun, onExportCSV, onExportJSON,
 }: ExperimentResultsModalProps) {
   const assessment = result && assessExperiment(result, hardwareConfigIds)
@@ -61,7 +63,17 @@ export function ExperimentResultsModal({
   const overall = assessment?.overall
   // Keep each CPU’s baseline and alternative together.
   const rows = result?.summary.slice().sort((a, b) => hardwareConfigIds.indexOf(a.config) - hardwareConfigIds.indexOf(b.config))
-  const builds = variantsText.split('\n').map(line => line.trim()).filter(Boolean)
+  const builds = sources?.map(v => v.defines?.length ? `${v.id}:${v.defines.join(',')}` : v.id)
+    ?? variantsText.split('\n').map(line => line.trim()).filter(Boolean)
+  const [reviewed, setReviewed] = useState<Set<string>>(() => new Set())
+  const review = new Map<string, string[]>()
+  if (!variantSourceLabel) {
+    for (const v of sources ?? []) {
+      const code = v.files?.[0].code ?? v.code
+      if (code !== undefined) review.set(code, [...(review.get(code) ?? []), v.id])
+    }
+  }
+  const pending = [...review.keys()].some(code => !reviewed.has(code))
 
   return (
     <section className="batch-modal-overlay product-surface-overlay" aria-labelledby="hardware-experiment-title">
@@ -81,11 +93,11 @@ export function ExperimentResultsModal({
         </div>
         <div className="batch-modal-content">
           <div className="build-source">
-            <strong>{variantSourceLabel || 'Build definitions'}</strong>
+            <strong>{variantSourceLabel || (sources ? 'Shared builds' : 'Build definitions')}</strong>
             <button className="text-action" disabled={running} onClick={onEditSource}>View in Analyze</button>
             <button className="text-action" disabled={running} onClick={onOpenPair}>Split editor</button>
           </div>
-          {variantSourceLabel ? (
+          {sources ? (
             <div className="build-list">{builds.map(line => <code key={line}>{line}</code>)}</div>
           ) : (
             <label className="experiment-field">
@@ -94,11 +106,23 @@ export function ExperimentResultsModal({
                 spellCheck={false} rows={3} aria-label="Build definitions" />
             </label>
           )}
+          {[...review].map(([code, ids], i) => (
+            <details key={i} className="build-review">
+              <summary>{reviewed.has(code) ? 'Reviewed' : 'Review source'} · {ids.join(', ')}</summary>
+              <pre tabIndex={0}>{code}</pre>
+              <label><input type="checkbox" checked={reviewed.has(code)} onChange={event => {
+                const next = new Set(reviewed)
+                if (event.target.checked) next.add(code)
+                else next.delete(code)
+                setReviewed(next)
+              }} /> I reviewed this shared source and trust it to run</label>
+            </details>
+          ))}
           <ComparisonProfiles selected={hardwareConfigIds} onToggle={onToggleProfile} running={running} />
           <div className="build-footer">
             <p>{builds.length} {builds.length === 1 ? 'build' : 'builds'} × {hardwareConfigIds.length} {hardwareConfigIds.length === 1 ? 'CPU profile' : 'CPU profiles'}
               {builds[0] && <> · Baseline <code>{builds[0].split(':')[0]}</code></>}</p>
-            <button className="btn-primary experiment-run" onClick={onRun} disabled={running || !builds.length}>
+            <button className="btn-primary experiment-run" onClick={onRun} disabled={running || pending || !builds.length}>
               {running ? 'Comparing…' : builds.length === 1 ? 'Run single build' : 'Compare builds'}
             </button>
           </div>

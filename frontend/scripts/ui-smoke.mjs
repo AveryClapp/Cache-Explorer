@@ -2352,6 +2352,22 @@ async function verifyExperimentShareReopen(url) {
   assert(await modal.locator('textarea').inputValue() === experimentVariants, 'short-link experiment variants should restore')
 
   await closeModal()
+  const alternate = 'int main(void) { return 42; }'
+  shortenedState.experimentVariantSources = [
+    { id: 'a', code: alternate }, { id: 'b', code: alternate, files: [{ name: 'main.c', code: 'int main() {}' }] },
+  ]
+  await page.goto(copiedUrl, { waitUntil: 'domcontentloaded' })
+  await openHeaderTool('Experiment')
+  const submit = modal.locator('.experiment-run')
+  assert(await submit.isDisabled(), 'Unreviewed builds cannot run')
+  for (const [index, code] of [alternate, 'int main() {}'].entries()) {
+    const review = modal.locator('.build-review').nth(index)
+    await review.locator('summary').click()
+    assert(await review.locator('pre').textContent() === code && await submit.isDisabled(), 'Review submitted source')
+    await review.getByRole('checkbox').check()
+  }
+  assert(await submit.isEnabled(), 'Reviewed builds can run')
+  await closeModal()
   await page.unroute('**/experiment')
   await page.unroute('**/shorten')
   await page.unroute('**/s/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee')

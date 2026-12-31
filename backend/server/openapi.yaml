@@ -1539,7 +1539,7 @@ components:
         prefetch:
           type: string
           description: Prefetch policy to simulate
-          enum: [none, next, next-line, stride, stream, adaptive, intel]
+          enum: [preset, none, next, next-line, stride, stream, adaptive, intel]
           default: none
         fast:
           type: boolean

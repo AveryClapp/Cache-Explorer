@@ -9,7 +9,7 @@ import { runProcess } from './processRunner.js';
 import { normalizeEventLimit, normalizeRequestTimeout, sandboxSource } from './requestValidation.js';
 import { createTempProject, cleanupTempProject } from './tempProject.js';
 
-const PREFETCH = new Set(['none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel']);
+const PREFETCH = new Set(['preset', 'none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel']);
 const CACHE_OPTIONS = {
   l1Size: '--l1-size', l1Assoc: '--l1-assoc', lineSize: '--l1-line',
   l2Size: '--l2-size', l2Assoc: '--l2-assoc', l3Size: '--l3-size', l3Assoc: '--l3-assoc',
@@ -87,7 +87,7 @@ export function compileFlags(plan, extraDefines = []) {
     args.push('-D', value === undefined || value === '' ? name : name + '=' + value);
   }
   for (const define of extraDefines) args.push('-D', define);
-  args.push('--prefetch', prefetch, '--prefetch-degree', '2');
+  if (prefetch !== 'preset') args.push('--prefetch', prefetch, '--prefetch-degree', '2');
   if (plan.compiler) args.push('--compiler', plan.compiler.path);
   args.push('--sample', String(sampleRate), '--limit', String(eventLimit));
   if (fastMode) args.push('--fast');

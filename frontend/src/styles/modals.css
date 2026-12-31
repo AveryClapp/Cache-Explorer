@@ -377,6 +377,10 @@
   color: var(--text-secondary);
   margin-bottom: var(--space-4);
 }
+.build-review { margin-bottom: var(--space-3); }
+.build-review summary { cursor: pointer; overflow-wrap: anywhere; }
+.build-review pre { overflow: auto; max-height: 40vh; padding: var(--space-3); background: var(--void); user-select: text; }
+
 .build-source strong { margin-right: auto; color: var(--text-bright); overflow-wrap: anywhere; }
 .build-list { margin-bottom: var(--space-3); overflow-wrap: anywhere; }
 .build-list code, .build-footer code { color: var(--text-bright); }

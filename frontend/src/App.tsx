@@ -50,7 +50,6 @@ import {
   DEFAULT_EXAMPLE,
   EXAMPLES,
   API_BASE,
-  PREFETCH_DEFAULTS,
   CONFIG_NAMES,
   HARDWARE_OPTIONS,
   defaultCustomConfig,
@@ -815,8 +814,19 @@ function App() {
         if (state.experimentVariants) {
           setExperimentVariants(state.experimentVariants)
           if (Array.isArray(state.experimentVariantSources) && state.experimentVariantSources.length) {
-            setExperimentVariantSources(state.experimentVariantSources)
-            setExperimentVariantSourceLabel(state.experimentVariantSourceLabel || 'Shared variant set')
+            // The server prioritizes files over code. Review the same single-file
+            // payload it will execute, never a separate display string from the URL.
+            const sources = state.experimentVariantSources
+            if (sources.every(v => typeof v?.id === 'string' && /^[\w.-]+$/.test(v.id) &&
+                (v.defines === undefined || (Array.isArray(v.defines) && v.defines.every(d => typeof d === 'string'))) &&
+                (v.files === undefined || (Array.isArray(v.files) && v.files.length === 1 && typeof v.files[0]?.code === 'string')) &&
+                (v.code === undefined || typeof v.code === 'string'))) {
+              setExperimentVariantSources(sources)
+              setExperimentVariantSourceLabel(null)
+            } else {
+              setExperimentVariants(null)
+              addEnvironmentNotice('Shared builds were invalid and have been skipped.')
+            }
           }
         }
       }
@@ -1152,7 +1162,7 @@ function App() {
     setConfig(workloadConfig)
     setSelectedHardwareProfileId(workloadConfig)
     setRunHardwareConfigIds([canonicalHardwareRunSetId(workload.config) || workloadConfig])
-    setPrefetchPolicy((workload.prefetch as PrefetchPolicy | undefined) || PREFETCH_DEFAULTS[workloadConfig] || PREFETCH_DEFAULTS[workload.config] || 'none')
+    setPrefetchPolicy((workload.prefetch as PrefetchPolicy | undefined) || 'preset')
     if (workload.optLevel) setOptLevel(workload.optLevel)
     if (typeof workload.limit === 'number') setEventLimit(workload.limit)
     setExperimentVariants(workload.variants.map(variant => {
@@ -1229,7 +1239,7 @@ function App() {
 
   const applyHardwareProfile = useCallback((profileId: string) => {
     setConfig(profileId)
-    setPrefetchPolicy(PREFETCH_DEFAULTS[profileId] || 'none')
+    setPrefetchPolicy('preset')
     setSelectedHardwareProfileId(profileId)
     setRunHardwareConfigIds(prev => prev.includes(profileId) ? prev : [...prev, profileId])
   }, [])
@@ -1448,6 +1458,7 @@ function App() {
                 onEditSource={openAnalyzeWorkspace}
                 variantsText={experimentVariants}
                 variantSourceLabel={experimentVariantSourceLabel}
+                sources={experimentVariantSources}
                 hardwareConfigIds={hardwareConfigsOrDefault(runHardwareConfigIds)}
                 onToggleProfile={toggleRunHardwareConfig}
                 onVariantsTextChange={setExperimentVariants}
@@ -1625,7 +1636,7 @@ function App() {
               onConfigChange={cpu => {
                 if (showB) setCopy({ ...copy, config: cpu })
                 else setConfig(cpu)
-                if (!copy) setPrefetchPolicy(PREFETCH_DEFAULTS[cpu] || 'none')
+                if (!copy) setPrefetchPolicy(cpu === 'custom' ? 'none' : 'preset')
               }}
               onOptLevelChange={opt => showB ? setCopy({ ...copy, optLevel: opt }) : setOptLevel(opt)}
               onPrefetchChange={(p) => setPrefetchPolicy(p as PrefetchPolicy)}

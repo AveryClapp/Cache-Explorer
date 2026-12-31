@@ -861,7 +861,7 @@ export type Stage = 'idle' | 'connecting' | 'preparing' | 'compiling' | 'running
 
 export type Theme = 'dark' | 'light'
 
-export type PrefetchPolicy = 'none' | 'next' | 'next-line' | 'stream' | 'stride' | 'adaptive' | 'intel'
+export type PrefetchPolicy = 'preset' | 'none' | 'next' | 'next-line' | 'stream' | 'stride' | 'adaptive' | 'intel'
 
 export interface DefineEntry {
   name: string

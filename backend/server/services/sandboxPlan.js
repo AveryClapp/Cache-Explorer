@@ -24,7 +24,7 @@ function prepare(body, variant) {
   const eventLimit = normalizeEventLimit(variant.limit ?? body.limit);
   if (code === null || !['c', 'cpp'].includes(language)) invalid('Expected one C/C++ source');
   if (!['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'].includes(optLevel)) invalid('Invalid optimization level');
-  if (!['none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel'].includes(prefetch)) invalid('Invalid prefetch policy');
+  if (!['preset', 'none', 'next', 'next-line', 'stream', 'stride', 'adaptive', 'intel'].includes(prefetch)) invalid('Invalid prefetch policy');
   if (eventLimit === null || !Number.isSafeInteger(sampleRate) || sampleRate < 1 || sampleRate > 1000000) invalid('Invalid trace limits');
   if (!Array.isArray(body.defines ?? [])) invalid('Expected a list of defines');
   const defines = (body.defines ?? []).map(d => d?.value === undefined || d.value === '' ? d?.name : d.name + '=' + d.value);

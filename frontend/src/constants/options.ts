@@ -58,6 +58,7 @@ export const OPT_LEVEL_OPTIONS: SelectOption[] = [
 ]
 
 export const PREFETCH_OPTIONS: SelectOption[] = [
+  { value: 'preset', label: 'CPU default', desc: 'Use each profile’s policy and prefetch distance' },
   { value: 'none', label: 'None', desc: 'No hardware prefetching' },
   { value: 'next', label: 'Next line', desc: 'Prefetch adjacent cache line on miss' },
   { value: 'stream', label: 'Stream', desc: 'Detect sequential access patterns' },

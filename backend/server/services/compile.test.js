@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
-import { executeCompile, prepareCompile } from './compile.js';
+import { compileFlags, executeCompile, prepareCompile } from './compile.js';
 
 const body = { code: 'int main(void) {return 0;}', config: 'custom', customConfig: { l3Size: 0 } };
 const valid = { levels: {}, profile: { id: 'custom' }, events: 2,
@@ -17,6 +17,13 @@ test('sandbox runs require matching evidence, allowing intentional limits and tr
     await assert.rejects(run(bad), { type: 'incomplete_trace' });
   await run({ traceCompleteness: { ...valid.traceCompleteness, eventsObserved: 3, limitReached: true } });
   await run({ traceCompleteness: null }, 'zig');
+});
+
+test('CPU defaults preserve the native prefetch distance while explicit overrides stay explicit', () => {
+  for (const prefetch of ['preset', 'none', 'adaptive']) {
+    const args = compileFlags(prepareCompile({ code: body.code, config: 'intel', prefetch }, false));
+    for (const flag of ['--prefetch', '--prefetch-degree']) assert.equal(args.includes(flag), prefetch !== 'preset');
+  }
 });
 
 test('the sandbox exposes only the compiler built into its image', () => {
