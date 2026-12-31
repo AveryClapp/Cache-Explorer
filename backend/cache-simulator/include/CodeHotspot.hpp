@@ -28,18 +28,12 @@ struct CodeHotspot {
 class CodeHotspotTracker {
 public:
   void record(const TraceEvent &event, bool is_write, bool l1_hit,
-              bool l2_hit, bool l3_hit, bool victim_hit = false, bool peer_fill = false) {
-    if (event.code_location && !event.is_icache && !event.is_prefetch && !event.is_branch)
-      record_location(*event.code_location, is_write, l1_hit, l2_hit, l3_hit, victim_hit, peer_fill);
-  }
+              bool l2_hit, bool l3_hit, bool victim_hit = false, bool peer_fill = false);
   [[nodiscard]] std::vector<CodeHotspot>
   hottest(size_t limit = 100) const;
   void reset();
 
 private:
-  void record_location(const TraceCodeLocation &, bool is_write, bool l1_hit, bool l2_hit,
-                       bool l3_hit, bool victim_hit, bool peer_fill);
-
   struct LocationHash {
     size_t operator()(const TraceCodeLocation &location) const;
   };

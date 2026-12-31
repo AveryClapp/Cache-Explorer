@@ -12,13 +12,22 @@ size_t CodeHotspotTracker::LocationHash::operator()(
   return hash;
 }
 
-void CodeHotspotTracker::record_location(const TraceCodeLocation &location, bool is_write,
-                                         bool l1_hit, bool l2_hit, bool l3_hit, bool victim_hit, bool peer_fill) {
-  auto [entry, inserted] = hotspots_.try_emplace(location);
+void CodeHotspotTracker::record(const TraceEvent &event, bool is_write,
+                                bool l1_hit, bool l2_hit, bool l3_hit, bool victim_hit, bool peer_fill) {
+  if (!event.code_location || event.is_icache || event.is_prefetch ||
+      event.is_branch) {
+    return;
+  }
+
+  auto [entry, inserted] = hotspots_.try_emplace(*event.code_location);
   CodeHotspot &hotspot = entry->second;
-  if (inserted) hotspot.location = location;
+  if (inserted) hotspot.location = *event.code_location;
+
   ++hotspot.accesses;
-  ++(is_write ? hotspot.writes : hotspot.reads);
+  if (is_write)
+    ++hotspot.writes;
+  else
+    ++hotspot.reads;
 
   if (l1_hit) {
     ++hotspot.l1d_hits;
