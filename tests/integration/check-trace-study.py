@@ -43,6 +43,10 @@ study(trace+"# hardware-explorer-end 5 9\n", error=True)
 with_hint = "P1 0x103f 64 p.c:1 T4\n" + trace
 baseline = study(with_hint)
 scenario = study(with_hint, "--speculative-prefetches")
+assert baseline["softwarePrefetchPolicy"] == "ignored" and not baseline["completeTrailer"]
+assert scenario["softwarePrefetchPolicy"] == "speculative fills"
+for invalid in ("5", "5 4", "5 5 extra", "bad", "5 5\x00"):
+    study(trace + "# hardware-explorer-end " + invalid + "\n", error=True)
 assert scenario["threads"] == baseline["threads"]
 assert scenario["cores"][0]["speculativeFills"] == 1
 for op in ("L", "S"):

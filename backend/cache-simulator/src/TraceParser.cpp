@@ -49,7 +49,7 @@ std::optional<TraceCodeLocation> TraceParser::resolve(uint32_t site_id) const {
 
 TraceLineResult TraceParser::parse_end_marker(const std::string &line) {
   constexpr char end_prefix[] = "# hardware-explorer-end";
-  const bool strict = manifest_.version == 2;
+  const bool strict = terminal_marker_ || manifest_.version == 2;
 
   std::istringstream input(line.substr(sizeof(end_prefix) - 1));
   std::string emitted_token;
@@ -245,7 +245,7 @@ TraceLineResult TraceParser::parse_line(std::string_view raw_line) {
   if (raw_line.size() > kMaxLineBytes)
     return (strict || terminal_marker_) ? fail("record exceeds the 16384-byte safety limit") : ignored();
   if (raw_line.find('\0') != std::string::npos)
-    return strict ? fail("record contains a NUL byte") : ignored();
+    return (strict || terminal_marker_) ? fail("record contains a NUL byte") : ignored();
   auto line = raw_line;
   while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.remove_prefix(1);
   if (line.empty()) return ignored();

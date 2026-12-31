@@ -475,6 +475,8 @@ public:
               << ",\"migrations\":" << migrations.size()
               << ",\"combineEntries\":" << opt.buffers
               << ",\"wrongPathOnly\":" << (opt.wrong_path ? "true" : "false")
+              << ",\"softwarePrefetchPolicy\":\""
+              << (opt.wrong_path ? "wrong-path candidates" : opt.speculative ? "speculative fills" : "ignored") << "\""
               << ",\"speculativePrefetches\":" << (opt.speculative ? "true" : "false")
               << ",\"candidateWindow\":" << opt.window;
     if (shared) std::cout << ",\"sharedL3KiB\":" << opt.shared_l3;

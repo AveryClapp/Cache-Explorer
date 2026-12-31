@@ -12,12 +12,16 @@ complete = history + b"# hardware-explorer-end 3 3\n"
 for boundary, expected in enumerate([["E"], ["S", "S"], ["M"]], 1):
     report = json.loads(subprocess.check_output([sim, "--json", "--config", "educational",
                                                  "--at-event", str(boundary)], input=complete))
+    assert report["samplingCoverage"] == "unknown"
     assert report["threads"] == min(2, boundary)
     assert report["events"] == boundary and report["cores"] == 2
     assert report["replayBoundary"] == {"throughEvent": boundary, "inputEvents": 3}
     assert report["traceCompleteness"]["eventsObserved"] == 3
     states = [line["st"] for core in report["cacheState"]["l1d"] for line in core["lines"] if line["v"]]
     assert states == expected, states
+verified = header + b"# capture clang-cl i686-pc-windows-msvc 32 1 2000000 false\n" + complete
+assert json.loads(subprocess.check_output([sim, "--json", "--at-event", "1"],
+                                          input=verified))["samplingCoverage"] == "unsampled"
 for length in (17000, 66000):
     oversized = b"x" * length + b"\n" + complete
     rejected = subprocess.run([sim, "--json", "--at-event", "1"], input=oversized, capture_output=True)

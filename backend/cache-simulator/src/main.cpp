@@ -352,7 +352,8 @@ static void write_trace_metadata(const SimulatorOptions &opts, const TraceManife
   if (opts.expect_trace_end) {
     std::cout << separator;
     if (opts.at_event) {
-      std::cout << "\"replayBoundary\":{\"throughEvent\":" << event_count
+      std::cout << "\"samplingCoverage\":\"" << (manifest.capture ? "unsampled" : "unknown") << "\","
+                << "\"replayBoundary\":{\"throughEvent\":" << event_count
                 << ",\"inputEvents\":" << manifest.end->events_emitted << "}" << separator;
       // Completeness describes the input. The report itself covers only the prefix.
       event_count = manifest.end->events_emitted;
@@ -511,10 +512,10 @@ static int run_simulator(int argc, char *argv[]) {
     std::ifstream second(opts.incremental_pair, std::ios::binary);
     if (!second) throw std::invalid_argument("Cannot open edited trace");
     ReplayPair pair(opts, second, kMaxTraceEvents);
-    const bool verified = pair.before.parser.manifest().capture && pair.after.parser.manifest().capture;
+    const bool verified = pair.before.parser.manifest().capture && pair.after().parser.manifest().capture;
     std::cout << "{\"samplingCoverage\":\"" << (verified ? "unsampled" : "unknown")
               << "\",\"sharedPrefixEvents\":" << pair.shared
-              << ",\"replayedEvents\":" << pair.before.count + pair.after.count - pair.shared
+              << ",\"replayedEvents\":" << pair.before.count + pair.after().count - pair.shared
               << ",\"baseline\":";
     const auto flags = std::cout.flags();
     const auto precision = std::cout.precision();
@@ -522,7 +523,7 @@ static int run_simulator(int argc, char *argv[]) {
     std::cout.flags(flags);
     std::cout.precision(precision);
     std::cout << ",\"edited\":";
-    write_single_result(opts, pair.edited(), pair.after.parser.manifest(), pair.after.count);
+    write_single_result(opts, pair.edited(), pair.after().parser.manifest(), pair.after().count);
     std::cout << "}\n";
     return 0;
   }
@@ -807,12 +808,7 @@ static int run_simulator(int argc, char *argv[]) {
   } else {
     // Single-core mode (original behavior)
     TraceProcessor processor(cfg, json_output && !opts.cache_segments, opts.timeline_cycles);
-    if (fast_mode) {
-      processor.set_fast_mode(true);
-    }
-    if (prefetch_policy != PrefetchPolicy::NONE) {
-      processor.enable_prefetching(prefetch_policy, prefetch_degree);
-    }
+    configure_replay(processor, opts);
 
     if (verbose && !json_output) processor.set_event_callback(print_access);
 
