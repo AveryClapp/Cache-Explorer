@@ -44,6 +44,12 @@ with tempfile.TemporaryDirectory() as tmp:
     tail = [b"I 0x100 32 a.c:4 T1\n", branch, b"P1 0x5000 64 a.c:5 T1\n"]
     compare([a, b], [a, b], 2)
     compare([a, b], [b, a], 0)
+    movement = [b"O 0x103f 0x103e 4 a.c:1 T1\n", b"V 0x103f 4 a.c:2 T1\n", b"X 0x1040 4 a.c:3 T1\n"]
+    compare(movement + [a], movement + [b], 3)
+    edited.write_bytes(capture([branch]))
+    bad = subprocess.run([sim, "--json", "--lab", "branch.predictor=btfnt", "--incremental-pair", edited],
+                         input=capture([branch]), capture_output=True, timeout=10)
+    assert bad.returncode == 2 and b"D0/D1" in bad.stderr and not bad.stdout
     compare([first, branch, first], [first, branch, second], 2)
     compare([a, b], [a, b] + tail, 2)
     compare([a, b] + tail, [a, b], 2)

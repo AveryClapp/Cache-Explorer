@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ArgParser.hpp"
 #include "TraceParser.hpp"
 #include <cerrno>
 #include <cstdio>
@@ -10,6 +11,16 @@
 #else
 #include <unistd.h>
 #endif
+
+inline void validate_batch_record(const TraceLineResult &line, const SimulatorOptions &opts,
+                                  size_t &count, size_t limit) {
+  if (line.kind == TraceLineKind::Error) throw std::invalid_argument(line.error);
+  if (!line.event) return;
+  if (++count > limit)
+    throw std::length_error("trace exceeds the " + std::to_string(limit) + " event safety limit");
+  if (line.event->is_branch && !line.event->branch_backward && opts.cache_config.branch_predictor == "btfnt")
+    throw std::invalid_argument("BTFNT requires D0/D1 machine-target direction on every branch event. LLVM source traces do not supply it.");
+}
 
 // Amortize input overhead without waiting for a full block on an open pipe.
 // A malformed record must fail even if its producer is still running.

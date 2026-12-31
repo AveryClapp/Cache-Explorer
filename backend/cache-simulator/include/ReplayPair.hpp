@@ -1,6 +1,5 @@
 #pragma once
 
-#include "ArgParser.hpp"
 #include "BatchInput.hpp"
 #include "TraceParser.hpp"
 #include "TraceProcessor.hpp"
@@ -23,15 +22,12 @@ class ReplayPair {
     void process(std::string_view record, TraceProcessor &processor,
                  const SimulatorOptions &opts, size_t limit) {
       auto line = parser.parse_line(record);
-      if (line.kind == TraceLineKind::Error) throw std::invalid_argument(line.error);
+      validate_batch_record(line, opts, count, limit);
       if (!line.event) return;
       auto &event = *line.event;
-      if (++count > limit) throw std::length_error("Paired trace exceeds event limit");
       if (thread && *thread != event.thread_id)
         throw std::invalid_argument("Paired replay requires a single thread per trace");
       thread = event.thread_id;
-      if (opts.cache_config.branch_predictor == "btfnt" && event.is_branch && !event.branch_backward)
-        throw std::invalid_argument("BTFNT requires machine branch directions");
       if (opts.function_trace || parser.manifest().function_tags) event.decode_function_tag();
       processor.process(event);
     }

@@ -640,31 +640,17 @@ static int run_simulator(int argc, char *argv[]) {
   BatchInput buffer;
   TraceParser trace_parser(opts.at_event != 0);
   while (auto input = buffer.next(trace_parser)) {
-    auto &parsed = *input;
-    if (parsed.kind == TraceLineKind::Error) {
-      std::cerr << "Error: " << parsed.error << "\n";
-      return 2;
+    validate_batch_record(*input, opts, input_events, kMaxTraceEvents);
+    if (!input->event) continue;
+    auto &event = *input->event;
+    if (threads.empty() || last_thread != event.thread_id) {
+      last_thread = event.thread_id;
+      threads.insert(last_thread);
     }
-    if (parsed.kind == TraceLineKind::Event) {
-      TraceEvent &event = *parsed.event;
-      if (++input_events > kMaxTraceEvents) {
-        std::cerr << "Error: trace exceeds the " << kMaxTraceEvents
-                  << " event safety limit\n";
-        return 2;
-      }
-      if (cfg.branch_predictor == "btfnt" && event.is_branch && !event.branch_backward.has_value()) {
-        std::cerr << "Error: BTFNT requires D0/D1 machine-target direction on every branch event. LLVM source traces do not supply it.\n";
-        return 2;
-      }
-      if (threads.empty() || last_thread != event.thread_id) {
-        last_thread = event.thread_id;
-        threads.insert(last_thread);
-      }
-      has_code_locations |= event.code_location.has_value();
-      // Discover the same thread topology as a whole replay, but only retain
-      // and simulate events through the requested historical boundary.
-      if (!opts.at_event || input_events <= opts.at_event) events.append(event);
-    }
+    has_code_locations |= event.code_location.has_value();
+    // Discover the same thread topology as a whole replay, but only retain
+    // and simulate events through the requested historical boundary.
+    if (!opts.at_event || input_events <= opts.at_event) events.append(event);
   }
 
   if (opts.at_event && (opts.at_event > input_events || !trace_parser.manifest().matches_capture(input_events)))

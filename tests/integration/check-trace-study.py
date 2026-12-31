@@ -34,6 +34,10 @@ assert normal["cores"][1]["remoteFills"] == normal["cores"][1]["useful"] == 0
 assert normal["cores"][0]["storeFragments"] == 0
 cross = study("S 0x103f 4 a.c:1 T1\n", "--combine-stores", "1")
 assert cross["cores"][0]["flushes"] == 2
+# Both lines in an overlapping move are fetched before the destination stores.
+operands = "O 0x103f 0x103e 4 a.c:1 T1\nV 0x103f 4 a.c:2 T1\nX 0x1040 4 a.c:3 T1\n"
+row = study(operands, "--combine-stores", "2")["cores"][0]
+assert (row["accesses"], row["loadFillBytes"], row["storeFillBytes"], row["storeFragments"]) == (7, 128, 0, 2)
 evict = "".join(f"P1 {i * 4096:#x} 64 a.c:1 T1\n" for i in range(10))
 c = study(evict, "--speculative-prefetches")["cores"][0]
 assert c["unused"] > 0 and c["unused"] + c["pending"] == c["speculativeFills"]
